@@ -1,0 +1,911 @@
+import Foundation
+import SwiftUI
+import Combine
+
+enum OverlayMode: Int, CaseIterable, Identifiable {
+    case weather = 0
+    case temperature = 1
+    case rain = 2
+    case wind = 3
+    case political = 4
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .weather: return "Weather"
+        case .temperature: return "Temp"
+        case .rain: return "Rain"
+        case .wind: return "Wind"
+        case .political: return "Political"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .weather: return "cloud.sun.fill"
+        case .temperature: return "thermometer.medium"
+        case .rain: return "cloud.rain.fill"
+        case .wind: return "wind"
+        case .political: return "flag.fill"
+        }
+    }
+}
+
+enum RightPanelTab: Int {
+    case resources = 0
+    case nations = 1
+    case ai = 2
+}
+
+/// Tabs of the lower-left panel: pinned places and AI dialogs.
+enum LeftBottomTab: Int {
+    case places = 0
+    case dialogs = 1
+    case wars = 2
+    case warLike = 3
+}
+
+/// Information sections of the nation details dialog. The user chooses which
+/// sections are shown and in what order from the dialog's list box.
+enum NationDetailSection: String, CaseIterable, Identifiable {
+    case summary
+    case budget
+    case research
+    case food
+    case migration
+    case resources
+    case people
+    case military
+    case wars
+    case trade
+    case cities
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .summary: return "Summary & key stats"
+        case .budget: return "Treasury & government budget"
+        case .research: return "Research"
+        case .food: return "Food from land & weather"
+        case .migration: return "Migration"
+        case .resources: return "Resources, farming & mining"
+        case .people: return "People & ruler attributes"
+        case .military: return "Military forces & weapons"
+        case .wars: return "Active wars"
+        case .trade: return "Trade & shipping"
+        case .cities: return "Cities"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .summary: return "square.grid.2x2.fill"
+        case .budget: return "dollarsign.circle.fill"
+        case .research: return "lightbulb.fill"
+        case .food: return "leaf.fill"
+        case .migration: return "figure.walk"
+        case .resources: return "cube.fill"
+        case .people: return "person.2.fill"
+        case .military: return "shield.lefthalf.filled"
+        case .wars: return "flag.2.crossed.fill"
+        case .trade: return "arrow.left.arrow.right"
+        case .cities: return "building.2.fill"
+        }
+    }
+}
+
+/// Everything the nation comparison table can sort by. All metrics are shown
+/// as columns; the chosen one sorts all nations from best to worst.
+/// Which column of the nation comparison table is currently sorted.
+enum NationCompareSortColumn: String {
+    case metric
+    case nation
+    case rank
+}
+
+enum NationCompareMetric: String, CaseIterable, Identifiable {
+    case population
+    case growth
+    case gdp
+    case gdpPerPerson
+    case treasury
+    case happiness
+    case stability
+    case foodSecurity
+    case foodProduction
+    case literacy
+    case schools
+    case universities
+    case research
+    case technologies
+    case era
+    case farmingAdvances
+    case military
+    case territory
+    case cities
+    case trade
+    case farms
+    case manufacturingItems
+    case manufacturingLevel
+    case manufacturingExports
+    case resourceBonus
+    case immigration
+    case emigration
+    case netMigration
+    case troops
+    case wars
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .population: return "Population"
+        case .growth: return "Growth"
+        case .gdp: return "GDP"
+        case .gdpPerPerson: return "GDP / person"
+        case .treasury: return "Treasury"
+        case .happiness: return "Happiness"
+        case .stability: return "Stability"
+        case .foodSecurity: return "Food security"
+        case .foodProduction: return "Food production"
+        case .literacy: return "Literacy"
+        case .schools: return "Schools"
+        case .universities: return "Colleges / Universities"
+        case .research: return "Research RP/day"
+        case .technologies: return "Technologies"
+        case .era: return "Era"
+        case .farmingAdvances: return "Farming advances"
+        case .military: return "Military strength"
+        case .territory: return "Territory"
+        case .cities: return "Cities"
+        case .trade: return "Trade links"
+        case .farms: return "Farms"
+        case .manufacturingItems: return "Manufactured items"
+        case .manufacturingLevel: return "Manufacturing level"
+        case .manufacturingExports: return "Manufactured exports"
+        case .resourceBonus: return "Resource GDP bonus"
+        case .immigration: return "Immigration"
+        case .emigration: return "Emigration"
+        case .netMigration: return "Net migration"
+        case .troops: return "Army troops"
+        case .wars: return "Active wars"
+        }
+    }
+
+    var higherIsBetter: Bool {
+        switch self {
+        case .emigration, .wars: return false
+        default: return true
+        }
+    }
+
+    func value(nation n: Nation, index idx: Int, app: AppState) -> Double {
+        switch self {
+        case .population: return n.population
+        case .growth: return (n.annualGrowth ?? 0) * 100.0
+        case .gdp: return n.gdp
+        case .gdpPerPerson: return n.population > 0.01 ? n.gdp / n.population : 0
+        case .treasury: return n.treasury
+        case .happiness: return n.happiness
+        case .stability: return n.stability
+        case .foodSecurity: return n.foodSecurity * 100.0
+        case .foodProduction: return n.foodProduction
+        case .literacy: return (n.literacyRate ?? 0) * 100.0
+        case .schools: return Double(n.schools ?? 0)
+        case .universities: return Double(n.universities ?? 0)
+        case .research: return n.researchPerDay ?? 0
+        case .technologies: return Double(n.researchedCount)
+        case .era: return Double(n.era)
+        case .farmingAdvances: return Double(n.agriTech)
+        case .military: return CivilizationSimulation.militaryPowerPreview(n, index: idx, wars: app.civWars)
+        case .territory: return Double(n.territoryCount)
+        case .cities: return Double(app.cities.filter { $0.ownerIndex == idx }.count)
+        case .trade: return n.tradeStrength ?? 0
+        case .farms: return Double(n.farms ?? 0)
+        case .manufacturingItems:
+            return Double((n.manufactured ?? [:]).values.filter { $0.researchLeft <= 0 }.count)
+        case .manufacturingLevel:
+            let active = (n.manufactured ?? [:]).values.filter { $0.researchLeft <= 0 }
+            return active.isEmpty ? 0 : active.reduce(0.0) { $0 + Double($1.level) } / Double(active.count)
+        case .manufacturingExports:
+            return (n.manufactured ?? [:]).values.reduce(0.0) { $0 + $1.exported * $1.exportPrice }
+        case .resourceBonus: return (n.resourceBonus ?? 0) * 100.0
+        case .immigration: return n.immigrationRate ?? 0
+        case .emigration: return n.emigrationRate ?? 0
+        case .netMigration: return (n.immigrationRate ?? 0) - (n.emigrationRate ?? 0)
+        case .troops: return CivilizationSimulation.mobilizedTroops(for: n)
+        case .wars: return Double(app.civWars.filter { $0.attacker == idx || $0.defender == idx }.count)
+        }
+    }
+
+    func formatted(nation n: Nation, index idx: Int, app: AppState) -> String {
+        let v = value(nation: n, index: idx, app: app)
+        switch self {
+        case .population, .schools, .universities, .technologies, .territory, .cities, .farms, .manufacturingItems, .troops, .farmingAdvances:
+            return formatCompactNumber(v)
+        case .growth:
+            return String(format: "%+.2f%%/yr", v)
+        case .happiness, .stability, .foodSecurity, .literacy, .resourceBonus:
+            return String(format: "%.0f%%", v)
+        case .foodProduction:
+            return String(format: "%.1f/day", v)
+        case .gdp, .treasury, .manufacturingExports, .military:
+            return formatCompactNumber(v)
+        case .gdpPerPerson:
+            return String(format: "%.2f", v)
+        case .research:
+            return String(format: "%.4f", v)
+        case .era:
+            return TechTree.eraName(min(max(Int(v.rounded()), 0), TechTree.eras.count - 1))
+        case .trade:
+            return String(format: "%.2f", v)
+        case .manufacturingLevel:
+            return String(format: "%.1f", v)
+        case .immigration, .emigration, .netMigration:
+            return String(format: "%+.2f/day", v)
+        case .wars:
+            return String(format: "%.0f", v)
+        }
+    }
+}
+
+/// Formats elapsed days since the 3000 BC start as a BC/AD year label.
+func civilYearLabel(elapsedDays: Double) -> String {
+    let displayYear = 3000 - Int(floor(max(0, elapsedDays) / 365.2425))
+    if displayYear > 0 { return "\(displayYear) BC" }
+    return "\(1 - displayYear) AD"
+}
+
+func formatCompactNumber(_ value: Double) -> String {
+    let v = abs(value)
+    if v >= 1_000_000_000 { return String(format: "%.2fB", value / 1_000_000_000) }
+    if v >= 1_000_000 { return String(format: "%.2fM", value / 1_000_000) }
+    if v >= 100_000 { return String(format: "%.1fk", value / 1_000) }
+    if v >= 10_000 { return String(format: "%.1fk", value / 1_000) }
+    if v >= 1000 { return String(format: "%.2fk", value / 1_000) }
+    return String(format: "%.0f", value)
+}
+
+enum GasKind {
+    case co2, ch4, h2o
+
+    var range: (lo: Double, hi: Double) {
+        switch self {
+        case .co2: return (0.001, 8.0)
+        case .ch4: return (0.0001, 2.0)
+        case .h2o: return (0.01, 8.0)
+        }
+    }
+
+    func value(slider t: Double) -> Double {
+        let lo = log10(range.lo)
+        let hi = log10(range.hi)
+        return pow(10.0, lo + (hi - lo) * clampd(t, 0, 1))
+    }
+
+    func slider(value: Double) -> Double {
+        let lo = log10(range.lo)
+        let hi = log10(range.hi)
+        return clampd((log10(max(value, range.lo)) - lo) / (hi - lo), 0, 1)
+    }
+}
+
+func formatPercent(_ v: Double) -> String {
+    let raw: String
+    if v >= 1.0 {
+        raw = String(format: "%.2f", v)
+    } else if v >= 0.1 {
+        raw = String(format: "%.3f", v)
+    } else if v >= 0.01 {
+        raw = String(format: "%.4f", v)
+    } else if v >= 0.001 {
+        raw = String(format: "%.5f", v)
+    } else {
+        raw = String(format: "%.6f", v)
+    }
+    var s = raw
+    if s.contains(".") {
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+    }
+    return s + "%"
+}
+
+final class AppState: ObservableObject {
+    // AI (Ollama) engine, model and decision log. Settings persist in
+    // Application Support/WorldSim/ai_settings.json.
+    @Published var aiProvider: AIProvider = .off
+    @Published var aiBaseURL: String = AISettings.defaultCloudURL
+    @Published var aiAPIKey: String = ""
+    @Published var aiModel: String = "gpt-oss:20b"
+    @Published var aiDecisionIntervalYears: Double = 4.0
+    @Published var aiModels: [String] = []
+    @Published var aiModelsBusy: Bool = false
+    @Published var aiStatus: String = "Off"
+    @Published var aiInFlight: Int = 0
+    @Published var aiLog: [AIDecisionRecord] = []
+    @Published var aiDialogs: [AIDialog] = []
+    @Published var civWarHistory: [CivWarRecord] = []
+    @Published var nearWarRecords: [NearWarRecord] = []
+    /// Conversation opened in a larger popup box.
+    @Published var dialogDetailID: UUID? = nil
+    /// Internal decision opened in a larger popup box.
+    @Published var decisionDetailID: UUID? = nil
+    /// War report opened in a larger readable popup box from the Wars tab.
+    @Published var warRecordDetail: CivWarRecord? = nil
+    /// Near-war crisis opened in a larger readable popup box from the War Like tab.
+    @Published var nearWarDetailID: UUID? = nil
+
+    init() {
+        let s = AISettingsStore.load()
+        aiProvider = s.provider
+        aiBaseURL = s.baseURL
+        aiAPIKey = s.apiKey
+        aiModel = s.model
+        aiDecisionIntervalYears = s.decisionIntervalYears
+        aiStatus = s.provider == .off ? "Off" : "Ready · \(s.model)"
+    }
+
+    var aiSettings: AISettings {
+        AISettings(provider: aiProvider, baseURL: aiBaseURL, apiKey: aiAPIKey, model: aiModel, decisionIntervalYears: aiDecisionIntervalYears)
+    }
+
+    func saveAISettings() {
+        AISettingsStore.save(aiSettings)
+    }
+
+    // Atmosphere.
+    @Published var co2: Double = GasState.refCO2
+    @Published var ch4: Double = GasState.refCH4
+    @Published var h2o: Double = GasState.refH2O
+
+    // Controls.
+    @Published var paused: Bool = false
+    @Published var speedIndex: Int = 0
+    @Published var dayPerSecond: Bool = false
+    @Published var weekPerSecond: Bool = false
+    @Published var monthPerSecond: Bool = false
+    @Published var yearPerSecond: Bool = false
+    @Published var overlayMode: OverlayMode = .weather
+    @Published var showHints: Bool = true
+    @Published var rightPanelTab: RightPanelTab = .resources
+    @Published var leftBottomTab: LeftBottomTab = .places
+
+    // World + live data.
+    @Published var worldName: String = "SCANNING…"
+    @Published var worldSeed: UInt64 = 0
+    @Published var seedNameInput: String = ""
+    @Published var isGenerating: Bool = true
+    @Published var landPct: Double = 35
+    @Published var stats = GlobalStats()
+    @Published var region = RegionInfo()
+    @Published var hasRegion: Bool = false
+    @Published var tempHistory: [Double] = []
+    @Published var places: [SavedPlace] = []
+    @Published var newPlaceName: String = ""
+    @Published var resources: [ResourceDeposit] = []
+    @Published var resourceSelection: ResourceType? = nil
+    @Published var resourceHolding: Bool = false
+    @Published var resourceHoldConcentration: Double = 0
+    /// Whether resource deposits are shown on the globe (eye toggle in the Resources panel).
+    @Published var showResourcesOnMap: Bool = true
+    /// Transient status line under the World panel (save / load feedback).
+    @Published var fileNotice: String? = nil
+    @Published var fileNoticeIsError: Bool = false
+    var fileNoticeGeneration: Int = 0
+
+    // Civilisation / nations.
+    @Published var nations: [Nation] = []
+    @Published var cities: [City] = []
+    @Published var civWars: [CivWar] = []
+    @Published var civTradeLinks: [CivTradeLink] = []
+    /// Civil days elapsed since the 3000 BC founding epoch (for war durations and dates).
+    @Published var civilDays: Double = 0
+    @Published var selectedNationID: UUID? = nil
+    @Published var selectedCityID: UUID? = nil
+
+    // Modals.
+    @Published var draftNationID: UUID? = nil
+    @Published var nationDraft: NationDraftLocation? = nil
+    @Published var draftName: String = ""
+    @Published var draftColorIndex: Int = 0
+    @Published var draftGovernment: GovernmentType = .tribalCouncil
+    @Published var draftHardWork: Double = 0.55
+    @Published var draftIntelligence: Double = 0.55
+    @Published var draftStrength: Double = 0.55
+    @Published var draftCreativity: Double = 0.55
+    @Published var draftDiscipline: Double = 0.55
+    @Published var draftCooperation: Double = 0.55
+    @Published var draftAggression: Double = 0.45
+    @Published var draftFertility: Double = 0.55
+    @Published var researchNationID: UUID? = nil
+    @Published var researchSearch: String = ""
+    @Published var researchEraFilter: Int = -1
+    @Published var researchNotice: String? = nil
+    /// Transient UI state of the research tree: focused (clicked / selected)
+    /// technology and hovered technology.
+    @Published var researchFocusIndex: Int? = nil
+    @Published var researchHoverIndex: Int? = nil
+    /// Horizontal scroll offset (points) of the research tree viewport.
+    @Published var researchScrollX: Double = 0
+    @Published var detailsNationID: UUID? = nil
+    /// Selected nation-detail sections, in the order the user sorted them.
+    @Published var nationDetailSections: [NationDetailSection] = [.summary, .budget, .military, .research, .cities]
+    @Published var cityDetailsID: UUID? = nil
+    /// The city whose map popup window is open, and its saved (seed-determined)
+    /// layout. The layout is generated once per city and stays fixed.
+    @Published var cityMapCityID: UUID? = nil
+    @Published var cityMapLayout: CityMapLayout? = nil
+    /// Live weather, local time and sun elevation at the open city, refreshed with
+    /// the simulation so the 3D city is lit by its own sky.
+    @Published var cityMapRegion: RegionInfo? = nil
+    @Published var warDetailsID: UUID? = nil
+    @Published var resourceDetailsID: UUID? = nil
+    @Published var manufacturingNationID: UUID? = nil
+    @Published var manufacturingSearch: String = ""
+    @Published var manufacturingOnlyUnlocked: Bool = true
+    /// Text being edited in the nation sheet's treasury control.
+    @Published var treasuryInput: String = ""
+    /// Nation comparison dialog state.
+    @Published var showNationComparison: Bool = false
+    @Published var compareMetric: NationCompareMetric = .population
+    /// Column used to sort the comparison table and its direction.
+    @Published var compareSortColumn: NationCompareSortColumn = .metric
+    @Published var compareSortAscending: Bool = false
+    @Published var grantNationID: UUID? = nil
+    @Published var grantSearch: String = ""
+    @Published var grantEraFilter: Int = -1
+    @Published var grantNotice: String? = nil
+
+    /// 1x is literal real time (one simulated second per second); 8x and 16x
+    /// multiply the simulated clock. Day/s simulates one whole day per real second;
+    /// Year/s simulates one year (365.2425 days) per real second.
+    let speedOptions: [Double] = [1.0, 8.0, 16.0]
+    /// Speed multipliers for one week, one month and one year per real second.
+    static let weekSpeed: Double = 7.0 * 86400.0
+    static let monthSpeed: Double = (365.2425 / 12.0) * 86400.0
+    static let yearSpeed: Double = 365.2425 * 86400.0
+    /// True while running a fast calendar mode (week/month/year per second).
+    var timeLapseMode: Bool { weekPerSecond || monthPerSecond || yearPerSecond }
+    var speed: Double {
+        if yearPerSecond { return AppState.yearSpeed }
+        if monthPerSecond { return AppState.monthSpeed }
+        if weekPerSecond { return AppState.weekSpeed }
+        if dayPerSecond { return 86400.0 }
+        return speedOptions[min(max(speedIndex, 0), speedOptions.count - 1)]
+    }
+
+    var hasModal: Bool {
+        (draftNationID != nil && nationDraft != nil) || researchNationID != nil || detailsNationID != nil || cityDetailsID != nil
+            || warDetailsID != nil || grantNationID != nil || resourceDetailsID != nil
+            || manufacturingNationID != nil || showNationComparison
+            || dialogDetailID != nil || decisionDetailID != nil
+            || warRecordDetail != nil || nearWarDetailID != nil
+    }
+
+    var civilYearText: String { civilYearLabel(elapsedDays: stats.simDays) }
+
+    var selectedNation: Nation? {
+        guard let id = selectedNationID else { return nil }
+        return nations.first { $0.id == id }
+    }
+
+    var selectedDraftNation: Nation? {
+        guard let n = selectedNation, n.isDraft else { return nil }
+        return n
+    }
+
+    weak var controller: AppController?
+
+    var gasState: GasState { GasState(co2: co2, ch4: ch4, h2o: h2o) }
+
+    var n2Pct: Double { gasState.n2 }
+    var o2Pct: Double { GasState.o2 }
+    var arPct: Double { GasState.ar }
+    var forcing: Double { gasState.forcing }
+    var equilibriumTempC: Double { gasState.equilibriumMeanC }
+    var surfacePressureHPa: Double { gasState.surfacePressureHPa }
+
+    // MARK: Actions
+
+    func setCO2(_ v: Double) {
+        co2 = clampd(v, GasKind.co2.range.lo, GasKind.co2.range.hi)
+        controller?.gasesChanged()
+    }
+
+    func setCH4(_ v: Double) {
+        ch4 = clampd(v, GasKind.ch4.range.lo, GasKind.ch4.range.hi)
+        controller?.gasesChanged()
+    }
+
+    func setH2O(_ v: Double) {
+        h2o = clampd(v, GasKind.h2o.range.lo, GasKind.h2o.range.hi)
+        controller?.gasesChanged()
+    }
+
+    func setCO2Slider(_ t: Double) { setCO2(GasKind.co2.value(slider: t)) }
+    func setCH4Slider(_ t: Double) { setCH4(GasKind.ch4.value(slider: t)) }
+    func setH2OSlider(_ t: Double) { setH2O(GasKind.h2o.value(slider: t)) }
+
+    func resetAtmosphere() {
+        co2 = GasState.refCO2
+        ch4 = GasState.refCH4
+        h2o = GasState.refH2O
+        controller?.gasesChanged()
+    }
+
+    func togglePause() {
+        paused.toggle()
+        controller?.pauseChanged()
+    }
+
+    func setSpeed(_ index: Int) {
+        dayPerSecond = false
+        weekPerSecond = false
+        monthPerSecond = false
+        yearPerSecond = false
+        speedIndex = min(max(index, 0), speedOptions.count - 1)
+        if paused { togglePause() }
+        controller?.speedChanged()
+    }
+
+    func toggleDayPerSecond() {
+        dayPerSecond.toggle()
+        if dayPerSecond {
+            weekPerSecond = false
+            monthPerSecond = false
+            yearPerSecond = false
+        }
+        if dayPerSecond && paused { togglePause() }
+        controller?.speedChanged()
+    }
+
+    /// One simulated week (7 days) per real second. Mutually exclusive with the
+    /// other speed modes.
+    func toggleWeekPerSecond() {
+        weekPerSecond.toggle()
+        if weekPerSecond {
+            dayPerSecond = false
+            monthPerSecond = false
+            yearPerSecond = false
+        }
+        if weekPerSecond && paused { togglePause() }
+        controller?.speedChanged()
+    }
+
+    /// One simulated month (365.2425 / 12 days) per real second.
+    func toggleMonthPerSecond() {
+        monthPerSecond.toggle()
+        if monthPerSecond {
+            dayPerSecond = false
+            weekPerSecond = false
+            yearPerSecond = false
+        }
+        if monthPerSecond && paused { togglePause() }
+        controller?.speedChanged()
+    }
+
+    /// One simulated year per real second. Mutually exclusive with the other
+    /// speed modes.
+    func toggleYearPerSecond() {
+        yearPerSecond.toggle()
+        if yearPerSecond {
+            dayPerSecond = false
+            weekPerSecond = false
+            monthPerSecond = false
+        }
+        if yearPerSecond && paused { togglePause() }
+        controller?.speedChanged()
+    }
+
+    func jumpOneHour() {
+        controller?.jumpOneHour()
+    }
+
+    func jumpOneMonth() {
+        controller?.jumpOneMonth()
+    }
+
+    func jumpOneYear() {
+        controller?.jumpOneYear()
+    }
+
+    // MARK: Civilisation UI actions
+
+    func setRightTab(_ tab: RightPanelTab) {
+        rightPanelTab = tab
+        if tab == .ai, aiModels.isEmpty, !aiModelsBusy {
+            refreshAIModels()
+        }
+    }
+
+    // MARK: AI (Ollama) actions
+
+    func setAIProvider(_ provider: AIProvider) {
+        aiProvider = provider
+        saveAISettings()
+        controller?.aiSettingsChanged()
+    }
+
+    func setAIModel(_ model: String) {
+        aiModel = model
+        saveAISettings()
+        controller?.aiSettingsChanged()
+    }
+
+    func setAIAPIKey(_ key: String) {
+        aiAPIKey = key
+        saveAISettings()
+    }
+
+    func setAIBaseURL(_ url: String) {
+        aiBaseURL = url
+        saveAISettings()
+    }
+
+    func setAIDecisionInterval(_ years: Double) {
+        aiDecisionIntervalYears = min(max(years, 1.0), 50.0)
+        saveAISettings()
+    }
+
+    func refreshAIModels() {
+        controller?.refreshAIModels()
+    }
+
+    func askAINow() {
+        controller?.askAINow()
+    }
+
+    func setNationModel(_ nationID: UUID, _ model: String) {
+        controller?.setNationModel(nationID: nationID, model: model)
+    }
+
+    func spreadModelsAcrossNations() {
+        controller?.spreadModelsAcrossNations()
+    }
+
+    func createRandomNation() {
+        controller?.createRandomNation()
+    }
+
+    func selectNation(_ id: UUID) {
+        controller?.toggleNationSelection(id)
+    }
+
+    func openNationDetails(_ id: UUID) {
+        controller?.openNationDetails(id: id)
+    }
+
+    func nationDetailSectionIsVisible(_ section: NationDetailSection) -> Bool {
+        nationDetailSections.contains(section)
+    }
+
+    func toggleNationDetailSection(_ section: NationDetailSection) {
+        if let i = nationDetailSections.firstIndex(of: section) {
+            nationDetailSections.remove(at: i)
+        } else {
+            nationDetailSections.append(section)
+        }
+    }
+
+    func moveNationDetailSection(_ section: NationDetailSection, earlier: Bool) {
+        guard let i = nationDetailSections.firstIndex(of: section) else { return }
+        let j = earlier ? i - 1 : i + 1
+        guard j >= 0, j < nationDetailSections.count else { return }
+        nationDetailSections.swapAt(i, j)
+    }
+
+    func openResearch(_ id: UUID) {
+        controller?.openResearch(id: id)
+    }
+
+    func openCityDetails(_ id: UUID) {
+        controller?.openCityDetails(id: id)
+    }
+
+    func openWarDetails(_ id: UUID) {
+        controller?.openWarDetails(id: id)
+    }
+
+    func openResourceDetails(_ id: UUID) {
+        controller?.openResourceDetails(id: id)
+    }
+
+    func openManufacturing(_ id: UUID) {
+        controller?.openManufacturing(id: id)
+    }
+
+    func openNationComparison() {
+        controller?.openNationComparison()
+    }
+
+    func openDialogDetail(_ id: UUID) {
+        controller?.openDialogDetail(id: id)
+    }
+
+    func openDecisionDetail(_ id: UUID) {
+        controller?.openDecisionDetail(id: id)
+    }
+
+    func openWarRecordDetail(_ record: CivWarRecord) {
+        controller?.openWarRecordDetail(record: record)
+    }
+
+    func openNearWarDetail(_ id: UUID) {
+        controller?.openNearWarDetail(id: id)
+    }
+
+    func setNationTreasury(_ id: UUID, input: String) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let amount = Double(trimmed) else { return }
+        controller?.setNationTreasury(id: id, amount: amount)
+    }
+
+    func adjustNationTreasury(_ id: UUID, by delta: Double) {
+        controller?.adjustNationTreasury(id: id, by: delta)
+    }
+
+    func setResourceDepositLevel(_ id: UUID, concentration: Double) {
+        controller?.setResourceDepositLevel(id: id, concentration: concentration)
+    }
+
+    func depositOwnerIndex(_ id: UUID) -> Int? {
+        controller?.depositOwnerIndex(id: id)
+    }
+
+    func openGrantPicker(_ id: UUID) {
+        controller?.openGrantPicker(id: id)
+    }
+
+    func closeGrantPicker() {
+        controller?.closeGrantPicker()
+    }
+
+    func grantTechnology(_ index: Int) {
+        controller?.grantTechnology(techIndex: index)
+    }
+
+    /// Gives a technology to a nation for free (research tree right-click "Gift Research").
+    func giftTechnology(to nationID: UUID, techIndex: Int) {
+        controller?.giftTechnology(to: nationID, techIndex: techIndex)
+    }
+
+    func setGrantEraFilter(_ era: Int) {
+        grantEraFilter = era
+    }
+
+    func cancelNationDraft() {
+        controller?.cancelNationDraft()
+    }
+
+    func confirmNationDraft() {
+        controller?.confirmNationDraft()
+    }
+
+    func selectResearch(_ index: Int) {
+        controller?.selectResearch(techIndex: index)
+    }
+
+    func setResearchEraFilter(_ era: Int) {
+        researchEraFilter = era
+    }
+
+    func closeModal() {
+        controller?.closeModal()
+    }
+
+    func setOverlay(_ mode: OverlayMode) {
+        overlayMode = mode
+        controller?.overlayChanged()
+    }
+
+    func newMap() {
+        controller?.generateNewMap()
+    }
+
+    /// Opens the save dialog and writes the whole game as a Markdown save file.
+    func saveGameToFile() {
+        controller?.saveGameToFile()
+    }
+
+    /// Opens the open dialog and restores the game from a Markdown save file.
+    func loadGameFromFile() {
+        controller?.loadGameFromFile()
+    }
+
+    /// Generates a deterministic world whose seed is derived from the typed name.
+    func generateFromSeedName() {
+        let raw = seedNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, !isGenerating else { return }
+        seedNameInput = raw
+        controller?.generateMap(named: raw)
+        controller?.focusGlobe()
+    }
+
+    func resetView() {
+        controller?.resetView()
+    }
+
+    // MARK: Pinned places
+
+    func addCurrentPlace() {
+        let raw = newPlaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, hasRegion else { return }
+        places.append(SavedPlace(name: raw, lat: region.lat, lon: region.lon))
+        newPlaceName = ""
+        controller?.placesChanged()
+        controller?.focusGlobe()
+    }
+
+    func removePlace(_ id: UUID) {
+        places.removeAll { $0.id == id }
+        controller?.placesChanged()
+    }
+
+    func goToPlace(_ place: SavedPlace) {
+        controller?.goToPlace(place)
+    }
+
+    // MARK: Map resources
+
+    /// Resource report (mining, use and trade) for the nation at `idx`.
+    func nationResourceReport(_ idx: Int) -> NationResourceReport? {
+        controller?.nationResourceReport(idx)
+    }
+
+    /// Builds one farm for a nation if a farming-research idea and the treasury allow.
+    func buildFarm(_ nationID: UUID) {
+        controller?.buildFarm(nationID: nationID)
+    }
+
+    /// Shipping capability and port of a nation.
+    func shippingInfo(_ idx: Int) -> NationShippingInfo {
+        controller?.shippingInfo(idx) ?? NationShippingInfo()
+    }
+
+    /// Battlefield and home-terrain familiarity for a war.
+    func warTerrainInfo(_ war: CivWar) -> WarTerrainInfo {
+        controller?.warTerrainInfo(war) ?? WarTerrainInfo()
+    }
+
+    /// War assessment including home-terrain familiarity on the current battlefield.
+    func warAssessment(_ war: CivWar) -> (leader: Int?, margin: Double, attackerScore: Double, defenderScore: Double) {
+        controller?.warAssessment(war) ?? CivilizationSimulation.warAssessment(for: war, nations: nations, wars: civWars)
+    }
+
+    /// Selects a resource for placement; clicking the selected resource again
+    /// returns the globe to normal navigation/selection mode.
+    func selectResource(_ type: ResourceType) {
+        resourceSelection = (resourceSelection == type) ? nil : type
+        resourceHolding = false
+        resourceHoldConcentration = 0
+        controller?.resourceSelectionChanged()
+    }
+
+    func toggleResourcesOnMap() {
+        showResourcesOnMap.toggle()
+        controller?.resourcesVisibilityChanged()
+    }
+
+    func clearResourceSelection() {
+        guard resourceSelection != nil else { return }
+        resourceSelection = nil
+        resourceHolding = false
+        resourceHoldConcentration = 0
+        controller?.resourceSelectionChanged()
+    }
+
+    func apply(stats s: GlobalStats, region r: RegionInfo?) {
+        stats = s
+        if let r = r {
+            region = r
+            hasRegion = true
+        }
+        tempHistory.append(s.meanTempC)
+        if tempHistory.count > 90 {
+            tempHistory.removeFirst(tempHistory.count - 90)
+        }
+    }
+}

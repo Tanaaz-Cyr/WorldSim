@@ -1,0 +1,32 @@
+# Build outputs and generated app bundles
+.build/
+dist/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+.swiftpm/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Local secrets and credentials — never commit these
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+*.secrets
+secret*
+secrets/
+ai_settings.json
+session.plist
+*.local
+
+# Editors / OS backups
+*~
+*.swp
+.idea/
+.vscode/
