@@ -193,8 +193,9 @@ over territory, resources and ambition.
   declare war on a neighbour or make peace, whether to found towns, whether to build a farm, and
   what tax rate to charge, and which other nation to open trade talks with. Automatic background
   wars and automatic farm building are suppressed for AI-led nations so the model alone makes those
-  choices. The **AI** tab's **Requests & Replies** log shows every request sent to the model and its
-  raw reply, plus the resulting actions and the ruler's stated reason. The lower-left panel is now
+  choices. Because nations sharing a model are batched, every nation in a batch records the shared
+  request and raw reply in the **Requests & Replies** log, together with its own resulting actions
+  and the ruler's stated reason. The lower-left panel is now
   tabbed: **Pinned Places**, **Dialogs**, **Wars** and **War Like**. **Wars** lists every
   ongoing war and the history of all finished wars — who fought, who won (or stalemate), the
   cause, dates and duration, and what each party gained or lost (regions and cities taken/lost,
@@ -1395,8 +1396,13 @@ The **AI** tab in the lower-right panel connects the simulation to an LLM throug
   that made it.
 - **Decision cadence** — each living nation is asked for a decision when its research project
   changes, when it has no project, or once per interval (**Decide every 2 / 4 / 8 / 15 yr**;
-  default 4). At most two requests are in flight at once; **Ask AI now** requests a fresh decision
-  for every nation immediately. Requests run asynchronously so the simulation never blocks.
+  default 4). **Batched by model:** all due nations that share the same model are packaged into a
+  single request (one prompt with the shared rules once and a clearly delimited brief for each
+  nation; the model returns one `{"decisions":[...]}` JSON object with one decision per nation).
+  Request count therefore equals the number of distinct models in use, not the number of nations —
+  if all nations share a model, all their decisions arrive in one request. A model with a batch in
+  flight is skipped until it returns; **Ask AI now** sends a fresh batched decision for every
+  nation immediately. Requests run asynchronously so the simulation never blocks.
 - **Rules and objectives in the prompt** — before deciding, every nation's ruler is given the
   rules of the world in the system prompt: how population grows and dies (food security, famine
   below 30 %, crowding, war), where food comes from (crops by river, rainfall, climate and

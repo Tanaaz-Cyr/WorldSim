@@ -79,7 +79,9 @@ final class AppController: NSObject, NSWindowDelegate {
     private var mouseMoveMonitor: Any?
     private var pressedKeys = Set<UInt16>()
     // AI (Ollama) decision scheduling.
-    private var aiInFlight = Set<UUID>()
+    /// Models with a batched decision request currently in flight. All nations
+    /// using the same model are packaged into one request per tick.
+    private var aiInFlight = Set<String>()
     private var aiLastRequestDay: [UUID: Double] = [:]
     private var aiLastTechCount: [UUID: Int] = [:]
     /// Near-war crisis tracking: one target reply in flight at a time, with
@@ -1406,37 +1408,89 @@ final class AppController: NSObject, NSWindowDelegate {
         if state.aiProvider.isOn { aiTick() }
     }
 
-    /// Schedules AI decisions: each living nation is asked when its research
-    /// project changes, when it has no project, or once per decision interval;
-    /// at most two requests are in flight at a time. Each nation may use its own
-    /// model (see `aiModel(for:)`).
+    /// Schedules AI decisions in batches. Nations due for a decision are
+    /// grouped by their assigned model; every nation using the same model is
+    /// packaged into ONE request and sent to that model together, instead of
+    /// sending one request per nation. A nation becomes due when its research
+    /// project changes, when it has no project, or once per decision interval.
     private func aiTick() {
         guard state.aiProvider.isOn, let civ = civilization, let renderer = renderer, renderer.hasWorld else { return }
         let day = civ.elapsedDayCount
         let intervalDays = max(1.0, state.aiDecisionIntervalYears) * 365.2425
         let baseSettings = state.aiSettings
+        var groups: [String: [Int]] = [:]
         for (idx, n) in civ.nations.enumerated() where n.isFounded && n.isAlive {
-            if aiInFlight.contains(n.id) { continue }
-            if aiInFlight.count >= 2 { break }
             let last = aiLastRequestDay[n.id] ?? -Double.greatestFiniteMagnitude
             let lastTech = aiLastTechCount[n.id] ?? n.researchedCount
             let due = (day - last >= intervalDays) || (n.researchedCount != lastTech) || (n.currentTech == nil)
             if !due { continue }
             let model = aiModel(for: n)
             guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            groups[model, default: []].append(idx)
+        }
+        for (model, indices) in groups where !indices.isEmpty {
+            if aiInFlight.contains(model) { continue }
             var settings = baseSettings
             settings.model = model
-            let req = buildAIRequest(civ: civ, index: idx)
-            aiInFlight.insert(n.id)
-            aiLastRequestDay[n.id] = day
-            aiLastTechCount[n.id] = n.researchedCount
+            let req = buildAIBatchRequest(civ: civ, indices: indices)
+            aiInFlight.insert(model)
+            for idx in indices {
+                let n = civ.nations[idx]
+                aiLastRequestDay[n.id] = day
+                aiLastTechCount[n.id] = n.researchedCount
+            }
             state.aiInFlight = aiInFlight.count
-            state.aiStatus = "Thinking · \(n.name) · \(model)…"
+            if indices.count == 1 {
+                state.aiStatus = "Thinking · \(civ.nations[indices[0]].name) · \(model)…"
+            } else {
+                state.aiStatus = "Thinking · \(indices.count) nations · \(model)…"
+            }
+            let ids = indices.map { civ.nations[$0].id }
             OllamaClient.chat(settings: settings, system: req.system, user: req.user) { [weak self] result in
-                self?.finishAIRequest(nationID: n.id, nationName: n.name, model: model, request: req.user, result: result)
+                self?.finishAIBatchRequest(nationIDs: ids, model: model, request: req.user, result: result)
             }
         }
         aiCrisisTick(civ: civ, day: day)
+    }
+
+    /// Builds one packaged prompt for all nations in `indices` sharing a model.
+    /// The rules are included once and each nation's brief follows in a clearly
+    /// delimited block; the model returns one JSON object with a decision per
+    /// nation, so request count drops from one-per-nation to one-per-model.
+    private func buildAIBatchRequest(civ: CivilizationSimulation, indices: [Int]) -> (system: String, user: String) {
+        guard let firstIdx = indices.first else { return ("", "") }
+        let base = buildAIRequest(civ: civ, index: firstIdx)
+        let oldIntro = "You are the ruler of one nation in WorldSim, a historical world simulation. Each nation is led independently by its own ruler (other nations may be led by other models), and you pursue the interests of the nation described. You make one decision at a time and reply with a single JSON object and nothing else."
+        let newIntro = "You are role-playing the separate AI rulers of multiple nations in WorldSim, a historical world simulation. The nations listed in this request share the same AI model, so their briefs are packaged together to save requests. Decide for each nation independently according to that nation's own circumstances, ruler attributes, laws of the world and interests. Reply with a single JSON object and nothing else containing one decision for every nation listed."
+        var system = base.system
+        if system.contains(oldIntro) {
+            system = system.replacingOccurrences(of: oldIntro, with: newIntro)
+        } else {
+            system = newIntro + "\n\n" + system
+        }
+        system += """
+
+
+        MULTI-NATION BATCH OUTPUT
+        Return ONE JSON object of this exact shape:
+        {"decisions":[{"nation":"<exact nation name>", "...decision fields..."}, ...]}
+        - Every decision object MUST include "nation": the exact nation name from its block header.
+        - Include exactly one decision object for every nation listed, in the same order; never skip a nation and never invent an extra one.
+        - Each decision object uses the fields described in the rules above: research, attack, peace, found_city, build_farm, tax_rate, city_taxes, spending, trade, reason.
+        - Each nation decides for itself: its research, wars, taxes, city taxes, spending and trade must serve that nation's own interests.
+        """
+        var blocks: [String] = []
+        blocks.reserveCapacity(indices.count)
+        for (k, idx) in indices.enumerated() {
+            let req = buildAIRequest(civ: civ, index: idx)
+            let marker = "\nDECISION: you are the ruler"
+            var context = req.user
+            if let r = context.range(of: marker) { context = String(context[..<r.lowerBound]) }
+            blocks.append("=== NATION \(k + 1) OF \(indices.count): \(civ.nations[idx].name) ===\n" + context)
+        }
+        let user = blocks.joined(separator: "\n\n")
+            + "\n\nDECIDE FOR ALL \(indices.count) NATION\(indices.count == 1 ? "" : "S") listed above. Reply with the single {\"decisions\":[...]} JSON object containing exactly \(indices.count) decision\(indices.count == 1 ? "" : "s"), each tagged with its exact nation name."
+        return (system, user)
     }
 
     // MARK: Aggression-driven near-war crises
@@ -1457,7 +1511,7 @@ final class AppController: NSObject, NSWindowDelegate {
     private func aiCrisisTick(civ: CivilizationSimulation, day: Double) {
         if aiNextCrisisCheckDay < -1.0 { aiNextCrisisCheckDay = day + 20.0 }
         guard day >= aiNextCrisisCheckDay else { return }
-        guard aiCrisisInFlight.isEmpty, aiInFlight.count < 2 else {
+        guard aiCrisisInFlight.isEmpty, aiInFlight.isEmpty else {
             aiNextCrisisCheckDay = day + 10.0
             return
         }
@@ -1673,41 +1727,52 @@ final class AppController: NSObject, NSWindowDelegate {
         saveSession()
     }
 
-    private func finishAIRequest(nationID: UUID, nationName: String, model: String, request: String, result: Result<String, Error>) {
-        aiInFlight.remove(nationID)
+    /// Applies a batched reply to every nation that shared the model request.
+    private func finishAIBatchRequest(nationIDs: [UUID], model: String, request: String, result: Result<String, Error>) {
+        aiInFlight.remove(model)
         state.aiInFlight = aiInFlight.count
         guard let civ = civilization else { return }
         let year = civilYearLabel(elapsedDays: civ.elapsedDayCount)
+        let names = nationIDs.compactMap { id in civ.nations.first(where: { $0.id == id })?.name }
         switch result {
         case .failure(let err):
-            var rec = AIDecisionRecord(nationID: nationID, nationName: nationName, year: year,
-                                       summary: "Request failed: \(err.localizedDescription)", reason: nil, isError: true, model: model)
-            rec.request = request
-            rec.reply = "Error: \(err.localizedDescription)"
-            pushAIRecord(rec)
+            for id in nationIDs {
+                guard let n = civ.nations.first(where: { $0.id == id }) else { continue }
+                var rec = AIDecisionRecord(nationID: id, nationName: n.name, year: year,
+                                           summary: "Request failed: \(err.localizedDescription)", reason: nil, isError: true, model: model)
+                rec.request = request
+                rec.reply = "Error: \(err.localizedDescription)"
+                pushAIRecord(rec)
+            }
             if aiInFlight.isEmpty { state.aiStatus = "Error · \(err.localizedDescription)" }
         case .success(let raw):
             guard state.aiProvider.isOn else { return }
-            guard let decision = AINationDecision.parse(raw) else {
-                var rec = AIDecisionRecord(nationID: nationID, nationName: nationName, year: year,
-                                           summary: "Could not read a decision from the reply", reason: String(raw.prefix(140)), isError: true, model: model)
-                rec.request = request
-                rec.reply = raw
-                pushAIRecord(rec)
-                if aiInFlight.isEmpty { state.aiStatus = "Ready · \(state.aiModel)" }
-                return
+            let parsed = AINationDecision.parseBatch(raw, nationNames: names)
+            var tradeTargets: [(UUID, UUID)] = []
+            for id in nationIDs {
+                guard let nidx = civ.nationIndex(id: id) else { continue }
+                let nation = civ.nations[nidx]
+                if let decision = parsed[nation.name.lowercased()] {
+                    let outcome = applyAIDecision(decision, nationID: id, civ: civ)
+                    var rec = AIDecisionRecord(nationID: id, nationName: nation.name, year: year,
+                                               summary: outcome.summary, reason: decision.reason, isError: false, model: model)
+                    rec.request = request
+                    rec.reply = raw
+                    pushAIRecord(rec)
+                    if let target = outcome.tradeTarget { tradeTargets.append((id, target)) }
+                } else {
+                    var rec = AIDecisionRecord(nationID: id, nationName: nation.name, year: year,
+                                               summary: "No decision returned for this nation in the batched reply", reason: String(raw.prefix(140)), isError: true, model: model)
+                    rec.request = request
+                    rec.reply = raw
+                    pushAIRecord(rec)
+                }
             }
-            let result = applyAIDecision(decision, nationID: nationID, civ: civ)
-            var rec = AIDecisionRecord(nationID: nationID, nationName: nationName, year: year,
-                                       summary: result.summary, reason: decision.reason, isError: false, model: model)
-            rec.request = request
-            rec.reply = raw
-            pushAIRecord(rec)
             if aiInFlight.isEmpty { state.aiStatus = "Ready · \(state.aiModel)" }
             syncCivilizationUI(force: true)
             saveSession()
-            if let target = result.tradeTarget {
-                startAITradeDialog(from: nationID, to: target, civ: civ)
+            for (from, to) in tradeTargets {
+                startAITradeDialog(from: from, to: to, civ: civ)
             }
         }
     }

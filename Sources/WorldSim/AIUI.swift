@@ -136,7 +136,7 @@ struct AIContent: View {
                         Button("Ask AI now") { app.askAINow() }
                             .buttonStyle(GhostButtonStyle(height: 24))
                             .disabled(!providerOn)
-                            .help("Ask the model for a fresh decision for every nation right away")
+                            .help("Ask each model for a fresh batched decision for all its nations right away (one request per model)")
                     }
 
                     HStack(alignment: .top, spacing: 5) {

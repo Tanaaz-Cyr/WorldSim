@@ -298,6 +298,73 @@ struct AINationDecision {
         return d
     }
 
+    /// Parses a batched reply containing decisions for several nations.
+    /// Accepts {"decisions":[{...}]} (preferred), a top-level array, an object
+    /// keyed by nation name, or (for a single-nation batch) a plain decision
+    /// object. Returns decisions keyed by lowercased exact nation name.
+    static func parseBatch(_ raw: String, nationNames: [String]) -> [String: AINationDecision] {
+        var out: [String: AINationDecision] = [:]
+        func matchName(_ rawName: String) -> String? {
+            let t = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if t.isEmpty { return nil }
+            if let exact = nationNames.first(where: { $0.lowercased() == t }) { return exact }
+            return nationNames.first(where: {
+                let l = $0.lowercased()
+                return l.contains(t) || t.contains(l)
+            })
+        }
+        func decisionFrom(_ dict: [String: Any]) -> AINationDecision? {
+            guard let data = try? JSONSerialization.data(withJSONObject: dict),
+                  let str = String(data: data, encoding: .utf8) else { return nil }
+            return AINationDecision.parse(str)
+        }
+        // Recover a JSON object or array from prose / code fences / thinking.
+        var root: Any? = nil
+        if let s = raw.firstIndex(of: "{"), let e = raw.lastIndex(of: "}"), s < e,
+           let data = String(raw[s...e]).data(using: .utf8) {
+            root = try? JSONSerialization.jsonObject(with: data)
+        }
+        if root == nil, let s = raw.firstIndex(of: "["), let e = raw.lastIndex(of: "]"), s < e,
+           let data = String(raw[s...e]).data(using: .utf8) {
+            root = try? JSONSerialization.jsonObject(with: data)
+        }
+        if let arr = root as? [Any] {
+            for item in arr {
+                guard let dict = item as? [String: Any],
+                      let nameRaw = (dict["nation"] as? String) ?? (dict["name"] as? String),
+                      let name = matchName(nameRaw),
+                      let d = decisionFrom(dict) else { continue }
+                out[name.lowercased()] = d
+            }
+        } else if let dict = root as? [String: Any] {
+            if let arr = dict["decisions"] as? [Any] {
+                for item in arr {
+                    guard let dct = item as? [String: Any],
+                          let nameRaw = (dct["nation"] as? String) ?? (dct["name"] as? String),
+                          let name = matchName(nameRaw),
+                          let d = decisionFrom(dct) else { continue }
+                    out[name.lowercased()] = d
+                }
+            } else {
+                // Object keyed by nation name: {"Ur": {...}, "Uruk": {...}}
+                var matchedKeyed = false
+                for (key, value) in dict {
+                    guard let inner = value as? [String: Any],
+                          let name = matchName(key),
+                          let d = decisionFrom(inner) else { continue }
+                    out[name.lowercased()] = d
+                    matchedKeyed = true
+                }
+                if !matchedKeyed, nationNames.count == 1, let d = parse(raw), let only = nationNames.first {
+                    out[only.lowercased()] = d
+                }
+            }
+        } else if nationNames.count == 1, let d = parse(raw), let only = nationNames.first {
+            out[only.lowercased()] = d
+        }
+        return out
+    }
+
     private static func boolValue(_ v: Any?) -> Bool? {
         if let b = v as? Bool { return b }
         if let n = v as? NSNumber { return n.boolValue }
@@ -399,7 +466,7 @@ final class OllamaClient {
         guard let data = try? JSONSerialization.data(withJSONObject: body) else {
             completion(.failure(APIError(message: "Could not build request"))); return
         }
-        guard let req = makeRequest(path: "/api/chat", method: "POST", settings: settings, body: data, timeout: 75) else {
+        guard let req = makeRequest(path: "/api/chat", method: "POST", settings: settings, body: data, timeout: 180) else {
             completion(.failure(APIError(message: "Invalid server address"))); return
         }
         URLSession.shared.dataTask(with: req) { data, response, error in
