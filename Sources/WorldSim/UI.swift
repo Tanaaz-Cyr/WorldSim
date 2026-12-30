@@ -22,6 +22,36 @@ enum Theme {
     static let panelTint = Color(red: 0.035, green: 0.052, blue: 0.095)
 }
 
+// MARK: - Temperature colour scale
+
+/// Temperature colour ramp shared with the globe's thermal shader:
+/// blue at -15 °C and below, red at +35 °C and above.
+let temperatureScaleStops: [(Double, Double, Double)] = [
+    (0.04, 0.14, 0.78),
+    (0.05, 0.42, 0.96),
+    (0.10, 0.72, 0.95),
+    (0.22, 0.86, 0.52),
+    (0.96, 0.90, 0.26),
+    (1.00, 0.54, 0.12),
+    (0.95, 0.18, 0.12),
+    (0.86, 0.04, 0.08)
+]
+
+func temperatureColor(_ celsius: Double) -> Color {
+    let x = clampd((celsius + 15.0) / 50.0, 0, 1) * 7.0
+    let i = min(Int(x.rounded(.down)), 6)
+    let f = x - Double(i)
+    let a = temperatureScaleStops[i]
+    let b = temperatureScaleStops[i + 1]
+    return Color(red: a.0 + (b.0 - a.0) * f,
+                 green: a.1 + (b.1 - a.1) * f,
+                 blue: a.2 + (b.2 - a.2) * f)
+}
+
+let temperatureScaleColors: [Color] = temperatureScaleStops.map {
+    Color(red: $0.0, green: $0.1, blue: $0.2)
+}
+
 // MARK: - Reusable surfaces
 
 /// Dark translucent backdrop for floating cards. Earlier this used a live
@@ -1753,7 +1783,7 @@ struct RegionPanel: View {
                     .padding(.top, 12)
 
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 9), GridItem(.flexible(), spacing: 9)], spacing: 8) {
-                        regionStat(icon: "thermometer.medium", label: "TEMP", value: String(format: "%.1f°C", r.tempC), tint: r.tempC > 28 ? Theme.coral : (r.tempC < 0 ? Theme.cyan : Theme.text))
+                        regionStat(icon: "thermometer.medium", label: "TEMP", value: String(format: "%.1f°C", r.tempC), tint: temperatureColor(r.tempC))
                         regionStat(icon: "wind", label: "WIND", value: String(format: "%@ %.0f km/h", compassDirection(r.windDirDeg), r.windSpeedMS * 3.6), tint: Theme.text)
                         regionStat(icon: "humidity.fill", label: "HUMIDITY", value: String(format: "%.0f%%", r.humidityPct), tint: Theme.cyan)
                         regionStat(icon: "cloud.rain.fill", label: "PRECIP", value: String(format: "%.1f mm/h", r.precipMM), tint: r.precipMM > 4 ? Theme.cyan : Theme.text)
@@ -1763,6 +1793,24 @@ struct RegionPanel: View {
                     // Altitude of the selected location.
                     regionStat(icon: "mountain.2.fill", label: "ALTITUDE", value: altitudeText(r), tint: r.isWater ? Theme.dim : (r.altitudeM > 1800 ? Theme.coral : (r.altitudeM > 800 ? Theme.amber : Theme.text)))
                         .padding(.top, 8)
+
+                    Button(action: { app.openRegionYearSummary() }) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "calendar")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text("FULL YEAR INFO")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .tracking(0.9)
+                        }
+                        .foregroundColor(Theme.cyan)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 29)
+                        .background(Capsule().fill(Theme.cyan.opacity(0.11)))
+                        .overlay(Capsule().strokeBorder(Theme.cyan.opacity(0.32), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 10)
+                    .help("Show complete full-year weather for this region")
                 } else {
                     Text("Click anywhere on the globe to inspect local weather and geography.")
                         .font(.system(size: 11.5, weight: .medium))
@@ -2200,3 +2248,147 @@ struct HintView: View {
         .shadow(color: .black.opacity(0.8), radius: 3, x: 0, y: 1)
     }
 }
+
+// MARK: - Selected region full-year summary
+
+struct RegionYearDialog: View {
+    @EnvironmentObject var app: AppState
+    let summary: RegionYearSummary
+
+    private func headerCell(_ title: String, width: CGFloat, align: Alignment = .trailing) -> some View {
+        Text(title)
+            .font(.system(size: 8.6, weight: .bold, design: .rounded))
+            .tracking(0.8)
+            .foregroundColor(Theme.faint)
+            .frame(width: width, alignment: align)
+    }
+
+    private func valueCell(_ text: String, width: CGFloat, tint: Color = Theme.text) -> some View {
+        Text(text)
+            .font(.system(size: 11.2, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundColor(tint)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .frame(width: width, alignment: .trailing)
+    }
+
+    var body: some View {
+        ModalCard(width: 740, height: 760) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "calendar")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(Theme.cyan)
+                    Text("REGION FULL YEAR")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        .tracking(1.6)
+                        .foregroundColor(Theme.cyan)
+                    TinyChip(text: "\(formatCoordinate(summary.lat, positive: "N", negative: "S"))  \(formatCoordinate(summary.lon, positive: "E", negative: "W"))")
+                    TinyChip(text: summary.biome.uppercased(), color: Theme.green)
+                    Spacer(minLength: 0)
+                    ModalCloseButton { app.closeModal() }
+                }
+
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        CivStatTile(label: "Annual Max Temp", value: String(format: "%.1f°C", summary.annualMaxTempC), tint: temperatureColor(summary.annualMaxTempC))
+                        CivStatTile(label: "Annual Min Temp", value: String(format: "%.1f°C", summary.annualMinTempC), tint: temperatureColor(summary.annualMinTempC))
+                        CivStatTile(label: "Annual Avg Temp", value: String(format: "%.1f°C", summary.annualAvgTempC), tint: temperatureColor(summary.annualAvgTempC))
+                        CivStatTile(label: "Annual Rain", value: String(format: "%.0f mm", summary.totalRainMM), tint: Theme.cyan)
+                    }
+                    HStack(spacing: 8) {
+                        CivStatTile(label: "Rainy Days", value: "\(summary.totalRainyDays)", tint: Theme.blue)
+                        CivStatTile(label: "Cloudy Days", value: "\(summary.totalCloudyDays)", tint: Theme.dim)
+                        CivStatTile(label: "Clear Days", value: "\(summary.totalClearDays)", tint: Theme.amber)
+                    }
+                }
+
+                // Visible temperature colour scale (same ramp as the globe overlay).
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text("TEMPERATURE SCALE")
+                            .font(.system(size: 8.3, weight: .bold, design: .rounded))
+                            .tracking(1.1)
+                            .foregroundColor(Theme.faint)
+                        Spacer(minLength: 0)
+                        Text("−15°C and below = blue  ·  +35°C and above = red")
+                            .font(.system(size: 8.3, weight: .semibold, design: .rounded))
+                            .foregroundColor(Theme.faint)
+                    }
+                    LinearGradient(gradient: Gradient(colors: temperatureScaleColors), startPoint: .leading, endPoint: .trailing)
+                        .frame(height: 9)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.7))
+                    HStack(spacing: 0) {
+                        Text("−15°C").foregroundColor(temperatureColor(-15))
+                        Spacer(minLength: 0)
+                        Text("0°C").foregroundColor(temperatureColor(0))
+                        Spacer(minLength: 0)
+                        Text("15°C").foregroundColor(temperatureColor(15))
+                        Spacer(minLength: 0)
+                        Text("25°C").foregroundColor(temperatureColor(25))
+                        Spacer(minLength: 0)
+                        Text("+35°C").foregroundColor(temperatureColor(35))
+                    }
+                    .font(.system(size: 8.2, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                }
+
+                HStack(spacing: 10) {
+                    Text("MONTHLY CLIMATOLOGY")
+                        .font(.system(size: 8.6, weight: .bold, design: .rounded))
+                        .tracking(1.3)
+                        .foregroundColor(Theme.faint)
+                    Spacer(minLength: 0)
+                    Text("Monthly climatology · altitude \(String(format: "%.0f", summary.altitudeM)) m")
+                        .font(.system(size: 8.8, weight: .medium, design: .rounded))
+                        .foregroundColor(Theme.faint)
+                }
+
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) {
+                            headerCell("MONTH", width: 112, align: .leading)
+                            headerCell("MAX TEMP", width: 86)
+                            headerCell("MIN TEMP", width: 86)
+                            headerCell("RAIN", width: 96)
+                            headerCell("RAINY DAYS", width: 78)
+                            headerCell("CLOUDY DAYS", width: 78)
+                            headerCell("CLEAR DAYS", width: 78)
+                        }
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 10)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.055)))
+
+                        ForEach(summary.months) { m in
+                            HStack(spacing: 0) {
+                                Text(m.name)
+                                    .font(.system(size: 11.2, weight: .semibold, design: .rounded))
+                                    .foregroundColor(Theme.text)
+                                    .frame(width: 112, alignment: .leading)
+                                valueCell(String(format: "%.1f°C", m.maxTempC), width: 86, tint: temperatureColor(m.maxTempC))
+                                valueCell(String(format: "%.1f°C", m.minTempC), width: 86, tint: temperatureColor(m.minTempC))
+                                valueCell(String(format: "%.1f mm", m.rainMM), width: 96, tint: m.rainMM > 0.5 ? Theme.cyan : Theme.faint)
+                                valueCell("\(m.rainyDays)", width: 78, tint: m.rainyDays > 0 ? Theme.blue : Theme.faint)
+                                valueCell("\(m.cloudyDays)", width: 78, tint: Theme.dim)
+                                valueCell("\(m.clearDays)", width: 78, tint: m.clearDays > 0 ? Theme.amber : Theme.faint)
+                            }
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 10)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(m.id % 2 == 0 ? 0.025 : 0.008)))
+                        }
+                    }
+                }
+                .frame(maxHeight: .infinity)
+
+                Text("Temperatures are daily max/min for each month; rain is monthly total in millimetres; rainy days are days with measurable rain; cloudy/clear days count dominant sky cover.")
+                    .font(.system(size: 8.6, weight: .medium, design: .rounded))
+                    .foregroundColor(Theme.faint)
+                    .lineSpacing(1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+

@@ -131,6 +131,34 @@ struct RegionInfo {
     var biomeType: Biome = .grassland
 }
 
+struct RegionMonthSummary: Identifiable {
+    let id: Int
+    let name: String
+    let maxTempC: Double
+    let minTempC: Double
+    let avgTempC: Double
+    let rainMM: Double
+    let rainyDays: Int
+    let cloudyDays: Int
+    let clearDays: Int
+}
+
+struct RegionYearSummary {
+    let lat: Double
+    let lon: Double
+    let biome: String
+    let isWater: Bool
+    let altitudeM: Double
+    let annualMaxTempC: Double
+    let annualMinTempC: Double
+    let annualAvgTempC: Double
+    let totalRainMM: Double
+    let totalRainyDays: Int
+    let totalCloudyDays: Int
+    let totalClearDays: Int
+    let months: [RegionMonthSummary]
+}
+
 struct GlobalStats {
     var meanTempC: Double = 14.5
     var targetTempC: Double = 14.5
@@ -176,6 +204,10 @@ final class WeatherSimulation {
     // Static geography.
     private(set) var elevation: [Float]
     private(set) var ocean: [Float]
+    private(set) var terrainTemp: [Float]
+    private(set) var terrainRain: [Float]
+    private(set) var terrainCloud: [Float]
+    private(set) var terrainMoisture: [Float]
     private(set) var moisture: [Float]
     private(set) var biome: [UInt8]
     /// Static river influence per cell (0 = none, up to 1 on major rivers).
@@ -185,12 +217,26 @@ final class WeatherSimulation {
     private(set) var temp: [Float]
     private(set) var q: [Float]
     private(set) var cloud: [Float]
+    /// Finite cloud-water reservoir (condensed water carried by clouds).
+    /// Clouds rain from this budget; when it is spent, downwind regions stay dry.
+    private(set) var cloudWater: [Float]
     private(set) var rain: [Float]
     private(set) var soil: [Float]
     private(set) var instab: [Float]
+    // Slow real-time ecology / patches (years timescale): actual plant-available
+    // wetness, lushness for rendering, accumulated drought in years, and dryness
+    // (0 lush .. 1 desert) used by cloud/rain physics and the terrain shader.
+    private(set) var wetness: [Float]
+    private(set) var greenness: [Float]
+    private(set) var droughtYears: [Float]
+    private(set) var aridity: [Float]
+    private(set) var ecoRainAvg: [Float]
+    private var ecologyAccumDays: Float = 0
     private(set) var u: [Float]
     private(set) var v: [Float]
     private(set) var pressure: [Float]
+    private var onshoreU: [Float]
+    private var onshoreV: [Float]
 
     // Storm overlays on the simulation grid.
     private(set) var stormCloud: [Float]
@@ -203,6 +249,7 @@ final class WeatherSimulation {
     private var adCloud: [Float]
     private var adRain: [Float]
     private var adSoil: [Float]
+    private var adCW: [Float]
 
     private var meanT: Float = 14.5
     private var meanQ: Float = 0.6
@@ -248,7 +295,7 @@ final class WeatherSimulation {
     // (2.5x the surface wind); heat and moisture mix with the surface flow.
     // With real wind speeds this means a storm drifts a few degrees per day and
     // clouds move visibly at Day/s (one simulated day per second).
-    private let cloudFlowScale: Float = 2.5
+    private let cloudFlowScale: Float = ClimateModel.atmoFlowScale
     private let thermalFlowScale: Float = 1.0
     private let stormSteerScale: Float = 1.3
 
@@ -302,6 +349,10 @@ final class WeatherSimulation {
 
         elevation = [Float](repeating: 0, count: n)
         ocean = [Float](repeating: 0, count: n)
+        terrainTemp = [Float](repeating: 15, count: n)
+        terrainRain = [Float](repeating: 0.03, count: n)
+        terrainCloud = [Float](repeating: 0.5, count: n)
+        terrainMoisture = [Float](repeating: 0.5, count: n)
         moisture = [Float](repeating: 0.5, count: n)
         biome = [UInt8](repeating: 0, count: n)
         river = [Float](repeating: 0, count: n)
@@ -309,12 +360,20 @@ final class WeatherSimulation {
         temp = [Float](repeating: 15, count: n)
         q = [Float](repeating: 0.6, count: n)
         cloud = [Float](repeating: 0.3, count: n)
+        cloudWater = [Float](repeating: 0.1, count: n)
         rain = [Float](repeating: 0, count: n)
         soil = [Float](repeating: 0.4, count: n)
         instab = [Float](repeating: 0, count: n)
+        wetness = [Float](repeating: 0.5, count: n)
+        greenness = [Float](repeating: 0, count: n)
+        droughtYears = [Float](repeating: 0, count: n)
+        aridity = [Float](repeating: 0, count: n)
+        ecoRainAvg = [Float](repeating: 0.03, count: n)
         u = [Float](repeating: 0, count: n)
         v = [Float](repeating: 0, count: n)
         pressure = [Float](repeating: 1013, count: n)
+        onshoreU = [Float](repeating: 0, count: n)
+        onshoreV = [Float](repeating: 0, count: n)
         stormCloud = [Float](repeating: 0, count: n)
         stormRain = [Float](repeating: 0, count: n)
         stormInt = [Float](repeating: 0, count: n)
@@ -323,6 +382,7 @@ final class WeatherSimulation {
         adCloud = [Float](repeating: 0, count: n)
         adRain = [Float](repeating: 0, count: n)
         adSoil = [Float](repeating: 0, count: n)
+        adCW = [Float](repeating: 0, count: n)
 
         // Earth-like zonal annual-mean sea-level temperature: ~27 °C at the
         // equator, ~20 °C at 30°, ~10 °C at 45°, ~0 °C at 60°, about -25 °C near
@@ -393,12 +453,11 @@ final class WeatherSimulation {
     }
 
     @inline(__always) private func bgZonalWind(latDeg: Float) -> Float {
-        let a = abs(latDeg)
-        let trades = -7.5 * expf(-powf((a - 14.0) / 13.0, 2))
-        let westerlies = 15.0 * expf(-powf((a - 48.0) / 15.0, 2))
-        let polar = -3.5 * expf(-powf((a - 76.0) / 12.0, 2))
-        let eq = -2.5 * expf(-powf(a / 8.0, 2))
-        return trades + westerlies + polar + eq
+        ClimateModel.zonalWind(latDeg)
+    }
+
+    @inline(__always) private func bgMeridionalWind(latDeg: Float) -> Float {
+        ClimateModel.meridionalWind(latDeg)
     }
 
     @inline(__always) private func cellIndex(latDeg: Float, lonDeg: Float) -> Int {
@@ -450,6 +509,13 @@ final class WeatherSimulation {
     func load(terrain: TerrainData) {
         elevation = terrain.gridElevation
         ocean = terrain.gridOcean
+        let onshore = ClimateModel.buildOnshoreWind(ocean: ocean, w: W, h: H)
+        onshoreU = onshore.u
+        onshoreV = onshore.v
+        terrainTemp = terrain.gridTemp
+        terrainRain = terrain.gridRainfall
+        terrainCloud = terrain.gridCloud
+        terrainMoisture = terrain.gridMoisture
         moisture = terrain.gridMoisture
         biome = terrain.gridBiome
         river = terrain.gridRiver
@@ -528,17 +594,21 @@ final class WeatherSimulation {
                     + 0.5 * sinf(lon * .pi / 180 * 3 + phase1) * cosL
                 temp[i] = t
 
-                let qBand = 0.56 + 0.26 * itcz - 0.30 * subtrop + 0.15 * midlat
-                let wave = 0.10 * sinf(lon * .pi / 180 * 2.0 + latR * 1.5 + phase2)
-                    + 0.06 * sinf(lon * .pi / 180 * 3.0 - latR * 2.2 + phase3)
-                var qq = (qBand + (oc > 0.5 ? 0.12 : -0.04) + wave) * hf
-                qq = clampf(qq, 0.06, 0.94)
-                q[i] = qq
-                let cl = smoothstepf(0.56, 0.9, qBand + wave + (oc > 0.5 ? 0.08 : 0.0)) * clampf(hf, 0.1, 1.0)
-                cloud[i] = clampf(cl, 0, 0.95)
-                let r0 = clampf(smoothstepf(0.75, 0.95, qq) * cl * 0.7, 0, 1.0)
-                rain[i] = r0 < 0.006 ? 0 : r0
-                soil[i] = oc > 0.5 ? 0 : clampf(moisture[i] * 0.8 + 0.1 + wave, 0.08, 0.95)
+                let wave = 0.06 * sinf(lon * .pi / 180 * 2.0 + latR * 1.5 + phase2)
+                    + 0.04 * sinf(lon * .pi / 180 * 3.0 - latR * 2.2 + phase3)
+                // Start from the climate pass that generated this world: humid
+                // ocean/forest air, dry desert air, and a modest cloud-water
+                // reservoir so weather begins in the same state as the biomes.
+                let qq = oc > 0.5 ? clampf(0.78 + wave * 0.4, 0.5, 0.98)
+                    : clampf(0.26 + 0.58 * moisture[i] + wave * 0.3, 0.10, 0.95)
+                q[i] = qq * clampf(hf, 0.15, 1.5)
+                let cwInit = oc > 0.5
+                    ? clampf(0.18 + 0.18 * smoothstepf(0.25, 0.75, moisture[i]), 0, 0.55)
+                    : clampf(0.30 * smoothstepf(0.18, 0.62, moisture[i]), 0, 0.45)
+                cloudWater[i] = cwInit
+                cloud[i] = smoothstepf(0.035, 0.34, cwInit)
+                rain[i] = 0
+                soil[i] = oc > 0.5 ? 0 : clampf(moisture[i] * 0.78 + 0.04, 0.05, 0.95)
                 instab[i] = clampf((t - 12) / 18, 0, 1.0) * qq * 0.7
             }
         }
@@ -556,6 +626,8 @@ final class WeatherSimulation {
         let bias = tMean - meanInit / max(wsum, 0.0001)
         for i in 0..<N { temp[i] += bias }
 
+        initializeEcology()
+        ecologyAccumDays = 0
         spawnInitialStorms()
         fillStormOverlays()
         computeGlobalMeans()
@@ -728,7 +800,8 @@ final class WeatherSimulation {
                     let ra = s.intensity * env * eye * expf(-rad * rad / 1.15) * (0.50 + 0.50 * band)
                     let si = s.intensity * env * (0.40 + 0.60 * expf(-rad * rad / 1.0))
                     if c > stormCloud[idx] { stormCloud[idx] = c }
-                    if ra > stormRain[idx] { stormRain[idx] = ra }
+                    let raSafe = biome[idx] == Biome.desert.rawValue ? 0 : ra
+                    if raSafe > stormRain[idx] { stormRain[idx] = raSafe }
                     if si > stormInt[idx] { stormInt[idx] = si }
                 }
             }
@@ -757,21 +830,24 @@ final class WeatherSimulation {
     private func computePressure() {
         let base = Float(gases.surfacePressureHPa)
         for i in 0..<N {
-            pressure[i] = base - 0.52 * (temp[i] - meanT) - 11.0 * (q[i] - meanQ)
+            pressure[i] = base - 0.62 * (temp[i] - meanT) - 1.2 * (q[i] - meanQ)
         }
     }
 
     private func computeWinds() {
         let tTarget = Float(gases.equilibriumMeanC)
-        let circScale = clampf(0.82 + 0.024 * (tTarget - 14.5), 0.55, 1.7)
-        let geoK: Float = 2.6
+        let circScale = clampf(1.00 + 0.024 * (tTarget - 14.5), 0.55, 1.7)
+        let geoK: Float = 0.0
         let gamma: Float = 0.22
         let g2 = gamma * gamma
 
         for r in 0..<H {
             let bg = bgZonalWind(latDeg: rowLat[r]) * circScale
+            let bm = bgMeridionalWind(latDeg: rowLat[r]) * circScale
             let sinL = rowSinLat[r]
             let cosL = max(rowCosLat[r], 0.16)
+            let dxM = 111320.0 * cellLonDeg * max(cosL, 0.15)
+            let dyM = 111320.0 * cellLatDeg
             let denom = sinL * sinL + g2
             let nRow = max(r - 1, 0) * W
             let sRow = min(r + 1, H - 1) * W
@@ -788,8 +864,14 @@ final class WeatherSimulation {
                 // in hPa per grid cell, so geoK folds in the constant unit factors.
                 let uA = -geoK * (sinL * dpdy + gamma * dpdx / cosL) / denom
                 let vA = geoK * (sinL * dpdx / cosL - gamma * dpdy) / denom
-                u[i] = bg + clampf(uA, -38, 38)
-                v[i] = clampf(vA, -32, 32)
+                var uu = bg + onshoreU[i] + clampf(uA, -38, 38)
+                var vv = bm + onshoreV[i] + clampf(vA, -32, 32)
+                // Mountains slow and deflect the low-level flow.
+                let gx = (elevation[eI] - elevation[wI]) * 0.5 * 3000.0 / dxM
+                let gy = (elevation[nI] - elevation[sI]) * 0.5 * 3000.0 / dyM
+                ClimateModel.deflectWind(u: &uu, v: &vv, gradEast: gx, gradNorth: gy)
+                u[i] = uu
+                v[i] = vv
             }
         }
         addStormWinds()
@@ -855,6 +937,7 @@ final class WeatherSimulation {
             updateSolarPosition()
             yearModeActive = false
             stepWeather(dt: Float(days), dailyMeanOnly: false)
+            advanceEcology(days: Float(days))
             civilization?.advance(dtDays: days, weather: self)
             return true
         }
@@ -869,7 +952,9 @@ final class WeatherSimulation {
         simSeconds += seconds
         updateSolarPosition()
         yearModeActive = false
-        stepWeather(dt: Float(min(seconds / 86400.0, 0.12)), dailyMeanOnly: false)
+        let d = min(seconds / 86400.0, 0.12)
+        stepWeather(dt: Float(d), dailyMeanOnly: false)
+        advanceEcology(days: Float(seconds / 86400.0))
     }
 
     /// Advance the simulation by a span of simulated seconds, split into
@@ -915,6 +1000,7 @@ final class WeatherSimulation {
         // cloud systems, rain, temperature and storms evolve consistently.
         stepWeather(dt: 0.020, dailyMeanOnly: true)
         advectCloudsOnly(dtDays: 0.004)
+        advanceEcology(days: Float(calDays))
         civilization?.advance(dtDays: calDays, weather: self)
     }
 
@@ -923,28 +1009,29 @@ final class WeatherSimulation {
     /// Used by Year/s mode and by month/year jumps so weather systems actually
     /// travel across the globe instead of drifting back to their old places.
     private func advectCloudsOnly(dtDays: Float, includeHumidity: Bool = false) {
-        adCloud = cloud
-        adRain = rain
+        adCW = cloudWater
         if includeHumidity { adQ = q }
         let dtSec: Float = dtDays * 86400.0
         let invLat: Float = 1.0 / cellLatDeg
         let invLon: Float = 1.0 / cellLonDeg
         let metersPerDeg: Float = 111320.0
         let rMax: Float = Float(H - 1)
-        let cloudScale = cloudFlowScale
+        let flow = ClimateModel.atmoFlowScale
         for r in 0..<H {
             let cosL = max(rowCosLat[r], 0.15)
             let base = r * W
             let lonMetersPerDeg = metersPerDeg * cosL
             for c in 0..<W {
                 let i = base + c
-                let cloudRow = v[i] * cloudScale * dtSec / metersPerDeg * invLat
-                let cloudCol = u[i] * cloudScale * dtSec / lonMetersPerDeg * invLon
-                let rfC = clampf(Float(r) - cloudRow, 0, rMax)
-                let cfC = Float(c) - cloudCol
-                cloud[i] = sampleWrap(adCloud, rfC, cfC)
-                rain[i] = sampleWrap(adRain, rfC, cfC)
-                if includeHumidity { q[i] = sampleWrap(adQ, rfC, cfC) }
+                // Positive v is northward; rows increase southward, so a
+                // northward-moving parcel traces back to a larger row index.
+                let rowShift = v[i] * flow * dtSec / metersPerDeg * invLat
+                let colShift = u[i] * flow * dtSec / lonMetersPerDeg * invLon
+                let rf = clampf(Float(r) + rowShift, 0, rMax)
+                let cf = Float(c) - colShift
+                cloudWater[i] = sampleWrap(adCW, rf, cf)
+                cloud[i] = smoothstepf(0.035, 0.34, cloudWater[i])
+                if includeHumidity { q[i] = sampleWrap(adQ, rf, cf) }
             }
         }
     }
@@ -953,6 +1040,7 @@ final class WeatherSimulation {
         simSeconds += Double(dt) * 86400.0
         updateSolarPosition()
         stepWeather(dt: dt, dailyMeanOnly: false)
+        advanceEcology(days: dt)
         civilization?.advance(dtDays: Double(dt), weather: self)
     }
 
@@ -987,7 +1075,158 @@ final class WeatherSimulation {
         //    keep their weather; this also refreshes storms, pressure and winds.
         stepWeather(dt: 0.35, dailyMeanOnly: false)
         stepWeather(dt: 0.25, dailyMeanOnly: false)
+        updateEcology(dtDays: Float(days), updateRainAvg: false)
+        ecologyAccumDays = 0
         civilization?.advance(dtDays: days, weather: self)
+    }
+
+    // MARK: Slow ecology / biome patches
+
+    /// Initialises the slow vegetation, drought and patch state from the climate
+    /// map generated with the world.
+    private func initializeEcology() {
+        for i in 0..<N {
+            let oc = ocean[i] > 0.5
+            let b = Biome(rawValue: biome[i]) ?? .ocean
+            wetness[i] = clampf(moisture[i], 0, 1)
+            ecoRainAvg[i] = oc ? max(0.02, terrainRainfall(i)) : terrainRainfall(i)
+            if oc {
+                greenness[i] = 0
+                aridity[i] = 0
+                droughtYears[i] = 0
+                continue
+            }
+            switch b {
+            case .desert:
+                droughtYears[i] = 10
+                greenness[i] = 0.04
+                aridity[i] = 1
+            case .savanna:
+                droughtYears[i] = 2.5
+                greenness[i] = clampf(0.18 + moisture[i] * 0.75, 0, 0.75)
+                aridity[i] = clampf(0.45 - moisture[i] * 0.45, 0, 0.55)
+            case .grassland:
+                droughtYears[i] = 1.5
+                greenness[i] = clampf(0.15 + moisture[i] * 1.1, 0, 0.70)
+                aridity[i] = clampf(0.40 - moisture[i] * 0.55, 0, 0.50)
+            case .rainforest:
+                droughtYears[i] = 0
+                greenness[i] = clampf(0.75 + moisture[i] * 0.25, 0, 1)
+                aridity[i] = 0
+            case .temperateForest, .borealForest:
+                droughtYears[i] = 0
+                greenness[i] = clampf(0.55 + moisture[i] * 0.42, 0, 1)
+                aridity[i] = 0
+            case .tundra:
+                droughtYears[i] = 2
+                greenness[i] = clampf(0.12 + moisture[i] * 0.35, 0, 0.45)
+                aridity[i] = 0
+            case .alpine, .iceCap, .seaIce:
+                droughtYears[i] = 0
+                greenness[i] = 0
+                aridity[i] = 0
+            case .ocean:
+                greenness[i] = 0
+                aridity[i] = 0
+                droughtYears[i] = 0
+            }
+        }
+    }
+
+    @inline(__always) private func terrainRainfall(_ i: Int) -> Float {
+        terrainRain[i]
+    }
+
+    /// Advances the slow ecology patches: rainfall greens the land quickly,
+    /// prolonged drought accumulates over years and after 10+ dry years drives
+    /// the biome toward desert. Called with calendar days so patches change in
+    /// real time at every speed including Year/s and calendar jumps.
+    private func updateEcology(dtDays: Float, updateRainAvg: Bool = true) {
+        guard dtDays > 0 else { return }
+        let dtYears = dtDays / 365.2425
+        for r in 0..<H {
+            let absLat = abs(rowLat[r])
+            let base = r * W
+            for c in 0..<W {
+                let i = base + c
+                if ocean[i] > 0.5 { continue }
+                let b = Biome(rawValue: biome[i]) ?? .ocean
+                if b == .seaIce || b == .iceCap || b == .alpine { continue }
+
+                let rainNow = max(0, rain[i] + stormRain[i] * 1.15)
+                // Smoothed monthly rain amount: drives long-term wetness/drought
+                // rather than a single shower or dry afternoon.
+                if updateRainAvg {
+                    let kr = 1.0 - expf(-dtDays / 30.0)
+                    ecoRainAvg[i] += (rainNow - ecoRainAvg[i]) * kr
+                }
+                let avgRain = max(0, ecoRainAvg[i])
+                let pet = ClimateModel.potentialEvap(temp: temp[i])
+                let ratioAvg = avgRain / max(pet, 0.004)
+
+                // Drought memory: months with less rain than evaporation demand
+                // accumulate dry years; sustained rain relieves the deficit.
+                if ratioAvg < 0.85 {
+                    let deficit = clampf((0.85 - ratioAvg) / 0.85, 0, 1)
+                    droughtYears[i] = min(15, droughtYears[i] + dtYears * deficit)
+                } else if ratioAvg > 1.0 {
+                    let surplus = min(ratioAvg - 1.0, 2.0)
+                    droughtYears[i] = max(0, droughtYears[i] - dtYears * surplus * 2.0)
+                } else {
+                    droughtYears[i] = max(0, droughtYears[i] - dtYears * 0.25)
+                }
+
+                // Slow wetness state: anchored to the climate map this world was
+                // generated with, so unchanged weather keeps the same biomes and
+                // only a real increase/decrease in rainfall shifts them.
+                let wetNow = powf(clampf(avgRain / 0.42, 0, 1.15), 0.62)
+                let wetClim = powf(clampf(terrainRain[i] / 0.42, 0, 1.15), 0.62)
+                let wetTarget = clampf(terrainMoisture[i] + (wetNow - wetClim), 0, 1)
+                let tau: Float = wetTarget >= wetness[i] ? 0.9 : 4.0
+                let k = 1.0 - expf(-dtYears / tau)
+                wetness[i] = clampf(wetness[i] + (wetTarget - wetness[i]) * k, 0, 1)
+
+                // After long drought (ramping 7→10 years) the effective moisture
+                // collapses and the cell becomes desert-like.
+                let stress = smoothstepf(7.0, 10.0, droughtYears[i])
+                let m = clampf(wetness[i] * (1.0 - 0.90 * stress), 0, 1)
+                moisture[i] = m
+
+                // Green patches respond to rain: a wet spell brightens them,
+                // while severe multi-year drought fades the green toward sand.
+                let ratioNow = updateRainAvg ? rainNow / max(pet, 0.004) : ratioAvg
+                let pulse = clampf((ratioNow - 1.0) * 0.22, 0, 0.30)
+                let greenTarget = clampf((wetness[i] * 0.80 + pulse) * (1.0 - 0.30 * stress), 0, 1)
+                let kg = 1.0 - expf(-dtYears / 0.30)
+                greenness[i] = clampf(greenness[i] + (greenTarget - greenness[i]) * kg, 0, 1)
+
+                // Dryness used by cloud physics and rendering: lush land dries
+                // clouds only weakly, desert air strongly.
+                let aridTarget = clampf(max(stress, 1.0 - wetness[i] * 1.6), 0, 1)
+                let ka = 1.0 - expf(-dtYears / 0.8)
+                aridity[i] = clampf(aridity[i] + (aridTarget - aridity[i]) * ka, 0, 1)
+
+                // Update biome from the new moisture/drought state. Only warm
+                // dry climates can become desert; a dry spell in a cool
+                // mid-latitude belt degrades to grassland/tundra instead of
+                // turning into an impossible high-latitude desert.
+                var nb = ClimateModel.classifyBiome(ocean: 0, ice: 0, elev: elevation[i],
+                                                    temp: terrainTemp[i], moist: m, absLat: absLat)
+                if b == .desert && m < 0.34 && droughtYears[i] > 7 { nb = .desert }
+                if nb != b && nb != .alpine && nb != .iceCap && nb != .seaIce {
+                    biome[i] = nb.rawValue
+                }
+            }
+        }
+    }
+
+    private func advanceEcology(days: Float) {
+        guard days > 0 else { return }
+        ecologyAccumDays += days
+        if ecologyAccumDays >= 0.25 {
+            updateEcology(dtDays: ecologyAccumDays)
+            ecologyAccumDays = 0
+        }
     }
 
     /// One integration step of the weather model alone (the caller owns the
@@ -1053,16 +1292,15 @@ final class WeatherSimulation {
     private func advect(dt: Float) {
         adT = temp
         adQ = q
-        adCloud = cloud
-        adRain = rain
-        adSoil = soil
+        adCW = cloudWater
 
         let dtSec: Float = dt * 86400.0
         let invLat: Float = 1.0 / cellLatDeg
         let invLon: Float = 1.0 / cellLonDeg
         let metersPerDeg: Float = 111320.0
         let rMax: Float = Float(H - 1)
-        let cloudScale = cloudFlowScale
+        let flow = ClimateModel.atmoFlowScale
+        let thermalScale = thermalFlowScale
 
         for r in 0..<H {
             let cosL = max(rowCosLat[r], 0.15)
@@ -1070,53 +1308,49 @@ final class WeatherSimulation {
             let lonMetersPerDeg = metersPerDeg * cosL
             for c in 0..<W {
                 let i = base + c
-                // Semi-Lagrangian backtrace in fractional grid cells. Clouds and
-                // rain ride the fast upper-level flow; heat, moisture and soil use
-                // a gentler transport scale so local day/night cycles survive.
-                let cloudRow = v[i] * cloudScale * dtSec / metersPerDeg * invLat
-                let cloudCol = u[i] * cloudScale * dtSec / lonMetersPerDeg * invLon
-                let rfC = clampf(Float(r) - cloudRow, 0, rMax)
-                let cfC = Float(c) - cloudCol
-                cloud[i] = sampleWrap(adCloud, rfC, cfC)
-                rain[i] = sampleWrap(adRain, rfC, cfC)
-                // Clouds and rain drifting over hot desert ground evaporate and
-                // break up quickly instead of settling there.
-                if ocean[i] < 0.5 && biome[i] == Biome.desert.rawValue {
-                    cloud[i] *= 0.50
-                    rain[i] *= 0.30
-                }
+                // Vapour and cloud water travel together in the upper flow.
+                let rowShift = v[i] * flow * dtSec / metersPerDeg * invLat
+                let colShift = u[i] * flow * dtSec / lonMetersPerDeg * invLon
+                let rfA = clampf(Float(r) + rowShift, 0, rMax)
+                let cfA = Float(c) - colShift
+                q[i] = sampleWrap(adQ, rfA, cfA)
+                cloudWater[i] = sampleWrap(adCW, rfA, cfA)
+                cloud[i] = smoothstepf(0.035, 0.34, cloudWater[i])
+                // Rain and soil moisture are local fluxes/state, not tracers:
+                // precipitation falls where it is produced from cloud water,
+                // and soil water stays in the ground instead of blowing away.
 
-                let thermalRow = v[i] * thermalFlowScale * dtSec / metersPerDeg * invLat
-                let thermalCol = u[i] * thermalFlowScale * dtSec / lonMetersPerDeg * invLon
-                let rfT = clampf(Float(r) - thermalRow, 0, rMax)
-                let cfT = Float(c) - thermalCol
+                // Heat mixes more slowly with the surface flow.
+                let tRow = v[i] * thermalScale * dtSec / metersPerDeg * invLat
+                let tCol = u[i] * thermalScale * dtSec / lonMetersPerDeg * invLon
+                let rfT = clampf(Float(r) + tRow, 0, rMax)
+                let cfT = Float(c) - tCol
                 temp[i] = sampleWrap(adT, rfT, cfT)
-                q[i] = sampleWrap(adQ, rfT, cfT)
-                soil[i] = sampleWrap(adSoil, rfT, cfT)
             }
         }
 
-        // Semi-Lagrangian flow is not exactly conservative; remove any drift in
-        // the global mean temperature and humidity introduced by transport.
+        // Remove any drift in the global mean temperature introduced by
+        // transport. Humidity is left to the evaporation/rain budget so dry
+        // deserts are not re-moistened by a global correction.
         var sT: Float = 0
-        var sQ: Float = 0
         var sW: Float = 0
         for r in 0..<H {
             let w = areaW[r]
             let base = r * W
-            for c in 0..<W {
-                sT += w * temp[base + c]
-                sQ += w * q[base + c]
-            }
+            for c in 0..<W { sT += w * temp[base + c] }
             sW += w * Float(W)
         }
         let dT = meanT - sT / max(sW, 0.0001)
-        let dQ = meanQ - sQ / max(sW, 0.0001)
-        if abs(dT) > 0.00001 || abs(dQ) > 0.00001 {
-            for i in 0..<N {
-                temp[i] += dT
-                q[i] += dQ
-            }
+        if abs(dT) > 0.00001 {
+            for i in 0..<N { temp[i] += dT }
+        }
+    }
+
+    /// Derives cloud coverage from the cloud-water reservoir (and any storm
+    /// shield), used after advection/jumps and when restoring older snapshots.
+    private func refreshCloudCover() {
+        for i in 0..<N {
+            cloud[i] = clampf(max(smoothstepf(0.035, 0.34, cloudWater[i]), stormCloud[i] * 0.9), 0, 1)
         }
     }
 
@@ -1135,6 +1369,7 @@ final class WeatherSimulation {
         let sinSunT = sinf(sunLonThermalRad)
 
         let dyM = 111320.0 * cellLatDeg
+        let dxMBase = 111320.0 * cellLonDeg
         let convK: Float = 26000.0
 
         for r in 0..<H {
@@ -1142,17 +1377,11 @@ final class WeatherSimulation {
             let sinL = rowSinLat[r]
             let cosLGeo = max(rowCosLat[r], 0.05)
             let cosL = max(rowCosLat[r], 0.18)
-            let dxM = dyM * cosL
+            let dxM = dxMBase * cosL
             let nRow = max(r - 1, 0) * W
             let sRow = min(r + 1, H - 1) * W
             let base = r * W
-            // Climatological humidity pattern used for subsidence drying over land:
-            // dry subtropics & deserts, moist ITCZ, temperate storm tracks.
-            let absRowLat = abs(lat)
-            let subTropRow = expf(-powf((absRowLat - 27.0) / 11.0, 2.0))
-            let itczRow = expf(-powf((absRowLat - 6.0) / 12.0, 2.0))
-            let midLatRow = expf(-powf((absRowLat - 50.0) / 15.0, 2.0))
-            // Daily-mean insolation and day-night range at this latitude.
+            let planetaryRow = ClimateModel.planetaryLift(lat)
             let dailyMean = dailyMeanInsolation(sinL: sinL, cosL: cosLGeo, sinDec: sinDec, cosDec: cosDec, tanDec: tanDec)
             let insolNoon = max(0, sinL * sinDec + cosLGeo * cosDec)
             let insolMid = max(0, sinL * sinDec - cosLGeo * cosDec)
@@ -1172,29 +1401,22 @@ final class WeatherSimulation {
                 let windSp = sqrtf(uu * uu + vv * vv)
 
                 // Horizontal convergence (positive = air piling up / rising).
-                let div = ((u[eI] - u[wI]) * 0.5) / dxM + ((v[sI] - v[nI]) * 0.5) / dyM
+                let div = ((u[eI] - u[wI]) * 0.5) / dxM
+                    + ((v[nI] - v[sI]) * 0.5) / dyM
                 let conv = clampf(-div * convK, -1.2, 1.2)
 
-                // Orographic lift.
-                let gradE = (elevation[eI] - elevation[wI]) * 0.5
-                let gradN = (elevation[nI] - elevation[sI]) * 0.5
-                let oro = clampf(5.0 * (gradE * (uu / 12.0) + gradN * (vv / 12.0)), -0.4, 1.0)
+                // Orographic lift from wind crossing terrain slopes (m/m).
+                let gradE = (elevation[eI] - elevation[wI]) * 0.5 * 3000.0 / dxM
+                let gradN = (elevation[nI] - elevation[sI]) * 0.5 * 3000.0 / dyM
+                let oro = ClimateModel.orographicLift(windU: uu, windV: vv,
+                                                      gradEast: gradE, gradNorth: gradN)
 
-                let sCloud = stormCloud[i]
-                let lift = clampf(0.75 * conv + 0.45 * oro + 0.35 * sCloud, -0.7, 1.2)
-                let liftPos = max(lift, 0)
-
-                // --- Climate aridity & thermodynamic thresholds ---
-                // Terrain moisture (from the procedural climate) marks dry deserts and
-                // well-watered forests; dry air/ground has a much larger diurnal range.
-                let isDesert = Biome(rawValue: biome[i]) == .desert
-                let arid = oc > 0.5 ? 0.0 : (isDesert ? 1.0 : (1.0 - smoothstepf(0.14, 0.42, moisture[i])))
-                let landWater = oc > 0.5 ? 1.0 : smoothstepf(0.15, 0.58, moisture[i])
+                let rawDry = clampf(aridity[i], 0, 1)
+                let dry: Float = oc > 0.5 ? 0.0
+                    : (biome[i] == Biome.desert.rawValue ? max(rawDry, 0.85) : rawDry * 0.25)
+                let arid: Float = dry
 
                 // --- Temperature ---
-                // Accurate Earth-like balance: zonal annual mean + elevation lapse
-                // + seasonal cycle with thermal lag + land/ocean and aridity
-                // continentality + mid-afternoon-lagged daily insolation cycle.
                 let landAmpFactor: Float = oc > 0.5 ? 0.42 : (0.85 + 0.35 * arid)
                 let season = dailyMeanOnly ? 0 : zonalSeasonAmp[r] * landAmpFactor * (oc > 0.5 ? seasonOcean : seasonLand)
                 let cosHourT = colCosLon[c] * cosSunT + colSinLon[c] * sinSunT
@@ -1206,55 +1428,22 @@ final class WeatherSimulation {
                 let relax = 1.0 - expf(-dt / tau)
                 let tNew = temp[i] + (tEq - temp[i]) * relax
                 temp[i] = tNew
-                let subsidence = max(-conv, 0.0)
-                let satShift = clampf((tNew - 14.0) * 0.007, -0.06, 0.16)
 
-                // --- Evaporation ---
-                let warm = expf((tNew - 15.0) / 17.0)
-                let windF = 0.55 + min(windSp, 35.0) / 25.0
-                let evap: Float
-                if oc > 0.5 {
-                    evap = 0.62 * warm * windF * max(0, 1.0 - q[i] * 0.82) * hf * (1.0 + 0.25 * max(0, conv)) * hydroScale
-                } else {
-                    // Dry ground (deserts) supplies almost no moisture; vegetation and
-                    // wet soil in humid climates evaporate freely.
-                    evap = 0.24 * warm * windF * max(soil[i], 0.02) * landWater * max(0, 1.0 - q[i] * 0.85) * hf * hydroScale
-                }
-                var qq = q[i] + evap * dt
-                qq = clampf(qq, 0.0, 1.15)
-
-                // --- Clouds ---
-                let cThresh = 0.53 + satShift + 0.16 * arid + 0.10 * min(subsidence, 1.0)
-                let cFromQ = smoothstepf(cThresh, cThresh + 0.38, qq + 0.20 * liftPos + 0.05 * max(conv, 0))
-                let stormCloudHere = sCloud * 0.95 * (1.0 - 0.75 * arid)
-                let cTarget = clampf(max(cFromQ, stormCloudHere), 0, 1)
-                let tauCloudHere = tauCloud / (1.0 + 3.0 * arid)
-                let newCloud = cloud[i] + (cTarget - cloud[i]) * (1.0 - expf(-dt / tauCloudHere))
-                cloud[i] = newCloud
-
-                // --- Instability & precipitation ---
-                let instabNow = clampf((tNew - 12.0) / 18.0, 0, 1.35) * clampf(qq, 0, 1) * (0.60 + 0.40 * clampf(0.5 + lift, 0, 1.2))
-                instab[i] = clampf(instabNow, 0, 1)
-                let rThresh = 0.67 + satShift + 0.18 * arid + 0.12 * min(subsidence, 1.0)
-                let qEx = max(qq - rThresh, 0)
-                let convB = 0.55 + 0.45 * clampf(0.55 + 0.8 * conv + 0.35 * liftPos + 0.55 * sCloud, 0, 1.6)
-                let rainT = clampf(qEx * 3.0 * newCloud * convB * (0.55 + 0.55 * instabNow) * clampf((tNew + 4.0) / 22.0, 0.35, 1.6) * (1.0 - 0.55 * arid), 0, 1.4)
-                qq -= rainT * 1.9 * hydroScale * dt
-                // Large-scale subsidence dries land air that carries more moisture
-                // than its climate can hold: deserts stay dry even when moist air
-                // drifts in from the sea, while humid forest/rainforest air is kept.
-                if oc < 0.5 {
-                    // Equilibrium relative humidity of the climate zone: deserts
-                    // stay around 14-25 %, humid forest/rainforest 75-90 %.
-                    let qClim = clampf(0.10 + 0.78 * smoothstepf(0.02, 0.62, moisture[i])
-                        + 0.07 * itczRow + 0.05 * midLatRow - 0.05 * subTropRow, 0.14, 0.94)
-                    let excess = max(qq - qClim, 0.0)
-                    // Arid land dries out faster (subsidence + dry ground).
-                    let tauDry = 0.35 / (1.0 + 1.8 * arid)
-                    if excess > 0 { qq -= excess * (1.0 - expf(-dt / tauDry)) }
-                }
-                q[i] = clampf(qq, 0.0, 1.15)
-                let newRain = rain[i] + (rainT - rain[i]) * (1.0 - expf(-dt / tauRain))
+                // --- Unified water cycle: sea/land evaporation, lifting,
+                // condensation into finite cloud water, rain-out and subsidence.
+                let sCloud = stormCloud[i]
+                let planetary = planetaryRow * (oc > 0.5 ? 1.0 : 0.72)
+                let res = ClimateModel.stepColumn(
+                    q: q[i], cw: cloudWater[i], temp: tNew,
+                    ocean: oc > 0.5, soil: soil[i], windSpeed: windSp,
+                    conv: conv, oro: oro, stormCloud: sCloud,
+                    planetary: planetary, dryness: dry,
+                    elevation: el, hf: hf, hydroScale: hydroScale, dt: dt)
+                q[i] = res.q
+                cloudWater[i] = res.cw
+                cloud[i] = res.cloud
+                instab[i] = res.instab
+                let newRain = rain[i] + (res.rain - rain[i]) * (1.0 - expf(-dt / tauRain))
                 let rClamped = clampf(newRain, 0, 1.5)
                 rain[i] = rClamped < 0.006 ? 0 : rClamped
 
@@ -1262,10 +1451,10 @@ final class WeatherSimulation {
                 if oc > 0.5 {
                     soil[i] = 0
                 } else {
-                    let staticTarget = moisture[i] * 0.82 + 0.02
-                    var ss = soil[i] + dt * (rainT * 0.65 * hydroScale - evap * 1.15)
+                    let staticTarget = clampf(moisture[i] * 0.74 + 0.14 * (1.0 - dry), 0.05, 1.0)
+                    var ss = soil[i] + dt * (res.rain * 0.55 * hydroScale - res.evap * 0.10)
                     ss += (staticTarget - ss) * (1.0 - expf(-dt / tauSoil))
-                    soil[i] = clampf(ss, 0.02, 1.0)
+                    soil[i] = clampf(ss, 0.05, 1.0)
                 }
                 _ = lat
             }
@@ -1295,9 +1484,16 @@ final class WeatherSimulation {
             temp: encodeFloats(temp),
             q: encodeFloats(q),
             cloud: encodeFloats(cloud),
+            cloudWater: encodeFloats(cloudWater),
             rain: encodeFloats(rain),
             soil: encodeFloats(soil),
-            instab: encodeFloats(instab)
+            instab: encodeFloats(instab),
+            wetness: encodeFloats(wetness),
+            greenness: encodeFloats(greenness),
+            droughtYears: encodeFloats(droughtYears),
+            aridity: encodeFloats(aridity),
+            ecoRainAvg: encodeFloats(ecoRainAvg),
+            biomes: Data(biome)
         )
     }
 
@@ -1319,9 +1515,21 @@ final class WeatherSimulation {
         temp = t
         q = qq
         cloud = cl
+        if let d = snapshot.cloudWater, let cwv = decodeFloats(d, count: N) {
+            cloudWater = cwv
+        } else {
+            cloudWater = cl.map { clampf($0 * 0.45, 0, 1.0) }
+        }
         rain = rn
         soil = sl
         instab = ins
+        if let d = snapshot.wetness, let v = decodeFloats(d, count: N) { wetness = v } else { wetness = moisture }
+        if let d = snapshot.greenness, let v = decodeFloats(d, count: N) { greenness = v } else { initializeEcology() }
+        if let d = snapshot.droughtYears, let v = decodeFloats(d, count: N) { droughtYears = v }
+        if let d = snapshot.aridity, let v = decodeFloats(d, count: N) { aridity = v }
+        if let d = snapshot.ecoRainAvg, let v = decodeFloats(d, count: N) { ecoRainAvg = v }
+        if let b = snapshot.biomes, b.count == N { biome = Array(b) }
+        ecologyAccumDays = 0
         rebalanceRestoredWeather()
         fillStormOverlays()
         computeGlobalMeans()
@@ -1369,13 +1577,8 @@ final class WeatherSimulation {
                 let dtr: Float = oc > 0.5 ? 1.8 : (7.5 + 9.5 * arid)
                 temp[i] = tMeanTarget + staticClimateField[i] + season + (dtr / insolRange) * (insolT - dailyMean)
                 if oc < 0.5 {
-                    let qClim = clampf(0.10 + 0.78 * smoothstepf(0.02, 0.62, moisture[i])
-                        + 0.07 * itczRow + 0.05 * midLatRow - 0.05 * subTropRow, 0.14, 0.94)
-                    if q[i] > qClim { q[i] = qClim + (q[i] - qClim) * 0.10 }
-                    cloud[i] *= (1.0 - 0.94 * arid)
-                    rain[i] *= (1.0 - 0.97 * arid)
-                    if rain[i] < 0.006 { rain[i] = 0 }
-                    let staticTarget = moisture[i] * 0.82 + 0.02
+                    q[i] = clampf(q[i], 0.08, 1.05)
+                    let staticTarget = moisture[i] * 0.78 + 0.04
                     soil[i] = clampf(soil[i] * 0.35 + staticTarget * 0.65, 0.02, 1.0)
                 }
             }
@@ -1390,6 +1593,7 @@ final class WeatherSimulation {
                 if ww > 0.001 { q[i] = clampf(q[i] + d * ww, 0.0, 1.15) }
             }
         }
+        refreshCloudCover()
     }
 
     // MARK: Outputs
@@ -1416,6 +1620,33 @@ final class WeatherSimulation {
             fields[o + 1] = UInt8(uN * 255.0 + 0.5)
             fields[o + 2] = UInt8(vN * 255.0 + 0.5)
             fields[o + 3] = UInt8(iN * 255.0 + 0.5)
+        }
+    }
+
+    /// RGBA texture for the globe shader:
+    /// R = lush/greenness, G = effective moisture, B = aridity/desert patches,
+    /// A = active dynamic land mask (0 for ocean, ice and alpine).
+    func buildEcologyTexture(_ out: inout [UInt8]) {
+        if out.count != N * 4 { out = [UInt8](repeating: 0, count: N * 4) }
+        for i in 0..<N {
+            let b = Biome(rawValue: biome[i]) ?? .ocean
+            var g = greenness[i]
+            var d = aridity[i]
+            var active: Float = 1
+            if ocean[i] > 0.5 || b == .seaIce || b == .iceCap || b == .alpine {
+                g = 0; d = 0; active = 0
+            } else if b == .desert {
+                d = max(d, 0.85)
+                g = min(g, 0.18)
+            } else if b == .tundra {
+                g = min(g, 0.35)
+                d *= 0.35
+            }
+            let o = i * 4
+            out[o + 0] = UInt8(clampf(g, 0, 1) * 255.0 + 0.5)
+            out[o + 1] = UInt8(clampf(moisture[i], 0, 1) * 255.0 + 0.5)
+            out[o + 2] = UInt8(clampf(d, 0, 1) * 255.0 + 0.5)
+            out[o + 3] = UInt8(clampf(active, 0, 1) * 255.0 + 0.5)
         }
     }
 
@@ -1550,6 +1781,196 @@ final class WeatherSimulation {
             isWater: bio.isWater,
             biomeType: bio
         )
+    }
+
+    /// Complete twelve-month climatology for the selected region cell:
+    /// monthly max/min temperatures from the same seasonal/diurnal model used
+    /// by the live weather, monthly rain in millimetres and rainy days, plus
+    /// cloudy and clear days per month. Used by the Selected Region button.
+    func regionYearSummary(latDeg: Double, lonDeg: Double) -> RegionYearSummary {
+        let lat = Float(latDeg)
+        let lonWrapped = wrapLon(Float(lonDeg))
+        let r = min(max(Int((90.0 - lat) / cellLatDeg), 0), H - 1)
+        let c = ((Int(floorf((lonWrapped + 180.0) / cellLonDeg)) % W) + W) % W
+        let i = r * W + c
+        let oc = ocean[i] > 0.5
+        let bio = Biome(rawValue: biome[i]) ?? .ocean
+        let arid = oc ? 0.0 : clampf(aridity[i], 0, 1)
+        let landAmp: Float = oc ? 0.42 : (0.85 + 0.35 * arid)
+        let dtr: Float = oc ? 1.8 : (7.5 + 9.5 * arid)
+        let tMean = Float(gases.equilibriumMeanC)
+        let sinL = rowSinLat[r]
+        let cosLGeo = max(rowCosLat[r], 0.05)
+        let absLat = abs(Double(rowLat[r]))
+        let hemi: Double = latDeg >= 0 ? 1.0 : -1.0
+
+        let monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        let monthNames = ["January", "February", "March", "April", "May", "June",
+                          "July", "August", "September", "October", "November", "December"]
+        var monthStart = [Double](repeating: 0, count: 12)
+        var monthMid = [Double](repeating: 0, count: 12)
+        var cursor: Double = 0
+        for m in 0..<12 {
+            monthStart[m] = cursor
+            monthMid[m] = cursor + Double(monthDays[m]) * 0.5
+            cursor += Double(monthDays[m])
+        }
+
+        // Seasonal precipitation/cloud modulation: tropical ITCZ wet season in
+        // local summer; mid-latitude westerly storm track a little wetter in
+        // local winter; subtropics slightly drier in summer. Normalised so the
+        // annual total matches the climate map's mean rainfall.
+        let tropW = exp(-pow(absLat / 24.0, 2))
+        let subtropW = exp(-pow((absLat - 27.0) / 11.0, 2))
+        let midW = exp(-pow((absLat - 48.0) / 16.0, 2))
+        var wetFactor = [Double](repeating: 1, count: 12)
+        for m in 0..<12 {
+            let localSeason = sin(2.0 * Double.pi * (monthMid[m] - 105.0) / 365.2425) * hemi
+            wetFactor[m] = max(0.25, 1.0 + 0.36 * tropW * localSeason
+                - 0.14 * midW * localSeason - 0.10 * subtropW * localSeason)
+        }
+        let avgFactor = wetFactor.reduce(0, +) / 12.0
+        let mmPerDay = max(0, Double(terrainRain[i])) * 12.0
+        let cloudBase = clampd(Double(terrainCloud[i]), 0.02, 0.98)
+
+        var months: [RegionMonthSummary] = []
+        var annualMax = -Double.greatestFiniteMagnitude
+        var annualMin = Double.greatestFiniteMagnitude
+        var annualAvgSum = 0.0
+        var totalRain = 0.0
+        var totalRainy = 0, totalCloudy = 0, totalClear = 0
+
+        for m in 0..<12 {
+            let days = monthDays[m]
+            let f = wetFactor[m] / max(avgFactor, 0.0001)
+            let monthRain = mmPerDay * Double(days) * f
+            let cloudM = clampd(cloudBase * clampd(0.85 + 0.35 * (f - 1.0), 0.55, 1.45), 0.02, 0.98)
+
+            var rainy = 0
+            if monthRain >= 0.4 {
+                rainy = min(days, Int((monthRain / 9.0).rounded()))
+            }
+            var cloudy = Int((Double(days) * clampd(cloudM * 0.78, 0, 0.90)).rounded())
+            cloudy = max(cloudy, rainy)
+            cloudy = min(cloudy, days)
+            var clear = Int((Double(days) * clampd((1.0 - cloudM) * 0.55 + 0.08, 0, 1)).rounded())
+            clear = min(clear, days - cloudy)
+
+            var mMax = -Double.greatestFiniteMagnitude
+            var mMin = Double.greatestFiniteMagnitude
+            var mMeanSum = 0.0
+            for d in 0..<days {
+                let doy = Float(monthStart[m] + Double(d)) + 0.5
+                let seasonAngle = 2.0 * Double.pi * (Double(doy) - 80.0) / 365.2425
+                let decl = Float(23.44 * Double.pi / 180.0 * sin(seasonAngle))
+                let sinDec = sinf(decl)
+                let cosDec = cosf(decl)
+                let tanDec = sinDec / max(cosDec, 0.0001)
+                let dailyMean = dailyMeanInsolation(sinL: sinL, cosL: cosLGeo,
+                                                    sinDec: sinDec, cosDec: cosDec, tanDec: tanDec)
+                let insolNoon = max(0, sinL * sinDec + cosLGeo * cosDec)
+                let insolMid = max(0, sinL * sinDec - cosLGeo * cosDec)
+                let insolRange = max(0.05, insolNoon - insolMid)
+                let seasonLand = sinf(2 * .pi * (doy - 105.0) / 365.0)
+                let seasonOcean = sinf(2 * .pi * (doy - 125.0) / 365.0)
+                let seasonTerm = zonalSeasonAmp[r] * landAmp * (oc ? seasonOcean : seasonLand)
+                let base = tMean + staticClimateField[i] + seasonTerm
+                let diurMax = (dtr / insolRange) * (insolNoon - dailyMean)
+                let diurMin = (dtr / insolRange) * (insolMid - dailyMean)
+                let tMax = Double(base + diurMax)
+                let tMin = Double(base + diurMin)
+                if tMax > mMax { mMax = tMax }
+                if tMin < mMin { mMin = tMin }
+                mMeanSum += Double(base)
+            }
+            let mAvg = mMeanSum / Double(days)
+            months.append(RegionMonthSummary(
+                id: m, name: monthNames[m], maxTempC: mMax, minTempC: mMin,
+                avgTempC: mAvg, rainMM: monthRain, rainyDays: rainy,
+                cloudyDays: cloudy, clearDays: clear))
+            if mMax > annualMax { annualMax = mMax }
+            if mMin < annualMin { annualMin = mMin }
+            annualAvgSum += mAvg * Double(days)
+            totalRain += monthRain
+            totalRainy += rainy
+            totalCloudy += cloudy
+            totalClear += clear
+        }
+
+        return RegionYearSummary(
+            lat: Double(rowLat[r]), lon: Double(rowLon[c]), biome: bio.displayName,
+            isWater: oc, altitudeM: Double(max(0, elevation[i])) * 3000.0,
+            annualMaxTempC: annualMax, annualMinTempC: annualMin,
+            annualAvgTempC: annualAvgSum / 365.0, totalRainMM: totalRain,
+            totalRainyDays: totalRainy, totalCloudyDays: totalCloudy,
+            totalClearDays: totalClear, months: months)
+    }
+
+    /// Finds mountains beside a city's grid cell (alpine/high-elevation terrain
+    /// within two grid cells) and returns their direction in the city map's
+    /// local coordinates (x = east, z = south), elevation and visual size.
+    /// Elevation and local ruggedness around a city's cell, used by the 3D
+    /// city scene to make hilly places visibly uneven and flat plains gently
+    /// rolling instead of perfectly flat.
+    func cityTerrainProfile(forCellIndex idx: Int) -> (elevation: Float, ruggedness: Float) {
+        guard idx >= 0, idx < N else { return (0.35, 0.18) }
+        let r0 = idx / W, c0 = idx % W
+        let e = clampf(elevation[idx], 0, 1)
+        var maxDiff: Float = 0
+        var sumDiff: Float = 0
+        var count: Float = 0
+        for dr in -1...1 {
+            let rr = min(max(r0 + dr, 0), H - 1)
+            for dc in -1...1 {
+                if dr == 0 && dc == 0 { continue }
+                let cc = ((c0 + dc) % W + W) % W
+                let ej = clampf(elevation[rr * W + cc], 0, 1)
+                let d = abs(ej - e)
+                maxDiff = max(maxDiff, d)
+                sumDiff += d
+                count += 1
+            }
+        }
+        let avgDiff = count > 0 ? sumDiff / count : 0
+        var rugged = clampf(maxDiff * 4.5 + avgDiff * 3.5 + max(0, e - 0.48) * 1.4, 0, 1)
+        // Coastal/river lowlands stay lower-relief than uplands.
+        if ocean[idx] > 0.5 { rugged *= 0.6 }
+        return (e, rugged)
+    }
+
+    func nearbyMountains(forCellIndex idx: Int, maxCount: Int = 3) -> [CityMountain] {
+        guard idx >= 0, idx < N else { return [] }
+        let r0 = idx / W, c0 = idx % W
+        var best: [(score: Float, m: CityMountain)] = []
+        for dr in -2...2 {
+            for dc in -2...2 {
+                if dr == 0 && dc == 0 { continue }
+                let dist = sqrtf(Float(dr * dr + dc * dc))
+                guard dist <= 2.4 else { continue }
+                let rr = min(max(r0 + dr, 0), H - 1)
+                let cc = ((c0 + dc) % W + W) % W
+                let j = rr * W + cc
+                let e = elevation[j]
+                let bio = Biome(rawValue: biome[j]) ?? .grassland
+                if bio.isWater || bio.isFrozen { continue }
+                guard bio == .alpine || e >= 0.58 else { continue }
+                let dirLen = max(sqrtf(Float(dc * dc + dr * dr)), 0.001)
+                let strength = (bio == .alpine ? 1.05 : max(0, (e - 0.52) / 0.36)) + e
+                let score = strength / (dist + 0.45)
+                let radius = 0.72 + 0.70 * e + (bio == .alpine ? 0.22 : 0.0)
+                let m = CityMountain(dirX: Float(dc) / dirLen, dirZ: Float(dr) / dirLen,
+                                     elevation: e, radius: radius, permanentSnow: bio == .alpine)
+                best.append((score: score, m: m))
+            }
+        }
+        best.sort { $0.score > $1.score }
+        var out: [CityMountain] = []
+        for cand in best {
+            if out.contains(where: { $0.dirX * cand.m.dirX + $0.dirZ * cand.m.dirZ > 0.86 }) { continue }
+            out.append(cand.m)
+            if out.count >= maxCount { break }
+        }
+        return out
     }
 
     /// Picks a pleasant land cell near the default view for the initial inspection pin.

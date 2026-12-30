@@ -1,0 +1,744 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// WorldSim city renderer. World unit = 40 m; "M" below converts to metres.
+constant float M = 40.0;
+constant float PI = 3.14159265;
+
+struct U {
+    float4x4 viewProj;
+    float4x4 invViewProj;
+    float4x4 shadowVP[3];
+    float4 camPos;
+    float4 sunDir;       // w = direct strength
+    float4 sunColor;     // linear radiance
+    float4 skyAmb;       // linear sky irradiance
+    float4 gndAmb;
+    float4 skyTop;       // w = star visibility
+    float4 skyHorizon;   // w = sun disc visibility
+    float4 params;       // time, exposure, fog density, wind
+    float4 light;        // lamps, cloud, wet, snow
+    float4 shadowP;      // enabled, texel, map origin x, map origin z
+    float4 water;        // outward xz, start, mode
+    float4 water2;       // along xz, half width, frozen
+    float4 gmap;         // 1/size, sidewalk width, paved level, biome
+    float4 screen;       // w, h, near, grow (0…1)
+    float4 grassTint;    // linear multiplier, w = autumn/dry amount
+    float4 leafTint;     // linear multiplier, w = 0 winter-bare … 1 full
+};
+
+struct LayerInfo { float4 a; float4 avg; };   // a: tile metres, roughness bias, normal strength, metal
+
+struct VIn { float4 pos; float4 normal; float4 color; float4 uv; };
+struct VOut {
+    float4 position [[position]];
+    float3 wp;
+    float3 n;
+    float4 color;
+    float4 uv;
+    float code [[flat]];
+};
+
+// ---------------------------------------------------------------- noise
+float h21(float2 p) { float3 q = fract(float3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float2 h22(float2 p) { float3 q = fract(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973)); q += dot(q, q.yzx + 33.33); return fract((q.xx + q.yz) * q.zy); }
+float vnoise(float2 p) {
+    float2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h21(i), h21(i + float2(1, 0)), f.x), mix(h21(i + float2(0, 1)), h21(i + 1.0), f.x), f.y);
+}
+float fbm(float2 p, int oct) { float a = 0.5, s = 0.0; for (int i = 0; i < oct; ++i) { s += a * vnoise(p); p = float2(p.x * 1.6 - p.y * 1.2, p.x * 1.2 + p.y * 1.6) + 11.3; a *= 0.5; } return s; }
+float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// ---------------------------------------------------------------- sky
+float3 skyBase(float3 d, constant U& u) {
+    float y = max(d.y, 0.0);
+    float3 c = mix(u.skyHorizon.rgb, u.skyTop.rgb, 1.0 - exp(-y * 3.6));
+    float s = max(dot(d, u.sunDir.xyz), 0.0);
+    float low = 1.0 - saturate(u.sunDir.y * 2.2);
+    c += u.sunColor.rgb * u.skyHorizon.w * (pow(s, 6.0) * 0.035 * (0.4 + low) + pow(s, 48.0) * 0.10 + pow(s, 700.0) * 0.5);
+    return c;
+}
+float cloudDensity(float2 p, float cover) {
+    float n = fbm(p, 5);
+    return smoothstep(1.0 - cover, 1.0 - cover + 0.32, n * 1.28 + 0.06);
+}
+float3 skyColor(float3 d, constant U& u, bool detail) {
+    float3 c = skyBase(d, u);
+    if (d.y > 0.015) {
+        float cover = 0.24 + 0.72 * u.light.y;
+        float2 p = d.xz / (d.y + 0.12) * 1.15 + u.params.x * 0.0022;
+        float den = cloudDensity(p, cover);
+        if (den > 0.002) {
+            float2 toSun = normalize(u.sunDir.xz + 1e-4) * 0.16;
+            float shade = detail ? cloudDensity(p + toSun, cover) : den;
+            float3 lit = u.sunColor.rgb * u.sunDir.w * 0.30 + u.skyAmb.rgb * 0.95;
+            float3 dark = u.skyAmb.rgb * mix(0.72, 0.42, u.light.z);
+            float3 cc = mix(lit, dark, saturate(shade * 0.75 + u.light.y * 0.35));
+            float s = pow(max(dot(d, u.sunDir.xyz), 0.0), 10.0);
+            cc += u.sunColor.rgb * u.skyHorizon.w * s * (1.0 - den) * 0.55;
+            c = mix(c, cc, den * smoothstep(0.015, 0.16, d.y) * 0.94);
+        }
+    }
+    return c;
+}
+float3 skyEnv(float3 r, float rough, constant U& u) {
+    float3 up = skyColor(normalize(float3(r.x, abs(r.y) + rough * 0.25 + 0.01, r.z)), u, false);
+    // The skyline around the viewer: rooftops and streets seen in reflections.
+    float az = atan2(r.z, r.x);
+    float sk = 0.05 + 0.13 * vnoise(float2(az * 9.0, 3.0)) + 0.06 * vnoise(float2(az * 31.0, 9.0));
+    float3 town = u.gndAmb.rgb * 0.75 + u.sunColor.rgb * u.sunDir.w * 0.045;
+    float e = 0.02 + rough * 0.5;
+    return mix(town, up, smoothstep(sk - e, sk + e, r.y));
+}
+
+// ---------------------------------------------------------------- shadows
+float shadowAt(float3 wp, float3 n, constant U& u, depth2d_array<float> sm, sampler ss) {
+    if (u.shadowP.x < 0.5) return 0.0;
+    for (int c = 0; c < 3; ++c) {
+        // Size of one shadow texel in world units, read back from the matrix.
+        float3 row = float3(u.shadowVP[c][0][0], u.shadowVP[c][1][0], u.shadowVP[c][2][0]); float tw = 2.0 * u.shadowP.y / length(row);
+        float slope = saturate(1.0 - dot(n, u.sunDir.xyz));
+        float4 sp = u.shadowVP[c] * float4(wp + n * tw * (0.8 + 1.4 * slope) + u.sunDir.xyz * tw * 0.9, 1.0);
+        float2 uv = sp.xy * float2(0.5, -0.5) + 0.5;
+        if (all(uv > 0.006) && all(uv < 0.994) && sp.z < 1.0) {
+            float s = 0.0, t = u.shadowP.y * 1.15, ref = max(sp.z, 0.0);
+            for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x)
+                s += sm.sample_compare(ss, uv + float2(x, y) * t, c, ref);
+            return s / 9.0;
+        }
+    }
+    return 1.0;
+}
+
+// ---------------------------------------------------------------- shading
+struct Surf { float3 alb; float3 n; float rough; float metal; float ao; float3 emis; float sun; float3 trans; float coat; };
+Surf makeSurf(float3 alb, float3 n, float rough) { Surf s; s.alb = alb; s.n = n; s.rough = rough; s.metal = 0; s.ao = 1; s.emis = 0; s.sun = 1; s.trans = 0; s.coat = 0; return s; }
+
+float3 envBRDF(float3 f0, float rough, float ndv) {
+    float4 c0 = float4(-1, -0.0275, -0.572, 0.022), c1 = float4(1, 0.0425, 1.04, -0.04);
+    float4 r = rough * c0 + c1; float a = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
+    float2 ab = float2(-1.04, 1.04) * a + r.zw; return f0 * ab.x + ab.y;
+}
+float ggx(float ndh, float ndl, float ndv, float rough) {
+    float a = max(rough * rough, 0.002), a2 = a * a, d = ndh * ndh * (a2 - 1.0) + 1.0;
+    float k = (rough + 1.0) * (rough + 1.0) * 0.125;
+    return a2 / (d * d) * 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
+}
+float lampField(float3 wp, constant U& u, texture2d<float> gm) {
+    constexpr sampler s(filter::linear, address::clamp_to_zero);
+    return gm.sample(s, (wp.xz - u.shadowP.zw) * u.gmap.x, level(0)).a;
+}
+float3 shade(Surf s, float3 wp, float3 V, float shadow, float ssao, constant U& u, texture2d<float> gm) {
+    float3 L = u.sunDir.xyz, H = normalize(L + V);
+    float ndl = saturate(dot(s.n, L)), ndv = max(dot(s.n, V), 0.02), ndh = saturate(dot(s.n, H)), vdh = saturate(dot(V, H));
+    float3 f0 = mix(float3(0.04), s.alb, s.metal), dif = s.alb * (1.0 - s.metal);
+    float3 F = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
+    float3 sun = u.sunColor.rgb * (u.sunDir.w * shadow * s.sun);
+    float3 c = (dif * (1.0 - F) + F * min(ggx(ndh, ndl, ndv, s.rough), 60.0)) * sun * ndl;
+    c += s.trans * sun * saturate(dot(-s.n, L) * 0.7 + 0.3) * 0.75;
+    float ao = min(s.ao, ssao), h = s.n.y * 0.5 + 0.5;
+    float3 amb = mix(u.gndAmb.rgb, u.skyAmb.rgb, h);
+    // Sunlight bounced off the street and neighbouring walls.
+    amb += u.sunColor.rgb * u.sunDir.w * saturate(L.y) * (1.0 - h * 0.7) * 0.045;
+    c += (dif + s.trans * 0.5) * amb * ao;
+    float3 R = reflect(-V, s.n);
+    c += skyEnv(R, s.rough, u) * envBRDF(f0, s.rough, ndv) * ao * mix(0.35, 1.0, saturate(shadow + 0.45));
+    if (s.coat > 0) {
+        float fr = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+        c = c * (1.0 - fr * s.coat) + s.coat * (skyEnv(R, 0.03, u) * fr * ao + sun * min(ggx(ndh, ndl, ndv, 0.12), 80.0) * 0.05 * ndl);
+    }
+    if (u.light.x > 0.01) {
+        float l = lampField(wp, u, gm) * u.light.x;
+        float hy = exp(-max(wp.y * M - 7.0, 0.0) * 0.085);
+        c += dif * float3(1.0, 0.66, 0.36) * l * hy * (0.35 + 0.65 * saturate(s.n.y * 0.7 + 0.45)) * 1.25 * ao;
+    }
+    return c + s.emis;
+}
+float3 fogged(float3 c, float3 wp, constant U& u) {
+    float3 d = wp - u.camPos.xyz; float L = length(d); d /= max(L, 1e-5);
+    float hgt = exp(-max(min(wp.y, u.camPos.y), 0.0) * 0.10);
+    float f = 1.0 - exp(-L * u.params.z * hgt);
+    float s = pow(max(dot(d, u.sunDir.xyz), 0.0), 8.0);
+    float3 fc = u.skyHorizon.rgb * 0.94 + u.sunColor.rgb * u.skyHorizon.w * s * 0.05;
+    return mix(c, fc, saturate(f));
+}
+
+// ---------------------------------------------------------------- scanned surfaces
+struct Tex { float3 alb; float3 nt; float rough; };
+Tex layerTex(int layer, float2 uvm, constant LayerInfo* li, texture2d_array<float> ta, texture2d_array<float> tn, sampler s) {
+    LayerInfo L = li[layer]; float2 uv = uvm / L.a.x;
+    float3 a = ta.sample(s, uv, layer).rgb; float3 n = tn.sample(s, uv, layer).rgb;
+    Tex t; t.alb = mix(a / max(L.avg.rgb, 0.02), float3(lum(a) / max(lum(L.avg.rgb), 0.02)), 0.5); t.nt = float3((n.xy * 2.0 - 1.0) * L.a.z, 1.0); t.rough = saturate(n.z + L.a.y); return t;
+}
+// Second, rotated and larger sample hides the repeat over big areas.
+Tex groundTex(int layer, float2 uvm, constant LayerInfo* li, texture2d_array<float> ta, texture2d_array<float> tn, sampler s) {
+    Tex a = layerTex(layer, uvm, li, ta, tn, s);
+    Tex b = layerTex(layer, float2(uvm.x * 0.32 - uvm.y * 0.23, uvm.x * 0.23 + uvm.y * 0.32) + 7.7, li, ta, tn, s);
+    float k = smoothstep(0.30, 0.70, vnoise(uvm * 0.13));
+    a.alb = mix(a.alb, b.alb, k * 0.75); a.nt = mix(a.nt, b.nt, k * 0.6); a.rough = mix(a.rough, b.rough, k);
+    a.alb = mix(a.alb, float3(1), smoothstep(0.25, 1.6, length(fwidth(uvm))) * 0.85); return a;   // no visible repeat from the air
+}
+void planar(float3 wp, float3 g, thread float2& uv, thread float3& T, thread float3& B) {
+    if (abs(g.y) > 0.985) { T = float3(1, 0, 0); B = float3(0, 0, -1); }
+    else { T = normalize(cross(float3(0, 1, 0), g)); B = cross(g, T); }
+    uv = float2(dot(wp, T), -dot(wp, B)) * M;
+}
+
+// ---------------------------------------------------------------- facades
+struct Win { float hw, y0, y1, depth, frame; int nx, ny; float trim; bool glassWall; };
+Win windowStyle(int st, float bay, float fl) {
+    Win w; w.depth = 0.20; w.frame = 0.06; w.nx = 2; w.ny = 2; w.trim = 0.14; w.glassWall = false;
+    w.hw = min(0.62, bay * 0.30); w.y0 = 0.85; w.y1 = fl - 0.55;
+    if (st == 1) { w.hw = bay * 0.5; w.y0 = 0.95; w.y1 = fl - 0.45; w.nx = 2; w.ny = 1; w.trim = 0; w.depth = 0.12; w.frame = 0.05; }
+    else if (st == 2) { w.hw = bay * 0.5; w.y0 = 0.0; w.y1 = fl - 0.75; w.nx = 1; w.ny = 1; w.trim = 0; w.depth = 0.05; w.frame = 0.05; w.glassWall = true; }
+    else if (st == 3) { w.hw = bay * 0.5 - 0.22; w.y0 = 0.45; w.y1 = fl - 0.95; w.nx = 2; w.ny = 1; w.trim = 0.0; w.depth = 0.28; w.frame = 0.07; }
+    else if (st == 4) { w.hw = min(0.42, bay * 0.22); w.y0 = 0.95; w.y1 = fl - 0.65; w.nx = 2; w.ny = 3; w.trim = 0.10; w.depth = 0.24; }
+    else if (st == 5) { w.hw = bay * 0.38; w.y0 = 0.9; w.y1 = fl - 0.5; w.nx = 6; w.ny = 5; w.trim = 0.12; w.frame = 0.035; w.depth = 0.26; }
+    else if (st == 7) { w.hw = min(0.95, bay * 0.36); w.y0 = 0.12; w.y1 = fl - 0.5; w.nx = 2; w.ny = 1; w.trim = 0.0; w.depth = 0.22; }
+    return w;
+}
+float boxCov(float2 q, float2 a, float2 b, float2 px) {
+    float2 lo = smoothstep(a - px, a + px, q), hi = 1.0 - smoothstep(b - px, b + px, q);
+    return lo.x * lo.y * hi.x * hi.y;
+}
+Surf facadeSurf(VOut in, float3 N, float3 V, int style, int wall, constant U& u, constant LayerInfo* li,
+                texture2d_array<float> ta, texture2d_array<float> tn, sampler s) {
+    float2 m = in.uv.xy; float bay = max(in.uv.z, 0.4), fl = max(in.uv.w, 1.5);
+    float seed = in.color.a;
+    float3 T = normalize(cross(float3(0, 1, 0), N)), B = float3(0, 1, 0);
+    Tex wt = layerTex(wall, m, li, ta, tn, s);
+    float grime = fbm(m * float2(0.5, 0.16) + seed * 37.0, 4);
+    float3 tint = in.color.rgb;
+    bool w0glass = style == 2;
+    float3 wallC = tint * wt.alb * mix(0.74, 1.06, grime);
+    wallC *= mix(0.72, 1.0, smoothstep(0.0, 1.3, m.y));               // splash zone at the pavement
+    if (w0glass) { wallC = tint * mix(0.9, 1.05, grime); wt.nt = float3(0, 0, 1); wt.rough = 0.35; }
+    Surf o = makeSurf(wallC, normalize(T * wt.nt.x + B * wt.nt.y + N * wt.nt.z), wt.rough);
+    if (style == 6) return o;
+    Win w = windowStyle(style, bay, fl);
+    float2 px = max(fwidth(m), 0.0005);
+    float2 cell = floor(m / float2(bay, fl)); float2 f = m - cell * float2(bay, fl); f.x -= bay * 0.5;
+    float3 r3 = float3(h21(cell + seed * 91.7), h21(cell * 1.7 + seed * 53.1 + 5.0), h21(cell * 2.3 + seed * 17.9 + 9.0));
+    float2 lo = float2(-w.hw, w.y0), hi = float2(w.hw, w.y1);
+    float open = boxCov(f, lo, hi, px * 0.7);
+    float3 trimC = mix(tint, float3(0.62, 0.59, 0.53), 0.75) * mix(0.85, 1.05, grime);
+    if (w.trim > 0) {
+        float tr = boxCov(f, lo - float2(w.trim, w.trim), hi + float2(w.trim, w.trim * 1.4), px * 0.7);
+        o.alb = mix(o.alb, trimC, tr); o.n = normalize(mix(o.n, N, tr * 0.6));
+        // Weather streaks under the sills.
+        float str = boxCov(f, float2(lo.x, lo.y - 0.9), float2(hi.x, lo.y - w.trim), float2(0.15, 0.3));
+        o.alb *= 1.0 - 0.20 * str * vnoise(float2(m.x * 7.0, cell.y * 3.0));
+    }
+    float farK = saturate(((w.glassWall ? px.y / fl : max(px.x / bay, px.y / fl)) - 0.20) * 4.0);
+    if (open < 0.004 && farK <= 0.0) {
+        // Contact shadow around the reveal, from the wall side.
+        return o;
+    }
+    float3 vt = float3(dot(V, T), dot(V, B), max(dot(V, N), 0.06));
+    float2 q = f - vt.xy / vt.z * w.depth;                            // point on the glass plane
+    if (w.glassWall) q = f;
+    float inG = boxCov(q, lo, hi, px * 0.7);
+    // Reveal (jamb / sill / head) where the ray meets the side of the opening.
+    float3 rev = trimC * 0.62;
+    float3 rn = q.x < lo.x ? T : q.x > hi.x ? -T : q.y < lo.y ? B : -B;
+    // Sun on the glass plane, shadowed by the opening itself.
+    float3 lt = float3(dot(u.sunDir.xyz, T), dot(u.sunDir.xyz, B), dot(u.sunDir.xyz, N));
+    float2 sq = q + lt.xy / max(lt.z, 0.08) * w.depth;
+    float sunIn = lt.z > 0 ? boxCov(sq, lo, hi, float2(0.02)) : 0.0;
+    // Frames and glazing bars.
+    float2 g = (q - lo) / (hi - lo);
+    float2 sz = hi - lo; float2 pane = sz / float2(w.nx, w.ny);
+    float2 pd = abs(fract(g * float2(w.nx, w.ny) + 0.5) - 0.5) * pane;
+    float bar = w.frame * 0.5;
+    float2 fr2 = smoothstep(float2(bar) + px, float2(max(bar - px.x, 0.0), max(bar - px.y, 0.0)), pd);
+    fr2 *= min(1.0, w.frame / (px * 1.6));      // thin bars fade instead of thickening with distance
+    float2 ed = min(q - lo, hi - q);
+    float frame = saturate(max(max(fr2.x * (w.nx > 1 ? 1 : 0), fr2.y * (w.ny > 1 ? 1 : 0)), smoothstep(w.frame + px.x, w.frame - px.x, min(ed.x, ed.y)) * min(1.0, w.frame / (px.x * 0.8))));
+    float3 frameC = seed < 0.35 ? float3(0.55, 0.54, 0.50) : seed < 0.7 ? float3(0.05, 0.05, 0.055) : float3(0.16, 0.09, 0.05);
+    if (w.glassWall) frameC = seed < 0.5 ? float3(0.09, 0.095, 0.10) : float3(0.42, 0.43, 0.44);
+    // Room behind the glass.
+    float3 d = normalize(float3(-vt.x, -vt.y, -vt.z));
+    float3 p = float3(q, 0.0); float D = 4.5;
+    float3 inv = 1.0 / (d + select(float3(1e-4), float3(-1e-4), d < 0));
+    float tx = ((d.x > 0 ? bay * 0.5 : -bay * 0.5) - p.x) * inv.x;
+    float ty = ((d.y > 0 ? fl - 0.3 : 0.05) - p.y) * inv.y;
+    float tz = -D * inv.z; float th = min(min(tx, ty), tz);
+    float3 hp = p + d * th;
+    float3 roomTint = mix(float3(0.55, 0.50, 0.42), float3(0.42, 0.47, 0.50), r3.x) * (0.55 + 0.5 * r3.y);
+    float3 room = th == tz ? roomTint * (0.75 + 0.25 * step(0.35, fract(hp.x * 0.7 + r3.z))) : (th == ty ? (d.y > 0 ? float3(0.75) : float3(0.16, 0.11, 0.07)) : roomTint * 0.8);
+    if (th == tz && hp.y < 1.1) room *= 0.45 + 0.4 * h21(floor(float2(hp.x * 1.6, 3.0) + cell));     // furniture silhouettes
+    bool lit = r3.z < mix(0.04, style == 3 ? 0.92 : (style == 1 || style == 2 ? 0.40 : 0.52), u.light.x);
+    float3 lampC = mix(float3(1.0, 0.62, 0.30), float3(1.0, 0.86, 0.66), style == 1 || style == 2 ? 0.9 : r3.y * 0.7);
+    float fall = 1.0 / (1.0 + length(hp - float3(0, fl - 0.5, -2.0)) * 0.35);
+    float3 dayIn = (u.skyAmb.rgb * 0.34 + u.sunColor.rgb * u.sunDir.w * 0.03) * exp(hp.z * 0.42);
+    float3 inside = room * dayIn + (lit ? room * lampC * fall * mix(0.35, 1.5, u.light.x) : 0.0);
+    // Curtains and blinds just behind the pane.
+    if (style != 3 && !w.glassWall) {
+        float cw = r3.x < 0.55 ? (0.12 + 0.30 * r3.y) : 0.0;
+        float cur = max(smoothstep(cw, cw - 0.02, g.x), smoothstep(1.0 - cw, 1.02 - cw, g.x));
+        float fold = 0.75 + 0.25 * sin(q.x * 55.0 + r3.z * 9.0) * saturate(1.2 - px.x * 30.0);
+        float blind = r3.z > 0.72 ? step(1.0 - r3.y * 0.75, g.y) : 0.0;
+        float3 cc = mix(float3(0.62, 0.58, 0.50), float3(0.45, 0.30, 0.24), step(0.8, r3.y));
+        inside = mix(inside, cc * fold * (u.skyAmb.rgb * 0.40 + u.sunColor.rgb * u.sunDir.w * sunIn * 0.12 + (lit ? lampC * u.light.x * 0.55 : 0.0)), max(cur, blind) * 0.92);
+    } else if (w.glassWall) {
+        float bl = r3.z > 0.60 ? step(1.0 - r3.y * 0.6, g.y) : 0.0;
+        inside = mix(inside, float3(0.5) * (u.skyAmb.rgb * 0.4 + (lit ? lampC * u.light.x * 0.4 : 0.0)), bl * 0.7);
+    }
+    // Panes are never perfectly flat, which breaks up the reflections.
+    float2 wob = (float2(vnoise(cell * 3.1 + seed), vnoise(cell * 5.3 + seed + 9.0)) - 0.5) * 0.022 + (float2(vnoise(q * 1.3 + cell * 7.0), vnoise(q * 1.3 + cell * 11.0 + 5.0)) - 0.5) * 0.012;
+    float3 gn = normalize(N + T * wob.x + B * wob.y);
+    float ndv = max(dot(gn, V), 0.02), fr = 0.05 + 0.95 * pow(1.0 - ndv, 5.0);
+    float3 glassT = float3(0.80, 0.86, 0.84);
+    float3 coatC = seed < 0.35 ? float3(0.50, 0.74, 1.0) : seed < 0.6 ? float3(0.52, 0.80, 0.82) : seed < 0.85 ? float3(0.72, 0.80, 0.88) : float3(0.95, 0.74, 0.52);
+    if (w.glassWall) { fr = mix(fr, 1.0, 0.34); glassT = coatC * 0.6; }
+    else if (style == 1) { fr = mix(fr, 1.0, 0.14); glassT = float3(0.62, 0.70, 0.72); }
+    float3 R = reflect(-V, gn);
+    float3 refl = skyEnv(R, 0.02, u); if (w.glassWall) refl = (refl + skyBase(normalize(float3(R.x, abs(R.y) + 0.25, R.z)), u) * 0.45) * mix(coatC, float3(1), pow(1.0 - ndv, 3.0));
+    float sp = pow(saturate(dot(R, u.sunDir.xyz)), 1800.0) * 40.0 * sunIn;
+    float3 glass = inside * glassT * (1.0 - fr) + refl * fr + u.sunColor.rgb * u.sunDir.w * sp * fr;
+    // Compose: wall → reveal → frame → glass.
+    float gv = open * inG * (1.0 - frame);
+    float3 baseC = mix(o.alb, mix(rev, frameC, inG * frame), open);
+    o.alb = baseC * (1.0 - gv);
+    float3 on = mix(o.n, mix(rn, N, inG), open); o.n = normalize(on + N * 0.001);
+    o.rough = mix(o.rough, 0.45, open * frame);
+    o.emis = glass * gv;
+    o.sun = mix(1.0, sunIn, open);
+    o.ao = mix(1.0, mix(0.45, 0.7, inG), open);
+    if (style == 3) {   // sign band over the shop
+        float sign = boxCov(f, float2(-bay * 0.5 + 0.02, fl - 0.80), float2(bay * 0.5 - 0.02, fl - 0.22), px);
+        float sh = floor(seed * 7.0);
+        float3 sc = sh < 1 ? float3(0.30, 0.03, 0.03) : sh < 2 ? float3(0.02, 0.09, 0.16) : sh < 3 ? float3(0.02, 0.10, 0.05) : sh < 4 ? float3(0.03) : sh < 5 ? float3(0.45, 0.30, 0.06) : float3(0.42, 0.40, 0.36);
+        o.alb = mix(o.alb, sc, sign);
+        float let = step(0.45, vnoise(float2(m.x * 4.2, seed * 50.0))) * boxCov(f, float2(-bay * 0.30, fl - 0.62), float2(bay * 0.30, fl - 0.40), px) * step(0.5, fract(m.x * 3.3 + 0.2 * step(0.5, vnoise(m * 9.0))));
+        o.alb = mix(o.alb, float3(0.8, 0.77, 0.68), let * sign * 0.8);
+        o.emis += float3(1.0, 0.85, 0.6) * let * sign * u.light.x * 1.2;
+    }
+    if (farK > 0.0) {   // sub-pixel windows: converge on the average facade
+        float cov = saturate((hi.x - lo.x) * (hi.y - lo.y) / (bay * fl));
+        float3 avgE = (skyEnv(reflect(-V, N), 0.35, u) * (w.glassWall ? 0.55 * coatC : float3(0.14)) + float3(0.02) + lampC * u.light.x * 0.16) * cov;
+        o.alb = mix(o.alb, mix(wallC, wallC * 0.25, cov), farK); o.emis = mix(o.emis, avgE, farK); o.n = normalize(mix(o.n, N, farK));
+        o.sun = mix(o.sun, 1.0, farK); o.ao = mix(o.ao, 0.9, farK);
+    }
+    return o;
+}
+
+// ---------------------------------------------------------------- ground
+Surf groundSurf(VOut in, float3 N, constant U& u, constant LayerInfo* li, texture2d_array<float> ta, texture2d_array<float> tn,
+                texture2d<float> gm, sampler s) {
+    constexpr sampler gs(filter::linear, address::clamp_to_edge);
+    float2 guv = (in.wp.xz - u.shadowP.zw) * u.gmap.x;
+    float4 g = gm.sample(gs, guv, level(0));
+    bool inside = all(guv > 0.002) && all(guv < 0.998);
+    float2 m = in.wp.xz * M; float px = max(length(fwidth(m)), 0.002);
+    float sd = inside ? g.r * M : 1000.0;                 // metres from the road edge
+    float parcel = inside ? g.b * M : 1000.0;             // metres from the nearest building plot
+    float lvl = g.g;
+    float n1 = fbm(m * 0.09, 4), n2 = vnoise(m * 0.9);
+    int biome = int(u.gmap.w + 0.5);
+    // Open land.
+    int la = 25, lb = 27; float3 ca = float3(0.078, 0.096, 0.034), cb = float3(0.115, 0.095, 0.050);
+    if (biome == 8) { la = 30; lb = 29; ca = float3(0.43, 0.30, 0.175); cb = float3(0.36, 0.25, 0.15); }
+    else if (biome == 7) { la = 26; lb = 29; ca = float3(0.27, 0.215, 0.115); cb = float3(0.34, 0.24, 0.13); }
+    else if (biome == 3 || biome == 10) { la = 26; lb = 33; ca = float3(0.17, 0.17, 0.085); cb = float3(0.24, 0.23, 0.20); }
+    else if (biome == 1 || biome == 2 || biome == 0) { la = 31; lb = 31; ca = float3(0.80, 0.85, 0.92); cb = float3(0.72, 0.80, 0.90); }
+    else if (biome == 9) { ca = float3(0.055, 0.115, 0.030); cb = float3(0.10, 0.075, 0.04); }
+    Tex A = groundTex(la, m, li, ta, tn, s), Bt = groundTex(lb, m, li, ta, tn, s);
+    A.alb = mix(float3(lum(A.alb)), A.alb, 0.62); float k = smoothstep(0.46, 0.66, n1 + (n2 - 0.5) * 0.16);
+    float3 grass = ca * u.grassTint.rgb * mix(0.78, 1.22, fbm(m * 0.021 + 3.0, 3));
+    Surf o = makeSurf(mix(grass * A.alb, cb * Bt.alb, k), N, mix(A.rough, Bt.rough, k)); float3 nt = mix(A.nt, Bt.nt, k);
+    float slope = 1.0 - N.y;
+    if (slope > 0.10) { Tex R = groundTex(32, m, li, ta, tn, s); float r = smoothstep(0.12, 0.30, slope + (n2 - 0.5) * 0.06); o.alb = mix(o.alb, float3(0.24, 0.22, 0.19) * R.alb, r); nt = mix(nt, R.nt, r); }
+    if (inside) {
+        float wob = (n2 - 0.5) * 1.2 + (vnoise(m * 0.25) - 0.5) * 2.5;
+        // Trodden earth or paving around the buildings.
+        float paved = smoothstep(1.3, 1.9, lvl);
+        float yard = 1.0 - smoothstep(0.0, mix(7.0, 5.0, paved), parcel + wob);
+        Tex D = groundTex(28, m, li, ta, tn, s);
+        o.alb = mix(o.alb, float3(0.20, 0.145, 0.09) * D.alb, yard * (1.0 - paved) * 0.92); nt = mix(nt, D.nt, yard * (1.0 - paved));
+        Tex P = layerTex(14, m, li, ta, tn, s);
+        float pv = (1.0 - smoothstep(4.2, 4.2 + px, parcel)) * paved;
+        o.alb = mix(o.alb, float3(0.30, 0.285, 0.26) * P.alb * mix(0.8, 1.06, n1), pv); nt = mix(nt, P.nt, pv); o.rough = mix(o.rough, P.rough, pv);
+        float sw = u.gmap.y;
+        if (sd < sw + 6.0) {
+            float level0 = 1.0 - smoothstep(0.35, 0.65, lvl);
+            // Mud lanes with soft edges and wheel ruts.
+            Tex Mu = groundTex(28, m * 0.9 + 3.0, li, ta, tn, s);
+            float mud = (1.0 - smoothstep(-0.6, 1.0, sd + wob * 0.55)) * level0;
+            o.alb = mix(o.alb, float3(0.23, 0.165, 0.105) * Mu.alb * mix(0.8, 1.1, n1), mud); nt = mix(nt, Mu.nt, mud);
+            float hard = 1.0 - level0;
+            float side = (1.0 - smoothstep(sw - px, sw + px, sd)) * hard * smoothstep(1.3, 1.7, lvl);
+            Tex S = layerTex(13, m, li, ta, tn, s);
+            o.alb = mix(o.alb, float3(0.34, 0.325, 0.30) * S.alb * mix(0.78, 1.05, fbm(m * 0.35, 3)), side); nt = mix(nt, S.nt, side); o.rough = mix(o.rough, S.rough, side);
+            float road = (1.0 - smoothstep(-px, px, sd + (lvl < 1.5 ? wob * 0.12 : 0.0))) * hard;
+            bool asp = lvl > 1.5;
+            Tex Rd = asp ? layerTex(11, m, li, ta, tn, s) : layerTex(12, m, li, ta, tn, s);
+            float3 rc = (asp ? float3(0.070, 0.070, 0.073) : float3(0.23, 0.215, 0.19)) * Rd.alb * mix(0.82, 1.16, fbm(m * 0.16 + 5.0, 4));
+            if (asp) {
+                rc *= mix(1.0, 0.72, smoothstep(0.55, 0.62, vnoise(m * 0.07 + 31.0)) * 0.55);       // repair patches
+                float crack = smoothstep(0.018, 0.0, abs(fbm(m * 0.42, 4) - 0.47)); rc *= 1.0 - crack * 0.45;
+                float gut = smoothstep(-0.55, -0.05, sd); rc *= 1.0 - gut * 0.35;                 // gutter
+                float line = boxCov(float2(sd, 0), float2(-0.42, -1), float2(-0.33, 1), float2(px));
+                rc = mix(rc, float3(0.40, 0.33, 0.12) * (0.7 + 0.4 * n2), 0.75 * line * step(0.30, n2) * step(1.9, lvl));
+            }
+            o.alb = mix(o.alb, rc, road); nt = mix(nt, Rd.nt, road); o.rough = mix(o.rough, asp ? 0.86 : Rd.rough, road);
+        }
+    }
+    o.n = normalize(float3(nt.x, 0, -nt.y) + N * nt.z);
+    return o;
+}
+
+// ---------------------------------------------------------------- water
+float waveH(float2 p, float t) {
+    float h = 0; float a = 1.0; float2 d = float2(0.8, 0.6); float f = 0.28;
+    for (int i = 0; i < 6; ++i) { h += a * (1.0 - abs(sin(dot(p, d) * f + t * sqrt(f) * 1.7 + vnoise(p * f * 0.35 + float(i)) * 5.0))); d = float2(d.x * -0.42 - d.y * 0.91, d.x * 0.91 - d.y * 0.42); f *= 1.83; a *= 0.50; }
+    return h;
+}
+float3 waterShade(VOut in, float3 V, float shadow, constant U& u) {
+    float2 m = in.wp.xz * M; float t = u.params.x; float dist = length(in.wp - u.camPos.xyz) * M;
+    float river = u.water.w < 1.5 ? 1.0 : 0.0;
+    float2 fm = m - u.water2.xy * t * river * 0.9;
+    float e = 0.05 + dist * 0.0016, amp = mix(0.055, 0.03, river) / (1.0 + dist * 0.004);
+    float h0 = waveH(fm, t), hx = waveH(fm + float2(e, 0), t), hz = waveH(fm + float2(0, e), t);
+    float3 N = normalize(float3(-(hx - h0) / e * amp, 1.0, -(hz - h0) / e * amp));
+    float dOut = max(dot(in.wp.xz, u.water.xy) - u.water.z, 0.0) * M;
+    float edge = river > 0.5 ? min(dOut, max(u.water2.z * 2.0 * M - dOut, 0.0)) : dOut;
+    if (u.water2.w > 0.5) {
+        float cr = smoothstep(0.03, 0.0, abs(fbm(m * 0.05, 4) - 0.48));
+        Surf s = makeSurf(mix(float3(0.78, 0.86, 0.94), float3(0.18, 0.36, 0.46), cr * 0.7) * mix(0.85, 1.05, fbm(m * 0.2, 3)), float3(0, 1, 0), 0.35);
+        float3 L = u.sunDir.xyz; return s.alb * (u.skyAmb.rgb + u.sunColor.rgb * u.sunDir.w * saturate(L.y) * shadow);
+    }
+    float ndv = max(dot(N, V), 0.02), fr = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    float3 deep = mix(float3(0.006, 0.035, 0.060), float3(0.030, 0.045, 0.028), river), shal = mix(float3(0.05, 0.16, 0.16), float3(0.10, 0.10, 0.055), river);
+    float3 body = mix(shal, deep, 1.0 - exp(-edge * 0.12)) * (u.skyAmb.rgb * 1.2 + u.sunColor.rgb * u.sunDir.w * saturate(u.sunDir.y) * shadow * 0.8);
+    float3 R = reflect(-V, N); R.y = abs(R.y);
+    float3 c = mix(body, skyEnv(R, 0.06, u), fr);
+    float3 H = normalize(u.sunDir.xyz + V);
+    c += u.sunColor.rgb * u.sunDir.w * shadow * min(ggx(saturate(dot(N, H)), saturate(dot(N, u.sunDir.xyz)), ndv, 0.13), 60.0) * 0.03;
+    float foam = smoothstep(2.2, 0.0, edge + sin(t * 0.6 + m.x * 0.3 + m.y * 0.2) * 0.7) * smoothstep(0.35, 0.75, fbm(m * 1.6 + t * 0.12, 4) + 0.12);
+    return mix(c, float3(0.72) * (u.skyAmb.rgb + u.sunColor.rgb * u.sunDir.w * saturate(u.sunDir.y) * shadow), foam * 0.75);
+}
+
+// ---------------------------------------------------------------- static geometry
+float3 grown(float4 pos, constant U& u) {
+    float3 p = pos.xyz; if (pos.w > 500.0) p.y = mix(pos.w - 1000.0, p.y, u.screen.w); return p;
+}
+vertex VOut sceneVS(uint vid [[vertex_id]], const device VIn* v [[buffer(0)]], constant U& u [[buffer(1)]]) {
+    VIn i = v[vid]; VOut o; o.wp = grown(i.pos, u); o.position = u.viewProj * float4(o.wp, 1);
+    o.n = i.normal.xyz; o.code = i.normal.w; o.color = i.color; o.uv = i.uv; return o;
+}
+struct DOut { float4 position [[position]]; };
+vertex DOut sceneDepthVS(uint vid [[vertex_id]], const device VIn* v [[buffer(0)]], constant U& u [[buffer(1)]], constant int& casc [[buffer(4)]]) {
+    DOut o; float4 p = float4(grown(v[vid].pos, u), 1); o.position = casc < 0 ? u.viewProj * p : u.shadowVP[casc] * p;
+    return o;
+}
+// Vehicles, lamps and street furniture: one mesh, many copies.
+struct PropInst { float4 posScale; float4 rot; float4 color; };
+float3 propTilt(float3 p, PropInst I) { float s = I.rot.z, c = sqrt(1 - s * s); return float3(p.x, p.y * c + p.z * s, p.z * c - p.y * s); }
+float3 propPos(float3 p, PropInst I) { p = propTilt(p, I); return float3(p.x * I.rot.x + p.z * I.rot.y, p.y, -p.x * I.rot.y + p.z * I.rot.x) * I.posScale.w + I.posScale.xyz; }
+vertex VOut propVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device VIn* v [[buffer(0)]], constant U& u [[buffer(1)]], const device PropInst* in [[buffer(3)]]) {
+    VIn i = v[vid]; PropInst I = in[iid]; VOut o; o.wp = propPos(i.pos.xyz, I); o.position = u.viewProj * float4(o.wp, 1);
+    float3 n = propTilt(i.normal.xyz, I); o.n = float3(n.x * I.rot.x + n.z * I.rot.y, n.y, -n.x * I.rot.y + n.z * I.rot.x); o.code = i.normal.w;
+    o.color = i.color.a < -1.5 ? float4(I.color.rgb, 0) : i.color; o.uv = float4(i.pos.xyz * I.posScale.w, 1.0 + i.uv.z); return o;
+}
+vertex DOut propDepthVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device VIn* v [[buffer(0)]], constant U& u [[buffer(1)]], const device PropInst* in [[buffer(3)]], constant int& casc [[buffer(4)]]) {
+    DOut o; float4 p = float4(propPos(v[vid].pos.xyz, in[iid]), 1); o.position = casc < 0 ? u.viewProj * p : u.shadowVP[casc] * p; return o;
+}
+float aoAt(float4 pos, constant U& u, texture2d<float> ao) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge); return ao.sample(s, pos.xy / u.screen.xy).r;
+}
+void weather(thread Surf& s, float3 wp, float up, constant U& u) {
+    float2 m = wp.xz * M;
+    if (u.light.z > 0.01) {
+        float w = u.light.z * smoothstep(0.2, 0.9, up);
+        float pud = smoothstep(0.52, 0.62, fbm(m * 0.22, 4)) * smoothstep(0.97, 0.995, up) * u.light.z;
+        s.alb *= 1.0 - 0.45 * w; s.rough = mix(s.rough, 0.28, w * 0.7); s.rough = mix(s.rough, 0.04, pud);
+        float rp = sin(u.params.x * 9.0 + h21(floor(m * 3.0)) * 50.0) * 0.03; s.n = normalize(mix(s.n, normalize(float3(rp, 1, -rp)), pud));
+    }
+    if (u.light.w > 0.01) {
+        float c = smoothstep(0.80 - u.light.w * 0.55, 0.98, up + (fbm(m * 0.5, 3) - 0.5) * 0.30 - (1.0 - u.light.w) * 0.25);
+        s.alb = mix(s.alb, float3(0.56, 0.59, 0.645), c * saturate(u.light.w * 1.15)); s.rough = mix(s.rough, 0.75, c); s.metal *= 1.0 - c; s.coat *= 1.0 - c;
+    }
+}
+float3 bumpN(float3 N, float3 wp, float2 uv, float2 t);
+fragment float4 sceneFS(VOut in [[stage_in]], bool front [[front_facing]], constant U& u [[buffer(0)]], constant LayerInfo* li [[buffer(1)]],
+                        texture2d_array<float> ta [[texture(0)]], texture2d_array<float> tn [[texture(1)]],
+                        depth2d_array<float> sm [[texture(2)]], texture2d<float> gm [[texture(3)]], texture2d<float> aoT [[texture(4)]],
+                        sampler s [[sampler(0)]], sampler ss [[sampler(1)]]) {
+    float3 V = normalize(u.camPos.xyz - in.wp);
+    int code = int(in.code + 0.5), mat = code & 127, style = (code >> 7) & 15, wall = (code >> 11) & 63;
+    float3 N = normalize(in.n);
+    float3 G = normalize(cross(dfdx(in.wp), dfdy(in.wp))); if (dot(G, N) < 0) G = -G;
+    float shadow = shadowAt(in.wp, N, u, sm, ss);
+    if (mat == 67) return float4(fogged(waterShade(in, V, shadow, u), in.wp, u), 1);
+    Surf o;
+    if (mat == 70) o = groundSurf(in, N, u, li, ta, tn, gm, s);
+    else if (mat == 66) o = facadeSurf(in, N, V, style, wall, u, li, ta, tn, s);
+    else if (mat < 64) {
+        // Things that move carry their texture with them; boards run along their sides.
+        bool prop = in.uv.w > 0.9; float3 lp = prop ? in.uv.xyz : in.wp, Gl = prop ? normalize(cross(dfdx(lp), dfdy(lp))) : G;
+        float2 uv; float3 T, B; planar(lp, Gl, uv, T, B); if (prop && (in.uv.w > 2.5 || (in.uv.w > 1.5 && abs(Gl.x) > 0.5))) uv = uv.yx;
+        Tex t = layerTex(mat, uv, li, ta, tn, s);
+        float w = fbm(uv * 0.35, 3);
+        o = makeSurf(in.color.rgb * t.alb * mix(0.80, 1.10, w), prop ? bumpN(N, in.wp, uv, t.nt.xy) : normalize(T * t.nt.x + B * t.nt.y + N * t.nt.z), t.rough);
+        o.metal = li[mat].a.w; o.emis = in.color.rgb * max(in.color.a, 0.0) * u.light.x * 1.5;
+    } else {
+        o = makeSurf(in.color.rgb, N, 0.55);
+        if (mat == 64) { o.alb = in.color.rgb * 0.18; o.rough = 0.05; o.coat = 1; o.emis = in.color.rgb * max(in.color.a, 0.0) * u.light.x * 1.2; }
+        else if (mat == 65) { o.emis = in.color.rgb * in.color.a * (0.10 + 2.6 * u.light.x); }
+        else if (mat == 69) { o.metal = 0.9; o.rough = 0.35; }
+        else if (mat == 71) { float2 m = in.wp.xz * M; float wear = smoothstep(0.30, 0.55, fbm(m * 1.7, 4)); o.alb = mix(float3(0.075), in.color.rgb, wear); o.rough = 0.7; }
+        else if (mat == 72) { float2 uv; float3 T, B; planar(in.wp, G, uv, T, B); float f = fbm(uv * 5.0, 4); o.alb *= 0.35 + 1.3 * f; o.rough = 0.85; o.trans = o.alb * 0.4; o.n = normalize(N + (float3(vnoise(uv * 9.0), vnoise(uv * 9.0 + 7.0), vnoise(uv * 9.0 + 13.0)) - 0.5) * 1.1); }
+        else if (mat == 73) { o.rough = 0.38; o.metal = 0.25; o.coat = 1; }
+        else if (mat == 68) { float2 uv; float3 T, B; planar(in.wp, G, uv, T, B); o.alb *= mix(0.85, 1.08, fbm(uv * 1.3, 3)); o.rough = 0.6; }
+    }
+    if (mat != 66 || in.n.y > 0.4) weather(o, in.wp, N.y, u);
+    return float4(fogged(shade(o, in.wp, V, shadow, aoAt(in.position, u, aoT), u, gm), in.wp, u), 1);
+}
+
+// ---------------------------------------------------------------- people
+struct PV { packed_float3 p; packed_float3 n; packed_float2 uv; uint j; uint w; uint m; };
+struct PInst { float4x4 model; float4 skin; float4 hair; float4 cloth; float4 cloth2; float4 anim; };
+struct POut { float4 position [[position]]; float3 wp; float3 n; float2 uv; float3 lp; uint m [[flat]]; uint i [[flat]]; };
+float3x4 boneAt(const device packed_float4* pal, uint f, uint b, uint nb) {
+    uint k = (f * nb + b) * 3; return float3x4(float4(pal[k]), float4(pal[k + 1]), float4(pal[k + 2]));
+}
+void skinIt(PV v, PInst I, const device packed_float4* pal, uint nb, thread float3& p, thread float3& n) {
+    float3 P = float3(v.p), Nn = float3(v.n); p = 0; n = 0; float4 w = unpack_unorm4x8_to_float(v.w);
+    uint f0 = uint(I.anim.x), f1 = uint(I.anim.y);
+    for (int k = 0; k < 4; ++k) {
+        if (w[k] < 0.002) continue; uint b = (v.j >> (8 * k)) & 255;
+        float3x4 A = boneAt(pal, f0, b, nb), B = boneAt(pal, f1, b, nb); float t = I.anim.z;
+        float4 r0 = mix(A[0], B[0], t), r1 = mix(A[1], B[1], t), r2 = mix(A[2], B[2], t);
+        p += w[k] * float3(dot(r0, float4(P, 1)), dot(r1, float4(P, 1)), dot(r2, float4(P, 1)));
+        n += w[k] * float3(dot(r0.xyz, Nn), dot(r1.xyz, Nn), dot(r2.xyz, Nn));
+    }
+}
+vertex POut personVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device PV* v [[buffer(0)]], constant U& u [[buffer(1)]],
+                     const device packed_float4* pal [[buffer(2)]], const device PInst* in [[buffer(3)]], constant uint& nb [[buffer(5)]]) {
+    PV i = v[vid]; PInst I = in[iid]; float3 p, n; skinIt(i, I, pal, nb, p, n);
+    POut o; float4 w = I.model * float4(p, 1); o.wp = w.xyz; o.position = u.viewProj * w; o.n = (I.model * float4(n, 0)).xyz; o.uv = float2(i.uv); o.m = i.m; o.i = iid; o.lp = float3(i.p); return o;
+}
+struct PDOut { float4 position [[position]]; float2 uv; };
+vertex PDOut personDepthVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device PV* v [[buffer(0)]], constant U& u [[buffer(1)]],
+                          const device packed_float4* pal [[buffer(2)]], const device PInst* in [[buffer(3)]], constant int& casc [[buffer(4)]], constant uint& nb [[buffer(5)]]) {
+    PV i = v[vid]; PInst I = in[iid]; float3 p, n; skinIt(i, I, pal, nb, p, n);
+    PDOut o; float4 w = I.model * float4(p, 1); o.position = casc < 0 ? u.viewProj * w : u.shadowVP[casc] * w; o.uv = float2(i.uv); return o;
+}
+float3 bumpN(float3 N, float3 wp, float2 uv, float2 t) {
+    float3 dx = dfdx(wp), dy = dfdy(wp); float2 ux = dfdx(uv), uy = dfdy(uv);
+    float3 a = cross(dy, N), b = cross(N, dx); float3 T = a * ux.x + b * uy.x, B = a * ux.y + b * uy.y;
+    float k = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20)); return normalize(T * k * t.x - B * k * t.y + N);
+}
+fragment float4 personFS(POut in [[stage_in]], bool front [[front_facing]], constant U& u [[buffer(0)]], constant LayerInfo* li [[buffer(1)]], const device PInst* inst [[buffer(3)]],
+                         texture2d<float> body [[texture(5)]], texture2d<float> bodyN [[texture(6)]], texture2d<float> head [[texture(7)]], texture2d<float> headN [[texture(8)]], texture2d<float> hair [[texture(9)]],
+                         texture2d_array<float> ta [[texture(0)]], texture2d_array<float> tn [[texture(1)]],
+                         depth2d_array<float> sm [[texture(2)]], texture2d<float> gm [[texture(3)]], texture2d<float> aoT [[texture(4)]],
+                         sampler s [[sampler(0)]], sampler ss [[sampler(1)]]) {
+    PInst I = inst[in.i]; float3 V = normalize(u.camPos.xyz - in.wp), N = normalize(in.n); if (in.m == 2 && !front) N = -N;
+    float3 L = u.sunDir.xyz; float alpha = 1.0, skinK = 0.0; Surf o;
+    float dist = length(u.camPos.xyz - in.wp) * M;
+    if (in.m == 2) {
+        float4 h = hair.sample(s, in.uv); alpha = saturate((h.a - 0.42) / max(fwidth(h.a), 0.0001) + 0.5); if (alpha < 0.02) discard_fragment();
+        o = makeSurf(min(h.rgb * I.hair.rgb, 0.62), N, 0.55); o.trans = o.alb * 0.35 * saturate(1.0 - lum(o.alb) * 3.0);
+    } else if (in.m == 0) {
+        float3 a = body.sample(s, in.uv).rgb; float3 nn = bodyN.sample(s, in.uv).rgb; skinK = smoothstep(0.35, 0.65, nn.z);
+        float3 cl = a;
+        float3 dyeC = in.lp.y > I.cloth2.w ? I.cloth.rgb : I.cloth2.rgb; float strength = dyeC.r < 0.0 ? 0.0 : I.cloth.w;
+        if (strength > 0.001) {
+            // Re-dye the cloth, and weave it in period fabric.
+            float y = lum(a); float3 dye = dyeC;
+            float2 fuv = in.uv * 5.5; float3 f = ta.sample(s, fuv, 36).rgb / max(li[36].avg.rgb, 0.02);
+            float fold = clamp(pow(max(y, 0.004) / max(I.anim.w, 0.02), 0.55), 0.45, 1.5);
+            cl = mix(a, dye * fold * f, strength);
+        }
+        float3 N2 = bumpN(N, in.wp, in.uv, (nn.xy * 2.0 - 1.0) * 1.15);
+        o = makeSurf(mix(cl, a * I.skin.rgb, skinK), N2, mix(0.80, 0.46, skinK));
+        if (dist < 25.0) { float2 w = tn.sample(s, in.uv * 34.0, 36).xy * 2.0 - 1.0; o.n = normalize(mix(bumpN(N2, in.wp, in.uv, w * 0.35), o.n, max(skinK, smoothstep(8.0, 25.0, dist)))); }
+        // Fuzz along the silhouette of cloth.
+        o.emis = o.alb * pow(1.0 - saturate(dot(N, V)), 4.0) * u.skyAmb.rgb * 0.30 * (1.0 - skinK);
+    } else {
+        float3 a = head.sample(s, in.uv).rgb; float2 nn = headN.sample(s, in.uv).xy * 2.0 - 1.0; skinK = 1.0;
+        if (in.m == 3) { o = makeSurf(a, N, 0.10); o.coat = 0.8; skinK = 0.0; }
+        else {
+            // Brows, stubble and scalp keep their own colour; skin takes the person's tone.
+            float y = lum(a) / max(I.skin.w, 0.02); float isSkin = smoothstep(0.10, 0.42, y); skinK = isSkin;
+            float3 N2 = bumpN(N, in.wp, in.uv, nn * 1.25);
+            if (dist < 6.0) {   // pores
+                float2 q = in.uv * 900.0; float vis = saturate(1.3 - length(fwidth(q)) * 1.1); float e0 = vnoise(q), ex = vnoise(q + float2(0.6, 0)), ey = vnoise(q + float2(0, 0.6));
+                N2 = bumpN(N2, in.wp, in.uv, float2(e0 - ex, e0 - ey) * 0.30 * vis * isSkin);
+                a *= 1.0 + (e0 - 0.5) * 0.06 * isSkin * vis;
+            }
+            // Hair on the face is never brighter than the skin around it.
+            float3 hairC = a * mix(float3(1), I.hair.rgb, 0.7); hairC *= min(1.0, 0.55 * I.skin.w * lum(I.skin.rgb) / max(lum(hairC), 0.0005));
+            o = makeSurf(mix(hairC, a * I.skin.rgb, isSkin), N2, mix(0.62, 0.42, isSkin));
+        }
+    }
+    float shadow = shadowAt(in.wp, N, u, sm, ss);
+    weather(o, in.wp, N.y * 0.80, u);
+    float3 c = shade(o, in.wp, V, shadow, aoAt(in.position, u, aoT), u, gm);
+    if (skinK > 0.01) {
+        // Light scattering under the skin: soft red terminator and glowing thin edges.
+        float nl = dot(N, L), wrap = saturate((nl + 0.35) / 1.35) - saturate(nl);
+        float3 sun = u.sunColor.rgb * u.sunDir.w;
+        c += o.alb * sun * wrap * float3(0.62, 0.17, 0.09) * mix(0.25, 1.0, shadow) * skinK;
+        c += o.alb * u.skyAmb.rgb * float3(0.10, 0.035, 0.02) * skinK;
+    }
+    return float4(fogged(c, in.wp, u), alpha);
+}
+
+// ---------------------------------------------------------------- trees
+struct TV { packed_float3 p; packed_float3 n; packed_float2 uv; uint m; float ao; };
+struct TInst { float4 posScale; float4 rot; };          // rot: cos, sin, tint, lean seed
+struct TOut { float4 position [[position]]; float3 wp; float3 n; float2 uv; float3 tint; float ao; uint m [[flat]]; };
+float3 treePos(TV v, TInst I, constant U& u, thread float3& n) {
+    float3 p = float3(v.p), q = float3(v.n);
+    float t = u.params.x, h = p.y; float sway = sin(t * 0.9 + I.posScale.x * 9.0 + I.rot.w * 6.0) * 0.012 * h * u.params.w;
+    float fl = v.m >= 2 ? sin(t * 3.1 + dot(p, float3(7, 5, 9)) + I.rot.w * 20.0) * 0.010 * u.params.w : 0.0;
+    p.x += sway + fl; p.z += sway * 0.6 + fl * 0.7;
+    float c = I.rot.x, s = I.rot.y;
+    n = float3(q.x * c + q.z * s, q.y, -q.x * s + q.z * c);
+    return float3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c) * I.posScale.w + I.posScale.xyz;
+}
+vertex TOut treeVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device TV* v [[buffer(0)]], constant U& u [[buffer(1)]], const device TInst* in [[buffer(3)]]) {
+    TV i = v[vid]; TInst I = in[iid]; TOut o; o.wp = treePos(i, I, u, o.n); o.position = u.viewProj * float4(o.wp, 1); o.uv = float2(i.uv); o.m = i.m; o.ao = i.ao;
+    o.tint = i.m >= 2 ? u.leafTint.rgb * mix(float3(0.80, 0.86, 0.72), float3(1.22, 1.12, 1.05), I.rot.z) : float3(1);
+    if (i.m == 3) o.tint = mix(o.tint, float3(1), 0.75) * float3(0.62, 0.62, 0.66);
+    if (i.m == 6) o.tint *= float3(0.70, 0.62, 0.72);
+    if (i.m >= 7) { uint c = uint(I.rot.z); o.tint = float3(c >> 16, (c >> 8) & 255, c & 255) / 255.0; }      // crops carry their own colour
+    if (i.m == 2 && fract(float(vid / 4) * 0.618 + I.rot.w) > u.leafTint.w) o.position = float4(0, 0, -1, 0);
+    return o;
+}
+uint leafLayer(uint m) { return m == 7 ? 4 : m == 8 ? 3 : m - 2; }
+struct TDOut { float4 position [[position]]; float2 uv; uint m [[flat]]; };
+vertex TDOut treeDepthVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device TV* v [[buffer(0)]], constant U& u [[buffer(1)]], const device TInst* in [[buffer(3)]], constant int& casc [[buffer(4)]]) {
+    TV i = v[vid]; float3 n; float4 w = float4(treePos(i, in[iid], u, n), 1); TDOut o; o.position = casc < 0 ? u.viewProj * w : u.shadowVP[casc] * w; o.uv = float2(i.uv); o.m = i.m;
+    if (i.m == 2 && fract(float(vid / 4) * 0.618 + in[iid].rot.w) > u.leafTint.w) o.position = float4(0, 0, -1, 0);
+    return o;
+}
+fragment void treeDepthFS(TDOut in [[stage_in]], texture2d_array<float> leaf [[texture(10)]], sampler s [[sampler(0)]]) {
+    if (in.m >= 2 && leaf.sample(s, in.uv, leafLayer(in.m)).a < 0.40) discard_fragment();
+}
+fragment float4 treeFS(TOut in [[stage_in]], bool front [[front_facing]], constant U& u [[buffer(0)]], constant LayerInfo* li [[buffer(1)]],
+                       texture2d_array<float> ta [[texture(0)]], texture2d_array<float> tn [[texture(1)]], depth2d_array<float> sm [[texture(2)]],
+                       texture2d<float> gm [[texture(3)]], texture2d<float> aoT [[texture(4)]], texture2d_array<float> leaf [[texture(10)]],
+                       sampler s [[sampler(0)]], sampler ss [[sampler(1)]]) {
+    float3 V = normalize(u.camPos.xyz - in.wp), N = normalize(in.n); Surf o; float alpha = 1;
+    if (in.m < 2) {
+        int l = in.m == 0 ? 23 : 24; float3 a = ta.sample(s, in.uv, l).rgb; float2 n = tn.sample(s, in.uv, l).xy * 2.0 - 1.0;
+        o = makeSurf(a * 0.8, bumpN(N, in.wp, in.uv, n), 0.9);
+    } else {
+        float4 t = leaf.sample(s, in.uv, leafLayer(in.m));
+        float lod = leaf.calculate_clamped_lod(s, in.uv); alpha = saturate((t.a * (1.0 + lod * 0.22) - 0.45) / max(fwidth(t.a), 0.0001) + 0.5); if (alpha < 0.02) discard_fragment();
+        float3 lc = in.m >= 7 ? float3(lum(t.rgb) * 1.9 + 0.18) : t.rgb; if (in.m == 2 || in.m == 5) lc = mix(float3(lum(lc)), lc, 0.80) * float3(0.40, 0.42, 0.40); o = makeSurf(lc * in.tint, N, 0.62); o.trans = o.alb * float3(0.70, 0.85, 0.30);
+    }
+    o.ao = in.ao; weather(o, in.wp, N.y * 0.75, u);
+    float shadow = shadowAt(in.wp, N, u, sm, ss);
+    return float4(fogged(shade(o, in.wp, V, shadow, aoAt(in.position, u, aoT), u, gm), in.wp, u), alpha);
+}
+
+// ---------------------------------------------------------------- sky, occlusion, post
+struct FOut { float4 position [[position]]; float2 uv; };
+vertex FOut fullVS(uint vid [[vertex_id]]) { float2 p = float2(vid == 1 ? 3 : -1, vid == 2 ? 3 : -1); FOut o; o.position = float4(p, 0, 1); o.uv = float2(p.x, -p.y) * 0.5 + 0.5; return o; }
+float3 rayAt(float2 uv, constant U& u) { float4 p = u.invViewProj * float4(uv.x * 2 - 1, 1 - uv.y * 2, 0.5, 1); return normalize(p.xyz / p.w - u.camPos.xyz); }
+fragment float4 skyFS(FOut in [[stage_in]], constant U& u [[buffer(0)]]) {
+    float3 d = rayAt(in.uv, u); float3 c = skyColor(d, u, true);
+    float s = dot(d, u.sunDir.xyz); c += u.sunColor.rgb * u.skyHorizon.w * smoothstep(0.99986, 0.99995, s) * 14.0;
+    if (u.skyTop.w > 0.01 && d.y > 0) {
+        float2 p = d.xz / (d.y + 0.35) * 190.0; float h = h21(floor(p)); float2 f = fract(p) - h22(floor(p));
+        c += float3(0.8, 0.88, 1.0) * step(0.985, h) * smoothstep(0.10, 0.0, length(f)) * u.skyTop.w * smoothstep(0.0, 0.3, d.y) * (0.6 + 0.4 * sin(u.params.x * 2.0 + h * 900.0)) * 0.5;
+    }
+    if (d.y < 0) c = fogged(u.gndAmb.rgb * 0.3, u.camPos.xyz + d * min(-u.camPos.y / min(d.y, -1e-4), 400.0), u);
+    return float4(c, 1);
+}
+float3 posAt(float2 uv, float z, constant U& u) { float4 p = u.invViewProj * float4(uv.x * 2 - 1, 1 - uv.y * 2, z, 1); return p.xyz / p.w; }
+fragment float aoFS(FOut in [[stage_in]], constant U& u [[buffer(0)]], depth2d<float> dt [[texture(0)]]) {
+    constexpr sampler s(filter::nearest, address::clamp_to_edge);
+    float z = dt.sample(s, in.uv); if (z <= 1e-7) return 1.0;
+    float2 px = 1.0 / float2(dt.get_width(), dt.get_height());
+    float3 P = posAt(in.uv, z, u);
+    float3 r = posAt(in.uv + float2(px.x, 0), dt.sample(s, in.uv + float2(px.x, 0)), u) - P, l = P - posAt(in.uv - float2(px.x, 0), dt.sample(s, in.uv - float2(px.x, 0)), u);
+    float3 d = posAt(in.uv + float2(0, px.y), dt.sample(s, in.uv + float2(0, px.y)), u) - P, t = P - posAt(in.uv - float2(0, px.y), dt.sample(s, in.uv - float2(0, px.y)), u);
+    float3 dx = dot(r, r) < dot(l, l) ? r : l, dy = dot(d, d) < dot(t, t) ? d : t; float3 N = normalize(cross(dy, dx)); float dist = length(P - u.camPos.xyz); if (dot(N, u.camPos.xyz - P) < 0) N = -N;
+    float occ = 0; float a0 = 6.2831 * fract(52.9829189 * fract(dot(floor(in.position.xy), float2(0.06711056, 0.00583715))));
+    // Two radii: contact creases and the broad darkening between buildings.
+    for (int k = 0; k < 2; ++k) {
+        float R = min(k == 0 ? 0.022 : 0.16, dist * 0.22), sr = clamp(R / dist * 1.1, 2.5 * px.y, 0.25), sum = 0;
+        for (int i = 0; i < 9; ++i) {
+            float a = a0 + float(i) * 2.39996 + float(k), rr = sqrt((float(i) + 0.6) / 9.0) * sr; float2 q = in.uv + float2(cos(a) * rr * px.x / px.y, sin(a) * rr);
+            float zz = dt.sample(s, q); if (zz <= 1e-7) continue; float3 v = posAt(q, zz, u) - P; float L2 = dot(v, v);
+            sum += max(dot(v, N) - 0.0006 * dist, 0.0) / (sqrt(L2) + 1e-5) * saturate(1.0 - L2 / (R * R * 2.0));
+        }
+        occ += sum / 9.0 * (k == 0 ? 1.3 : 1.5);
+    }
+    return max(1.0 - occ * 0.82, 0.22);
+}
+fragment float aoBlurFS(FOut in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> a [[texture(0)]], depth2d<float> dt [[texture(1)]]) {
+    constexpr sampler s(filter::nearest, address::clamp_to_edge); float2 px = 1.0 / float2(a.get_width(), a.get_height()); float z = dt.sample(s, in.uv), sum = 0, w = 0;
+    for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) { float2 q = in.uv + float2(x, y) * px; float k = exp(-abs(dt.sample(s, q) - z) / max(z, 1e-6) * 60.0) + 1e-4; sum += a.sample(s, q).r * k; w += k; }
+    return pow(sum / w, 1.35);
+}
+fragment float4 bloomDownFS(FOut in [[stage_in]], texture2d<float> t [[texture(0)]], constant float4& p [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge); float2 px = 1.0 / float2(t.get_width(), t.get_height()); float3 c = 0;
+    float2 o[5] = { {0, 0}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1} }; float W = 0;
+    for (int i = 0; i < 5; ++i) { float3 q = min(t.sample(s, in.uv + o[i] * px).rgb, 60.0); float w = (i == 0 ? 2.0 : 1.0) * (p.x > 0 ? 1.0 / (1.0 + lum(q) * p.y) : 1.0); c += q * w; W += w; }
+    c /= W; if (p.x > 0) c *= smoothstep(0.7, 2.2, lum(c) * p.y); return float4(c, 1);
+}
+fragment float4 bloomUpFS(FOut in [[stage_in]], texture2d<float> t [[texture(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge); float2 px = 1.0 / float2(t.get_width(), t.get_height()); float3 c = 0;
+    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) c += t.sample(s, in.uv + float2(x, y) * px).rgb * (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0); return float4(c / 16.0, 1);
+}
+float3 aces(float3 c) {
+    const float3x3 A = float3x3(float3(0.59719, 0.07600, 0.02840), float3(0.35458, 0.90834, 0.13383), float3(0.04823, 0.01566, 0.83777));
+    const float3x3 B = float3x3(float3(1.60475, -0.10208, -0.00327), float3(-0.53108, 1.10813, -0.07276), float3(-0.07367, -0.00605, 1.07602));
+    c = A * c; c = (c * (c + 0.0245786) - 0.000090537) / (c * (0.983729 * c + 0.4329510) + 0.238081); return saturate(B * c);
+}
+fragment float4 finalFS(FOut in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> t [[texture(0)]], texture2d<float> bl [[texture(1)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge); float2 px = 1.0 / u.screen.xy; float3 c = t.sample(s, in.uv).rgb;
+    float3 n = (t.sample(s, in.uv + float2(px.x, 0)).rgb + t.sample(s, in.uv - float2(px.x, 0)).rgb + t.sample(s, in.uv + float2(0, px.y)).rgb + t.sample(s, in.uv - float2(0, px.y)).rgb) * 0.25;
+    c = max(c + clamp((c - n), -0.25 * c, 0.25 * c) * 0.45, 0.0);
+    c = (c + bl.sample(s, in.uv).rgb * 0.16) * u.params.y;
+    float2 q = in.uv - 0.5; c *= 1.0 - dot(q, q) * 0.36;
+    c = aces(c * 1.35); float l = lum(c); c = mix(float3(l), c, 1.06);
+    c = select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c < 0.0031308);
+    return float4(c + (h21(in.position.xy) - 0.5) / 255.0, 1);
+}
+
+// ---------------------------------------------------------------- compute
+struct Seg { float4 ab; float4 p; };                     // p: half width, level, -, -
+struct Rect { float4 c; float4 r; };                      // centre xz, half sizes; cos, sin
+struct GP { float4 origin; uint4 n; };                    // origin xz, texel size; segs, rects, lamps
+kernel void groundMapCS(uint2 gid [[thread_position_in_grid]], texture2d<float, access::write> o [[texture(0)]], constant GP& g [[buffer(0)]],
+                        const device Seg* sg [[buffer(1)]], const device Rect* rc [[buffer(2)]], const device float4* lp [[buffer(3)]]) {
+    uint2 id = gid + uint2(0, g.n.w); float2 p = g.origin.xy + (float2(id) + 0.5) * g.origin.z; float sd = 1e3, lv = 0, best = 1e3;
+    for (uint i = 0; i < g.n.x; ++i) {
+        float2 a = sg[i].ab.xy, b = sg[i].ab.zw, d = b - a; float t = saturate(dot(p - a, d) / max(dot(d, d), 1e-9));
+        float q = length(p - a - d * t) - sg[i].p.x; if (q - sg[i].p.y * 0.004 < best) { best = q - sg[i].p.y * 0.004; lv = sg[i].p.y; }
+        float k = 0.035, h = saturate(0.5 + 0.5 * (sd - q) / k); sd = mix(sd, q, h) - k * h * (1 - h);
+    }
+    float pd = 1e3;
+    for (uint i = 0; i < g.n.y; ++i) { float2 d = p - rc[i].c.xy; d = abs(float2(d.x * rc[i].r.x - d.y * rc[i].r.y, d.x * rc[i].r.y + d.y * rc[i].r.x)) - rc[i].c.zw; pd = min(pd, length(max(d, 0.0)) + min(max(d.x, d.y), 0.0)); }
+    float L = 0;
+    for (uint i = 0; i < g.n.z; ++i) { float d = length(p - lp[i].xy) * 40.0; L += lp[i].z / (1.0 + d * d * 0.028) * smoothstep(34.0, 14.0, d); }
+    o.write(float4(sd, lv, pd, min(L, 4.0)), id);
+}
+
+// BC7 mode 6 encoder: one colour line per 4×4 block, 4-bit weights.
+constant int W4[16] = { 0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64 };
+kernel void bc7CS(uint2 id [[thread_position_in_grid]], texture2d<float, access::read> t [[texture(0)]], device uint4* out [[buffer(0)]], constant uint& stride [[buffer(1)]]) {
+    float4 px[16]; float4 mean = 0; uint2 sz = uint2(t.get_width(), t.get_height());
+    for (uint i = 0; i < 16; ++i) { px[i] = t.read(min(id * 4 + uint2(i & 3, i >> 2), sz - 1)) * 255.0; mean += px[i]; } mean /= 16.0;
+    float4 ax = float4(0.5, 0.6, 0.4, 0.3);
+    for (int k = 0; k < 6; ++k) { float4 n = 0; for (int i = 0; i < 16; ++i) { float4 d = px[i] - mean; n += d * dot(d, ax); } float l = length(n); if (l < 1e-3) break; ax = n / l; }
+    ax = normalize(ax); float lo = 1e9, hi = -1e9; for (int i = 0; i < 16; ++i) { float d = dot(px[i] - mean, ax); lo = min(lo, d); hi = max(hi, d); }
+    float4 A = clamp(mean + ax * lo, 0.0, 255.0), B = clamp(mean + ax * hi, 0.0, 255.0);
+    uint4 a7 = uint4(clamp(A * 0.5, 0.0, 127.0)), b7 = uint4(clamp(B * 0.5, 0.0, 127.0)); uint pa = 1, pb = 1;
+    float4 Aq = float4(a7 * 2 + pa), Bq = float4(b7 * 2 + pb); float4 d = Bq - Aq; float dd = max(dot(d, d), 1e-3); uint ix[16];
+    for (int i = 0; i < 16; ++i) { float w = saturate(dot(px[i] - Aq, d) / dd) * 64.0; uint b = 0; float e = 1e9; for (uint k = 0; k < 16; ++k) { float q = abs(w - float(W4[k])); if (q < e) { e = q; b = k; } } ix[i] = b; }
+    if (ix[0] >= 8) { uint4 q = a7; a7 = b7; b7 = q; for (int i = 0; i < 16; ++i) ix[i] = 15 - ix[i]; }
+    uint w[4] = { 0, 0, 0, 0 }; uint pos = 0;
+    #define PUT(v, n) { uint _v = (v); w[pos >> 5] |= _v << (pos & 31); if ((pos & 31) + (n) > 32) w[(pos >> 5) + 1] |= _v >> (32 - (pos & 31)); pos += (n); }
+    PUT(64u, 7u); PUT(a7.r, 7u); PUT(b7.r, 7u); PUT(a7.g, 7u); PUT(b7.g, 7u); PUT(a7.b, 7u); PUT(b7.b, 7u); PUT(a7.a, 7u); PUT(b7.a, 7u); PUT(pa, 1u); PUT(pb, 1u); PUT(ix[0], 3u);
+    for (int i = 1; i < 16; ++i) PUT(ix[i], 4u);
+    out[id.y * stride + id.x] = uint4(w[0], w[1], w[2], w[3]);
+}

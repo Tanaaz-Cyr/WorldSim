@@ -5,6 +5,29 @@ import UniformTypeIdentifiers
 
 let defaultWorldSeed: UInt64 = 0x0A1B_2C3D
 
+/// One nation's pending single-nation request in the local-model queue.
+private struct AILocalJob {
+    let settings: AISettings
+    let nationIndex: Int
+}
+
+/// Polling state for one in-flight AI request shown in the waiting dialog.
+private final class AIProgressTracker {
+    let id: UUID
+    let settings: AISettings
+    let title: String
+    let promptChars: Int
+    let startedAt = Date()
+    var timer: Timer?
+    var pollInFlight = false
+    init(id: UUID, settings: AISettings, title: String, promptChars: Int) {
+        self.id = id
+        self.settings = settings
+        self.title = title
+        self.promptChars = promptChars
+    }
+}
+
 /// Root view: lays out the Metal view and the floating SwiftUI panels.
 final class RootContainerView: NSView {
     override var isFlipped: Bool { true }
@@ -86,6 +109,22 @@ final class AppController: NSObject, NSWindowDelegate {
     private var aiLastTechCount: [UUID: Int] = [:]
     /// Near-war crisis tracking: one target reply in flight at a time, with
     /// cooldowns per pair and per aggressor so crises stay occasional.
+    /// Last elapsed-year index at which the synchronized AI decision cycle ran.
+    private var aiLastScheduledYear: Int = Int.min
+    /// Auto-pause bookkeeping: the simulation pauses while any AI request is
+    /// in flight and resumes when the last answer arrives (unless the user had
+    /// already paused it manually).
+    private var aiActiveRequests = 0
+    private var aiProgressTrackers: [UUID: AIProgressTracker] = [:]
+    /// Cancellable URLSession tasks of in-flight chat requests, keyed by request ID.
+    private var aiRequestTasks: [UUID: URLSessionDataTask] = [:]
+    /// Local models (Ollama Local / oMLX) are sent one nation at a time to keep
+    /// each prompt small and RAM use low; cloud models stay batched in a single
+    /// request. `aiLocalQueueKey` marks a running local queue in `aiInFlight`.
+    private var aiLocalQueue: [AILocalJob] = []
+    private let aiLocalQueueKey = "local-queue"
+    private var aiAutoPausedSimulation = false
+    private var aiWasPausedBeforeRequest = false
     private var aiCrisisInFlight = Set<String>()
     private var aiCrisisLastPairDay: [String: Double] = [:]
     private var aiCrisisLastAggressorDay: [UUID: Double] = [:]
@@ -445,7 +484,14 @@ final class AppController: NSObject, NSWindowDelegate {
         // Restore the AI Dialogs tab history and the War Like crisis log from the
         // temporary session save (war history lives in the civilisation snapshot).
         state.aiDialogs = session.aiDialogs ?? []
-        state.aiLog = session.aiLog ?? []
+        // Older sessions may contain huge repeated multi-nation batch prompts;
+        // cap restored preview text so the AI tab stays responsive.
+        state.aiLog = (session.aiLog ?? []).map { rec in
+            var r = rec
+            if r.request.count > 6000 { r.request = String(r.request.prefix(6000)) + "\n…" }
+            if r.reply.count > 6000 { r.reply = String(r.reply.prefix(6000)) + "\n…" }
+            return r
+        }
         state.nearWarRecords = session.nearWarRecords ?? []
         if let civSnapshot = session.civilization, civilization.restore(snapshot: civSnapshot, terrain: terrain) {
             // restored
@@ -467,7 +513,7 @@ final class AppController: NSObject, NSWindowDelegate {
         state.isGenerating = false
         loadingContainer?.isHidden = true
         handleStats(renderer.sim.stats())
-        if state.aiProvider.isOn, state.aiModels.isEmpty { refreshAIModels() }
+        if state.aiProvider.isOn, state.aiModelOptions.isEmpty { refreshAIModels() }
         DispatchQueue.main.async { [weak self] in
             self?.window?.makeFirstResponder(nil)
             self?.focusGlobe()
@@ -850,8 +896,12 @@ final class AppController: NSObject, NSWindowDelegate {
         if let info = civ.ensureCityMap(id: id) {
             state.cityMapCityID = id
             state.cityMapRegion = renderer.sim.regionInfo(latDeg: c.lat, lonDeg: c.lon)
+            let mountains = renderer.sim.nearbyMountains(forCellIndex: c.cellIndex)
+            let tprof = renderer.sim.cityTerrainProfile(forCellIndex: c.cellIndex)
             state.cityMapLayout = CityMapLayout.make(seed: info.seed, sizeClass: info.size, foundingEra: info.foundingEra,
-                                                     waterKind: info.waterKind, waterSide: info.waterSide, biome: info.biome)
+                                                     waterKind: info.waterKind, waterSide: info.waterSide, biome: info.biome,
+                                                     population: c.population, mountains: mountains,
+                                                     terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness)
 
             let w = cityMapWindowIfNeeded()
             w.title = "City Map — \(c.name)"
@@ -960,6 +1010,13 @@ final class AppController: NSObject, NSWindowDelegate {
     }
 
     /// Opens the all-nations comparison table.
+    func openRegionYearSummary() {
+        guard renderer.hasWorld, state.hasRegion else { return }
+        state.regionYearSummary = renderer.sim.regionYearSummary(latDeg: state.region.lat, lonDeg: state.region.lon)
+        state.showRegionYearSummary = state.regionYearSummary != nil
+        modalChanged()
+    }
+
     func openNationComparison() {
         guard let civ = civilization, !civ.nations.isEmpty else { return }
         state.draftNationID = nil
@@ -1140,7 +1197,42 @@ final class AppController: NSObject, NSWindowDelegate {
         return ok
     }
 
+    /// Hides the waiting dialog without cancelling any in-flight AI request.
+    func hideAIProgressDialog() {
+        state.showAIProgressDialog = false
+        modalChanged()
+    }
+
+    /// Cancels every in-flight AI request (decision batches, trade talks and
+    /// near-war crises). The cancelled replies are ignored — no decisions are
+    /// applied, no error entries or dialogs are logged — and the simulation
+    /// returns to its previous pause state so the user can change settings.
+    func cancelAIRequests() {
+        if aiRequestTasks.isEmpty {
+            aiLocalQueue.removeAll()
+            aiInFlight.remove(aiLocalQueueKey)
+            state.aiInFlight = aiInFlight.count
+            for t in aiProgressTrackers.values { t.timer?.invalidate() }
+            aiProgressTrackers.removeAll()
+            state.aiProgress = []
+            state.showAIProgressDialog = false
+            modalChanged()
+            return
+        }
+        state.aiStatus = "Cancelling AI requests…"
+        for task in Array(aiRequestTasks.values) { task.cancel() }
+    }
+
+    /// Called after a cancelled request has been cleaned up; refreshes the AI
+    /// status once no request remains.
+    private func refreshStatusAfterCancel() {
+        if state.aiActiveRequests == 0 {
+            state.aiStatus = state.aiProvider.isOn ? "Cancelled · ready" : "Off"
+        }
+    }
+
     func closeModal() {
+        state.showAIProgressDialog = false
         state.draftNationID = nil
         state.nationDraft = nil
         state.researchNationID = nil
@@ -1152,6 +1244,8 @@ final class AppController: NSObject, NSWindowDelegate {
         state.resourceDetailsID = nil
         state.manufacturingNationID = nil
         state.showNationComparison = false
+        state.showRegionYearSummary = false
+        state.regionYearSummary = nil
         state.dialogDetailID = nil
         state.decisionDetailID = nil
         state.warRecordDetail = nil
@@ -1243,6 +1337,24 @@ final class AppController: NSObject, NSWindowDelegate {
         } else if let id = state.cityMapCityID, let ci = civ.cityIndex(id: id) {
             let c = civ.cities[ci]
             state.cityMapRegion = renderer.sim.regionInfo(latDeg: c.lat, lonDeg: c.lon)
+            // The number of houses follows the city's current population:
+            // regenerate the house parcels only when the requested count
+            // changes; the seeded street network and shape stay the same.
+            if let info = civ.ensureCityMap(id: id) {
+                let nominal = CityMapLayout.nominalRadius(forSizeClass: info.size)
+                let desired = CityMapLayout.dwellingTarget(forPopulation: c.population, radius: nominal)
+                let desiredFarms = CityMapLayout.farmTarget(forPopulation: c.population, radius: nominal)
+                let desiredClass = SettlementClass.classify(c.population)
+                let layout = state.cityMapLayout
+                if layout == nil || layout?.dwellingTarget != desired || layout?.farmTarget != desiredFarms || layout?.settlementClass != desiredClass {
+                    let mountains = renderer.sim.nearbyMountains(forCellIndex: c.cellIndex)
+                    let tprof = renderer.sim.cityTerrainProfile(forCellIndex: c.cellIndex)
+                    state.cityMapLayout = CityMapLayout.make(seed: info.seed, sizeClass: info.size, foundingEra: info.foundingEra,
+                                                             waterKind: info.waterKind, waterSide: info.waterSide, biome: info.biome,
+                                                             population: c.population, mountains: mountains,
+                                                             terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness)
+                }
+            }
         }
         updateAIControlState()
         if state.aiProvider.isOn { aiTick() }
@@ -1273,10 +1385,19 @@ final class AppController: NSObject, NSWindowDelegate {
         aiInFlight.removeAll()
         aiLastRequestDay.removeAll()
         aiLastTechCount.removeAll()
+        aiLastScheduledYear = Int.min
         aiCrisisInFlight.removeAll()
         aiCrisisLastPairDay.removeAll()
         aiCrisisLastAggressorDay.removeAll()
         aiNextCrisisCheckDay = -Double.greatestFiniteMagnitude
+        for task in aiRequestTasks.values { task.cancel() }
+        aiRequestTasks.removeAll()
+        aiLocalQueue.removeAll()
+        aiInFlight.remove(aiLocalQueueKey)
+        for t in aiProgressTrackers.values { t.timer?.invalidate() }
+        aiProgressTrackers.removeAll()
+        state.aiProgress = []
+        state.showAIProgressDialog = false
         state.aiInFlight = 0
         if clearLog {
             state.aiLog = []
@@ -1284,6 +1405,7 @@ final class AppController: NSObject, NSWindowDelegate {
             state.nearWarRecords = []
             state.nearWarDetailID = nil
             state.warRecordDetail = nil
+            state.aiRequestCount = 0
         }
     }
 
@@ -1316,45 +1438,117 @@ final class AppController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Fetches the model lists from all three engines at once so the AI tab's
+    /// dropdown lists every model grouped as Ollama Cloud, Ollama Local and
+    /// oMLX. Each engine has its own URL and (separate Keychain) key.
     func refreshAIModels() {
         guard !aiModelsLoadInFlight else { return }
         aiModelsLoadInFlight = true
         state.aiModelsBusy = true
         state.aiStatus = "Fetching models…"
-        let settings = state.aiSettings
-        OllamaClient.fetchModels(settings: settings) { [weak self] result in
+
+        func settingsFor(_ p: AIProvider) -> AISettings {
+            var s = state.aiSettings
+            s.provider = p
+            switch p {
+            case .ollama:
+                let activeURL = state.aiProvider == .ollama ? state.aiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                s.baseURL = activeURL.isEmpty ? AISettings.defaultCloudURL : activeURL
+                s.apiKey = state.aiProvider == .ollama ? state.aiAPIKey : AISettingsStore.loadKey(for: .ollama)
+            case .ollamaLocal:
+                let activeURL = state.aiProvider == .ollamaLocal ? state.aiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                s.baseURL = activeURL.isEmpty ? AISettings.defaultOllamaLocalURL : activeURL
+                s.apiKey = ""
+            case .mlx:
+                let activeURL = state.aiProvider == .mlx ? state.aiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                s.baseURL = activeURL.isEmpty ? AISettings.defaultMLXURL : activeURL
+                s.apiKey = state.aiProvider == .mlx ? state.aiAPIKey : AISettingsStore.loadKey(for: .mlx)
+            case .off:
+                s.baseURL = AISettings.defaultCloudURL
+                s.apiKey = ""
+            }
+            return s
+        }
+
+        let providers: [AIProvider] = [.ollama, .ollamaLocal, .mlx]
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var collected: [AIModelOption] = []
+        var errors: [String] = []
+        for p in providers {
+            group.enter()
+            OllamaClient.fetchModels(settings: settingsFor(p)) { result in
+                lock.lock()
+                switch result {
+                case .success(let names):
+                    collected.append(contentsOf: names.map { AIModelOption(provider: p, model: $0) })
+                case .failure(let err):
+                    errors.append("\(p.groupTitle): \(err.localizedDescription)")
+                }
+                lock.unlock()
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
             guard let self = self else { return }
             self.aiModelsLoadInFlight = false
             self.state.aiModelsBusy = false
-            switch result {
-            case .success(let names):
-                self.state.aiModels = names
-                // Nations assigned a model this server cannot chat with fall back
-                // to the default model.
-                if let civ = self.civilization {
-                    for n in civ.nations where n.isFounded {
-                        if let m = n.aiModel, !m.isEmpty, !names.contains(m) {
-                            civ.setAIModel(forNationID: n.id, model: "")
+            let order: [AIProvider: Int] = [.ollama: 0, .ollamaLocal: 1, .mlx: 2]
+            var seen = Set<String>()
+            let options = collected.filter { seen.insert($0.id).inserted }.sorted { a, b in
+                let oa = order[a.provider] ?? 9, ob = order[b.provider] ?? 9
+                if oa != ob { return oa < ob }
+                return a.model.localizedCaseInsensitiveCompare(b.model) == .orderedAscending
+            }
+            self.state.aiModelOptions = options
+            self.state.aiModels = Array(Set(options.map { $0.model })).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+
+            // Validate/complete per-nation assigned models against the combined list.
+            if let civ = self.civilization {
+                for nation in civ.nations where nation.isFounded {
+                    guard let m = nation.aiModel, !m.isEmpty else { continue }
+                    let currentProvider = nation.aiModelProvider.flatMap { AIProvider(rawValue: $0) }
+                    if let exact = options.first(where: { $0.model == m && (currentProvider == nil || $0.provider == currentProvider) }) {
+                        if nation.aiModelProvider == nil {
+                            civ.setAIModel(forNationID: nation.id, model: m, provider: exact.provider)
                         }
+                    } else if options.contains(where: { $0.model == m }) {
+                        if let alt = options.first(where: { $0.model == m && ($0.provider == self.state.aiProvider || currentProvider == nil) })
+                            ?? options.first(where: { $0.model == m }) {
+                            civ.setAIModel(forNationID: nation.id, model: m, provider: alt.provider)
+                        }
+                    } else if !options.isEmpty {
+                        civ.setAIModel(forNationID: nation.id, model: "")
                     }
                 }
-                if names.isEmpty {
-                    self.state.aiStatus = "No models found on this server"
-                } else if !names.contains(self.state.aiModel) {
-                    let preferred = names.first(where: { $0 == "gpt-oss:20b" })
-                        ?? names.first(where: { $0 == "deepseek-v4.1-flash:1214" })
-                        ?? names.first(where: { !$0.lowercased().contains("embed") })
-                        ?? names[0]
-                    self.state.aiModel = preferred
-                    self.state.saveAISettings()
-                    self.state.aiStatus = self.state.aiProvider.isOn ? "Ready · \(preferred)" : "Off · \(names.count) models"
-                } else {
-                    self.state.aiStatus = self.state.aiProvider.isOn ? "Ready · \(self.state.aiModel)" : "Off · \(names.count) models"
-                }
-            case .failure(let err):
-                self.state.aiStatus = "Models unavailable — \(err.localizedDescription)"
+            }
+
+            // If the default model is empty (e.g. just switched engine), choose
+            // a model belonging to the active engine.
+            if self.state.aiModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let first = options.first(where: { $0.provider == self.state.aiProvider }) {
+                self.state.aiModel = first.model
+                self.state.saveAISettings()
+            }
+
+            if options.isEmpty {
+                let detail = errors.first ?? "no models returned"
+                self.state.aiStatus = "No models found — \(detail)"
+            } else if self.state.aiProvider.isOn {
+                self.state.aiStatus = "Ready · \(self.state.aiModel)"
+            } else {
+                self.state.aiStatus = "Off · \(options.count) models across 3 engines"
             }
         }
+    }
+
+    /// Called when the user picks a model from the combined dropdown (or types
+    /// a model) without needing to re-fetch all model lists.
+    func aiSelectionChanged() {
+        aiLastRequestDay.removeAll()
+        aiLastTechCount.removeAll()
+        updateAIControlState()
+        state.aiStatus = state.aiProvider.isOn ? "Ready · \(state.aiModel)" : "Off"
     }
 
     /// Asks the AI for a fresh decision for every living nation as soon as possible.
@@ -1365,21 +1559,37 @@ final class AppController: NSObject, NSWindowDelegate {
         }
         aiLastRequestDay.removeAll()
         aiLastTechCount.removeAll()
-        aiTick()
+        aiTick(force: true)
     }
 
-    /// The model that decides for a nation: its own assigned model if it has one,
-    /// otherwise the default model chosen at the top of the AI panel.
+    /// The model name that decides for a nation: its own assigned model if it
+    /// has one, otherwise the default model chosen in the AI tab.
     private func aiModel(for n: Nation) -> String {
         if let m = n.aiModel, !m.isEmpty { return m }
         return state.aiModel
     }
 
-    /// Assigns (or clears, with "") the Ollama model that decides for one nation.
-    /// The nation is asked again straight away so the new model can be compared.
-    func setNationModel(nationID: UUID, model: String) {
+    /// Full settings (engine, base URL, separate API key and model) for a nation.
+    /// A nation's own model can belong to any engine from the combined dropdown;
+    /// if no nation model is set it uses the AI tab's active engine + default model.
+    private func aiSettings(for n: Nation) -> AISettings {
+        var s = state.aiSettings
+        if let m = n.aiModel?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
+            s.model = m
+            if let raw = n.aiModelProvider, let p = AIProvider(rawValue: raw), p.isOn, p != state.aiProvider {
+                s.provider = p
+                s.baseURL = p.defaultBaseURL
+                s.apiKey = AISettingsStore.loadKey(for: p)
+            }
+        }
+        return s
+    }
+
+    /// Assigns (or clears, with "") the model (and optional engine) that decides
+    /// for one nation. The change joins the next synchronized AI cycle.
+    func setNationModel(nationID: UUID, model: String, provider: AIProvider? = nil) {
         guard let civ = civilization else { return }
-        civ.setAIModel(forNationID: nationID, model: model)
+        civ.setAIModel(forNationID: nationID, model: model, provider: provider)
         aiLastRequestDay.removeValue(forKey: nationID)
         aiLastTechCount.removeValue(forKey: nationID)
         syncCivilizationUI(force: true)
@@ -1387,19 +1597,21 @@ final class AppController: NSObject, NSWindowDelegate {
         if state.aiProvider.isOn { aiTick() }
     }
 
-    /// Gives every living nation a different model from the server's list
-    /// (cycling through the non-embedding models in the order shown).
+    /// Gives every living nation a different model from the combined list
+    /// (across Ollama Cloud, Ollama Local and oMLX); they still all decide
+    /// together on the next synchronized cycle.
     func spreadModelsAcrossNations() {
         guard let civ = civilization else { return }
-        let names = state.aiModels.filter { !$0.lowercased().contains("embed") }
-        guard !names.isEmpty else {
+        let options = state.availableModelOptions
+        guard !options.isEmpty else {
             state.aiStatus = "Refresh the model list first"
             return
         }
         let living = civ.nations.indices.filter { civ.nations[$0].isFounded && civ.nations[$0].isAlive }
         for (k, i) in living.enumerated() {
             let id = civ.nations[i].id
-            civ.setAIModel(forNationID: id, model: names[k % names.count])
+            let opt = options[k % options.count]
+            civ.setAIModel(forNationID: id, model: opt.model, provider: opt.provider)
             aiLastRequestDay.removeValue(forKey: id)
             aiLastTechCount.removeValue(forKey: id)
         }
@@ -1408,32 +1620,62 @@ final class AppController: NSObject, NSWindowDelegate {
         if state.aiProvider.isOn { aiTick() }
     }
 
-    /// Schedules AI decisions in batches. Nations due for a decision are
-    /// grouped by their assigned model; every nation using the same model is
-    /// packaged into ONE request and sent to that model together, instead of
-    /// sending one request per nation. A nation becomes due when its research
-    /// project changes, when it has no project, or once per decision interval.
-    private func aiTick() {
+    /// Schedules AI decisions on ONE synchronized global cycle. Every
+    /// `intervalYears` (the AI setting: 2, 4, 8 or 15) when the elapsed sim year
+    /// is divisible by the interval (year % interval == 0), all living nations
+    /// are packaged together by model and one batched request is sent per
+    /// model. Individual nations never get their own staggered schedule:
+    /// research changes, founding dates and tech progress do not trigger
+    /// extra calls. `force` is only used by the manual "Ask AI now" button.
+    private func aiTick(force: Bool = false) {
         guard state.aiProvider.isOn, let civ = civilization, let renderer = renderer, renderer.hasWorld else { return }
         let day = civ.elapsedDayCount
-        let intervalDays = max(1.0, state.aiDecisionIntervalYears) * 365.2425
-        let baseSettings = state.aiSettings
-        var groups: [String: [Int]] = [:]
-        for (idx, n) in civ.nations.enumerated() where n.isFounded && n.isAlive {
-            let last = aiLastRequestDay[n.id] ?? -Double.greatestFiniteMagnitude
-            let lastTech = aiLastTechCount[n.id] ?? n.researchedCount
-            let due = (day - last >= intervalDays) || (n.researchedCount != lastTech) || (n.currentTech == nil)
-            if !due { continue }
-            let model = aiModel(for: n)
-            guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            groups[model, default: []].append(idx)
+        let intervalYears = max(1, Int(state.aiDecisionIntervalYears.rounded()))
+        let yearIndex = Int(floor(max(0.0, day) / 365.2425))
+        if !force {
+            let onCycle = yearIndex % intervalYears == 0
+            guard onCycle, aiLastScheduledYear != yearIndex else {
+                aiCrisisTick(civ: civ, day: day)
+                return
+            }
         }
-        for (model, indices) in groups where !indices.isEmpty {
-            if aiInFlight.contains(model) { continue }
-            var settings = baseSettings
-            settings.model = model
+        // Every living nation is included in this cycle, regardless of when
+        // it was founded or when it last researched something.
+        // - Outside source (AI Ollama / cloud): all nations sharing the same
+        //   engine + server + model are packaged into ONE batched request.
+        // - Locally installed models (Ollama Local / oMLX): one separate
+        //   single-nation request per nation, processed one at a time in a
+        //   queue so each prompt is small and local RAM use stays low.
+        var groups: [String: [Int]] = [:]
+        var groupSettings: [String: AISettings] = [:]
+        var localJobs: [AILocalJob] = []
+        for (idx, n) in civ.nations.enumerated() where n.isFounded && n.isAlive {
+            let settings = aiSettings(for: n)
+            let model = settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !model.isEmpty else { continue }
+            if settings.provider.isLocal {
+                localJobs.append(AILocalJob(settings: settings, nationIndex: idx))
+            } else {
+                let key = "\(settings.provider.rawValue)|\(settings.baseURL)|\(model)"
+                if groupSettings[key] == nil { groupSettings[key] = settings }
+                groups[key, default: []].append(idx)
+            }
+        }
+        guard !groups.isEmpty || !localJobs.isEmpty else {
+            aiCrisisTick(civ: civ, day: day)
+            return
+        }
+        aiLastScheduledYear = yearIndex
+
+        // Outside source: single batched request per model.
+        for (key, indices) in groups where !indices.isEmpty {
+            guard let settings = groupSettings[key] else { continue }
+            let model = settings.model
+            // Do not send a second batch to a model whose previous request is
+            // still in flight; its nations simply wait for the next cycle.
+            if aiInFlight.contains(key) { continue }
             let req = buildAIBatchRequest(civ: civ, indices: indices)
-            aiInFlight.insert(model)
+            aiInFlight.insert(key)
             for idx in indices {
                 let n = civ.nations[idx]
                 aiLastRequestDay[n.id] = day
@@ -1446,11 +1688,201 @@ final class AppController: NSObject, NSWindowDelegate {
                 state.aiStatus = "Thinking · \(indices.count) nations · \(model)…"
             }
             let ids = indices.map { civ.nations[$0].id }
-            OllamaClient.chat(settings: settings, system: req.system, user: req.user) { [weak self] result in
-                self?.finishAIBatchRequest(nationIDs: ids, model: model, request: req.user, result: result)
+            let requestTitle = indices.count == 1 ? civ.nations[indices[0]].name : "\(indices.count) nations"
+            let requestID = aiRequestStarted(settings: settings, title: requestTitle,
+                                             promptChars: req.system.count + req.user.count)
+            aiRequestTasks[requestID] = OllamaClient.chat(settings: settings, system: req.system, user: req.user) { [weak self] result in
+                guard let self = self else { return }
+                self.aiRequestFinished(requestID: requestID)
+                self.aiInFlight.remove(key)
+                self.state.aiInFlight = self.aiInFlight.count
+                if OllamaClient.isCancelled(result) {
+                    self.refreshStatusAfterCancel()
+                    return
+                }
+                self.finishAIBatchRequest(nationIDs: ids, model: model, request: req.user, result: result)
             }
         }
+
+        // Local models: separate single-nation calls, one after another.
+        if !localJobs.isEmpty, !aiInFlight.contains(aiLocalQueueKey) {
+            aiLocalQueue = localJobs
+            aiInFlight.insert(aiLocalQueueKey)
+            state.aiInFlight = aiInFlight.count
+            startNextLocalJob()
+        }
         aiCrisisTick(civ: civ, day: day)
+    }
+
+    /// Starts the next single-nation request for a locally installed model from
+    /// the pending queue. Only one local request runs at a time; when the queue
+    /// is empty the queue key is removed and the AI status returns to Ready.
+    private func startNextLocalJob() {
+        guard let civ = civilization else {
+            finishLocalQueue()
+            return
+        }
+        while !aiLocalQueue.isEmpty {
+            let job = aiLocalQueue.removeFirst()
+            let idx = job.nationIndex
+            guard idx >= 0, idx < civ.nations.count else { continue }
+            let nation = civ.nations[idx]
+            guard nation.isFounded, nation.isAlive else { continue }
+            // One complete single-nation prompt (rules + that nation's brief +
+            // field definitions), not the multi-nation batch format.
+            let req = buildAIRequest(civ: civ, index: idx, includeNationList: true)
+            aiLastRequestDay[nation.id] = civ.elapsedDayCount
+            aiLastTechCount[nation.id] = nation.researchedCount
+            state.aiStatus = "Thinking · \(nation.name) · \(job.settings.model)…"
+            let requestID = aiRequestStarted(settings: job.settings, title: nation.name,
+                                             promptChars: req.system.count + req.user.count)
+            let nationID = nation.id
+            aiRequestTasks[requestID] = OllamaClient.chat(settings: job.settings, system: req.system, user: req.user) { [weak self] result in
+                guard let self = self else { return }
+                self.aiRequestFinished(requestID: requestID)
+                if OllamaClient.isCancelled(result) {
+                    self.finishLocalQueue()
+                    self.refreshStatusAfterCancel()
+                    return
+                }
+                self.finishAIBatchRequest(nationIDs: [nationID], model: job.settings.model, request: req.user, result: result)
+                self.startNextLocalJob()
+            }
+            return
+        }
+        finishLocalQueue()
+    }
+
+    /// Clears the local queue (if any) and its in-flight marker once all local
+    /// single-nation calls have finished or been cancelled.
+    private func finishLocalQueue() {
+        aiLocalQueue.removeAll()
+        aiInFlight.remove(aiLocalQueueKey)
+        state.aiInFlight = aiInFlight.count
+        if state.aiActiveRequests == 0 && aiInFlight.isEmpty && aiCrisisInFlight.isEmpty {
+            state.aiStatus = state.aiProvider.isOn ? "Ready · \(state.aiModel)" : "Off"
+        }
+    }
+
+    /// Called just before sending any model chat request. The first in-flight
+    /// request auto-pauses the simulation; further concurrent requests keep it
+    /// paused. Also increments the visible request counter and shows the live
+    /// waiting dialog with tokens sent, output tokens and TPS counters.
+    @discardableResult
+    private func aiRequestStarted(settings: AISettings, title: String, promptChars: Int) -> UUID {
+        if aiActiveRequests == 0 {
+            aiWasPausedBeforeRequest = state.paused
+            if !state.paused {
+                state.paused = true
+                pauseChanged()
+                aiAutoPausedSimulation = true
+            } else {
+                aiAutoPausedSimulation = false
+            }
+        }
+        aiActiveRequests += 1
+        state.aiActiveRequests = aiActiveRequests
+        state.aiRequestCount += 1
+
+        let id = UUID()
+        let tracker = AIProgressTracker(id: id, settings: settings, title: title, promptChars: promptChars)
+        aiProgressTrackers[id] = tracker
+        let estimate = promptChars > 0 ? max(1, promptChars / 3) : nil
+        let isMLX = settings.provider == .mlx
+        var entry = AIRequestProgress(
+            id: id,
+            title: title,
+            model: settings.model,
+            provider: settings.provider,
+            tokensSent: estimate,
+            tokensSentIsEstimate: true,
+            phase: isMLX ? "Waiting for oMLX…" : "Waiting for reply…"
+        )
+        if !isMLX {
+            entry.note = "Live counters are oMLX-only"
+        }
+        state.aiProgress.append(entry)
+        state.showAIProgressDialog = true
+        modalChanged()
+
+        let timer = Timer(timeInterval: 0.8, repeats: true) { [weak self] _ in
+            self?.pollAIProgress(id)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        tracker.timer = timer
+        pollAIProgress(id)
+        return id
+    }
+
+    /// Polls live counters for one in-flight request. For oMLX this asks the
+    /// server for the active request's prompt tokens, generated tokens, token
+    /// rate and phase; other engines keep the elapsed timer and token estimate.
+    private func pollAIProgress(_ id: UUID) {
+        guard let tracker = aiProgressTrackers[id] else { return }
+        let elapsed = Date().timeIntervalSince(tracker.startedAt)
+        guard let i = state.aiProgress.firstIndex(where: { $0.id == id }) else { return }
+        state.aiProgress[i].elapsedSeconds = elapsed
+        guard tracker.settings.provider == .mlx, !tracker.pollInFlight else { return }
+        tracker.pollInFlight = true
+        OllamaClient.fetchMLXActivity(settings: tracker.settings) { [weak self] result in
+            guard let self = self, let tracker = self.aiProgressTrackers[id] else { return }
+            tracker.pollInFlight = false
+            guard let i = self.state.aiProgress.firstIndex(where: { $0.id == id }) else { return }
+            switch result {
+            case .success(let activity):
+                guard let a = activity else {
+                    self.state.aiProgress[i].phase = "Waiting for oMLX reply…"
+                    return
+                }
+                if let p = a.promptTokens, p > 0 {
+                    self.state.aiProgress[i].tokensSent = p
+                    self.state.aiProgress[i].tokensSentIsEstimate = false
+                }
+                if let o = a.outputTokens { self.state.aiProgress[i].outputTokens = o }
+                // Replace (not keep) the rates on every poll: when the model
+                // moves from prefill to generation the prefill rate is no longer
+                // reported and must clear instead of showing a stale value.
+                self.state.aiProgress[i].prefillTPS = a.prefillTPS
+                self.state.aiProgress[i].generationTPS = a.generationTPS
+                if let m = a.maxTokens { self.state.aiProgress[i].maxTokens = m }
+                self.state.aiProgress[i].phase = a.phase
+                self.state.aiProgress[i].liveStats = true
+                self.state.aiProgress[i].note = nil
+            case .failure:
+                self.state.aiProgress[i].phase = "Waiting for reply…"
+                self.state.aiProgress[i].liveStats = false
+                self.state.aiProgress[i].note = "Live counters unavailable"
+            }
+        }
+    }
+
+    /// Removes one finished request's progress entry and its polling timer.
+    private func removeAIProgress(_ id: UUID?) {
+        guard let id else { return }
+        aiProgressTrackers[id]?.timer?.invalidate()
+        aiProgressTrackers.removeValue(forKey: id)
+        aiRequestTasks.removeValue(forKey: id)
+        state.aiProgress.removeAll { $0.id == id }
+        if state.aiProgress.isEmpty {
+            state.showAIProgressDialog = false
+        }
+        modalChanged()
+    }
+
+    /// Called when a model reply arrives (success or failure). The simulation
+    /// resumes only when the last in-flight AI request finishes, and only if it
+    /// was paused automatically for the request.
+    private func aiRequestFinished(requestID: UUID? = nil) {
+        aiActiveRequests = max(0, aiActiveRequests - 1)
+        state.aiActiveRequests = aiActiveRequests
+        removeAIProgress(requestID)
+        if aiActiveRequests == 0 {
+            if aiAutoPausedSimulation && !aiWasPausedBeforeRequest {
+                state.paused = false
+                pauseChanged()
+            }
+            aiAutoPausedSimulation = false
+        }
     }
 
     /// Builds one packaged prompt for all nations in `indices` sharing a model.
@@ -1459,7 +1891,7 @@ final class AppController: NSObject, NSWindowDelegate {
     /// nation, so request count drops from one-per-nation to one-per-model.
     private func buildAIBatchRequest(civ: CivilizationSimulation, indices: [Int]) -> (system: String, user: String) {
         guard let firstIdx = indices.first else { return ("", "") }
-        let base = buildAIRequest(civ: civ, index: firstIdx)
+        let base = buildAIRequest(civ: civ, index: firstIdx, includeNationList: false)
         let oldIntro = "You are the ruler of one nation in WorldSim, a historical world simulation. Each nation is led independently by its own ruler (other nations may be led by other models), and you pursue the interests of the nation described. You make one decision at a time and reply with a single JSON object and nothing else."
         let newIntro = "You are role-playing the separate AI rulers of multiple nations in WorldSim, a historical world simulation. The nations listed in this request share the same AI model, so their briefs are packaged together to save requests. Decide for each nation independently according to that nation's own circumstances, ruler attributes, laws of the world and interests. Reply with a single JSON object and nothing else containing one decision for every nation listed."
         var system = base.system
@@ -1482,13 +1914,18 @@ final class AppController: NSObject, NSWindowDelegate {
         var blocks: [String] = []
         blocks.reserveCapacity(indices.count)
         for (k, idx) in indices.enumerated() {
-            let req = buildAIRequest(civ: civ, index: idx)
+            let req = buildAIRequest(civ: civ, index: idx, includeNationList: false)
             let marker = "\nDECISION: you are the ruler"
             var context = req.user
             if let r = context.range(of: marker) { context = String(context[..<r.lowerBound]) }
             blocks.append("=== NATION \(k + 1) OF \(indices.count): \(civ.nations[idx].name) ===\n" + context)
         }
-        let user = blocks.joined(separator: "\n\n")
+        // The list of living nations is identical for every nation in the batch;
+        // include it once instead of repeating it in all 35 blocks.
+        let livingNames = civ.nations.filter { $0.isFounded && $0.isAlive }.map { $0.name }
+            .sorted().joined(separator: ", ")
+        let user = "Living nations (possible \"trade\" partners — choose any other one, never yourself): \(livingNames)\n\n"
+            + blocks.joined(separator: "\n\n")
             + "\n\nDECIDE FOR ALL \(indices.count) NATION\(indices.count == 1 ? "" : "S") listed above. Reply with the single {\"decisions\":[...]} JSON object containing exactly \(indices.count) decision\(indices.count == 1 ? "" : "s"), each tagged with its exact nation name."
         return (system, user)
     }
@@ -1574,50 +2011,44 @@ final class AppController: NSObject, NSWindowDelegate {
         startNearWarCrisis(civ: civ, aggressor: chosen.aggressor, target: chosen.target, cause: chosen.cause, demand: chosen.demand, day: day)
     }
 
+    /// Resolves a near-war crisis with deterministic local rules instead of a
+    /// second AI request. Extra AI calls between the scheduled decision cycles
+    /// are avoided so the dialog/pause happens only on the global AI cycle (and
+    /// the cloud call stays a single request per cycle).
     private func startNearWarCrisis(civ: CivilizationSimulation, aggressor ai: Int, target bi: Int, cause: String, demand: String, day: Double) {
         guard ai != bi, ai >= 0, ai < civ.nations.count, bi >= 0, bi < civ.nations.count else { return }
         let A = civ.nations[ai], B = civ.nations[bi]
         guard A.isFounded, A.isAlive, B.isFounded, B.isAlive, !civ.atWar(ai, bi) else { return }
         let key = pairKey(ai, bi)
         guard !aiCrisisInFlight.contains(key) else { return }
-        let modelB = aiModel(for: B)
-        guard !modelB.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !aiModel(for: B).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let year = civilYearLabel(elapsedDays: civ.elapsedDayCount)
         let aggressorLine = "\(A.name) to \(B.name): \(demand), or we will settle this by force."
-        aiCrisisInFlight.insert(key)
         aiCrisisLastPairDay[key] = day
         aiCrisisLastAggressorDay[A.id] = day
-        var settings = state.aiSettings
-        settings.model = modelB
         let linkStrength = civ.tradePartners(ofNationIndex: ai).first { $0.nationIndex == bi }?.strength ?? 0
-        let relation = linkStrength > 0.01
-            ? String(format: "peaceful neighbours with a trade link of %.0f%%", linkStrength * 100)
-            : "peaceful neighbours with little or no trade"
-        let systemB = """
-        You are the ruler of \(B.name) in WorldSim, a historical world simulation. An aggressive neighbour is threatening war over a dispute. Your goal is to protect your people. Reply with ONE short line (under 30 words) starting with exactly one of:
-        ARGUE — make a reasoned case why the aggressor should not attack (diplomacy, law, the cost of war, shared interests).
-        DEAL — offer a concrete concession to buy peace (a trade agreement, tribute gold, or a border compromise).
-        DEFY — reject the threat and call their bluff, accepting that it may mean war.
-        Give a brief reason. Nothing else.
-        """
-        let userB = [
-            "It is \(year). \(A.name) threatens you with war over: \(cause.lowercased()).",
-            "Their demand: \(demand).",
-            "YOUR NATION \(B.name): population \(Int(B.population.rounded())), food security \(Int((B.foodSecurity * 100).rounded()))%, treasury \(Int(B.treasury.rounded())) gold, GDP \(Int(B.gdp.rounded())) gold/year, military \(Int(civ.militaryPower(forNationIndex: bi).rounded())), ruler aggression \(Int(B.attributes.aggression * 100)), cooperation \(Int(B.attributes.cooperation * 100)).",
-            "THEIR NATION \(A.name): population \(Int(A.population.rounded())), food security \(Int((A.foodSecurity * 100).rounded()))%, military \(Int(civ.militaryPower(forNationIndex: ai).rounded())), ruler aggression \(Int(A.attributes.aggression * 100)), cooperation \(Int(A.attributes.cooperation * 100)). Their ruler's aggression is \(A.attributes.aggression >= 0.60 ? "high — they are more likely to attack if you defy them" : "firm but they may still listen to reason").",
-            "Relation: \(relation).",
-            "Reply with one line: ARGUE <reason>, DEAL <reason>, or DEFY <reason>."
-        ].joined(separator: "\n")
-        state.aiStatus = "Near-war crisis · \(A.name) → \(B.name) · \(modelB)…"
-        OllamaClient.chat(settings: settings, system: systemB, user: userB) { [weak self] result in
-            guard let self = self else { return }
-            self.aiCrisisInFlight.remove(key)
-            self.finishNearWarCrisis(civ: civ, aggressorID: A.id, targetID: B.id,
-                                     aggressorName: A.name, targetName: B.name,
-                                     aggressorColor: A.color, targetColor: B.color,
-                                     year: year, cause: cause, aggressorLine: aggressorLine,
-                                     targetModel: modelB, result: result)
+        let pA = civ.militaryPower(forNationIndex: ai)
+        let pB = civ.militaryPower(forNationIndex: bi)
+        let roll = crisisRoll(day: day, salt: ai * 19 + bi * 41 + 3)
+        let reply: String
+        if B.attributes.aggression >= 0.55 || pB >= pA * 1.05 {
+            reply = "DEFY — we will not surrender to threats; we are ready to defend ourselves."
+        } else if B.attributes.cooperation >= 0.60 || linkStrength > 0.01 {
+            if A.attributes.aggression >= 0.60 && roll < 0.55 {
+                reply = "DEAL — we offer a trade agreement to settle this dispute peacefully."
+            } else {
+                reply = "ARGUE — war would cost you more than it gains; let us keep peace and trade."
+            }
+        } else if roll < 0.5 {
+            reply = "ARGUE — our people have done you no wrong; war serves neither of us."
+        } else {
+            reply = "DEAL — we offer a trade agreement to buy peace between our peoples."
         }
+        finishNearWarCrisis(civ: civ, aggressorID: A.id, targetID: B.id,
+                            aggressorName: A.name, targetName: B.name,
+                            aggressorColor: A.color, targetColor: B.color,
+                            year: year, cause: cause, aggressorLine: aggressorLine,
+                            targetModel: "Automatic", result: .success(reply))
     }
 
     private func finishNearWarCrisis(civ: CivilizationSimulation, aggressorID: UUID, targetID: UUID,
@@ -1727,20 +2158,35 @@ final class AppController: NSObject, NSWindowDelegate {
         saveSession()
     }
 
-    /// Applies a batched reply to every nation that shared the model request.
+    /// Applies a batched reply (outside source) or a single-nation reply (local
+    /// model) to the nation(s) that shared the request.
     private func finishAIBatchRequest(nationIDs: [UUID], model: String, request: String, result: Result<String, Error>) {
-        aiInFlight.remove(model)
-        state.aiInFlight = aiInFlight.count
         guard let civ = civilization else { return }
         let year = civilYearLabel(elapsedDays: civ.elapsedDayCount)
         let names = nationIDs.compactMap { id in civ.nations.first(where: { $0.id == id })?.name }
+        // In a batched prompt every nation only stores its OWN brief and its own
+        // decision JSON in the AI panel log — never the whole multi-nation
+        // request repeated for every nation (which made the AI tab freeze).
+        // A local single-nation request is already that nation's own prompt.
+        let requestBlocks = request.components(separatedBy: "=== NATION ")
+        let isSingleNationRequest = nationIDs.count == 1 && !request.contains("=== NATION ")
+        func perNationRequest(_ name: String) -> String {
+            if isSingleNationRequest { return request }
+            for block in requestBlocks {
+                guard let header = block.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first else { continue }
+                if header.contains(": \(name) ===") {
+                    return "=== NATION " + block
+                }
+            }
+            return String(request.prefix(3000)) + (request.count > 3000 ? "\n…" : "")
+        }
         switch result {
         case .failure(let err):
             for id in nationIDs {
                 guard let n = civ.nations.first(where: { $0.id == id }) else { continue }
                 var rec = AIDecisionRecord(nationID: id, nationName: n.name, year: year,
                                            summary: "Request failed: \(err.localizedDescription)", reason: nil, isError: true, model: model)
-                rec.request = request
+                rec.request = perNationRequest(n.name)
                 rec.reply = "Error: \(err.localizedDescription)"
                 pushAIRecord(rec)
             }
@@ -1752,28 +2198,29 @@ final class AppController: NSObject, NSWindowDelegate {
             for id in nationIDs {
                 guard let nidx = civ.nationIndex(id: id) else { continue }
                 let nation = civ.nations[nidx]
+                let nationReq = perNationRequest(nation.name)
                 if let decision = parsed[nation.name.lowercased()] {
                     let outcome = applyAIDecision(decision, nationID: id, civ: civ)
                     var rec = AIDecisionRecord(nationID: id, nationName: nation.name, year: year,
                                                summary: outcome.summary, reason: decision.reason, isError: false, model: model)
-                    rec.request = request
-                    rec.reply = raw
+                    rec.request = nationReq
+                    rec.reply = AINationDecision.nationDecisionJSON(named: nation.name, from: raw) ?? String(raw.prefix(3000))
                     pushAIRecord(rec)
                     if let target = outcome.tradeTarget { tradeTargets.append((id, target)) }
                 } else {
                     var rec = AIDecisionRecord(nationID: id, nationName: nation.name, year: year,
                                                summary: "No decision returned for this nation in the batched reply", reason: String(raw.prefix(140)), isError: true, model: model)
-                    rec.request = request
-                    rec.reply = raw
+                    rec.request = nationReq
+                    rec.reply = String(raw.prefix(3000))
                     pushAIRecord(rec)
                 }
             }
             if aiInFlight.isEmpty { state.aiStatus = "Ready · \(state.aiModel)" }
-            syncCivilizationUI(force: true)
-            saveSession()
             for (from, to) in tradeTargets {
                 startAITradeDialog(from: from, to: to, civ: civ)
             }
+            syncCivilizationUI(force: true)
+            saveSession()
         }
     }
 
@@ -1793,6 +2240,10 @@ final class AppController: NSObject, NSWindowDelegate {
     /// Starts a short AI-to-AI conversation: the initiating ruler's proposal is
     /// sent to the other nation's AI model, whose reply is recorded (at most four
     /// lines total) and, if it agrees, a trade deal is applied.
+    /// Resolves an AI-initiated trade talk locally and records the two-line
+    /// conversation without making another AI request. This keeps cloud AI to
+    /// one batched call per cycle and avoids surprise dialogs/pauses between
+    /// cycles.
     private func startAITradeDialog(from aID: UUID, to bID: UUID, civ: CivilizationSimulation) {
         guard let ai = civ.nationIndex(id: aID), let bi = civ.nationIndex(id: bID), ai != bi else { return }
         let A = civ.nations[ai], B = civ.nations[bi]
@@ -1801,54 +2252,30 @@ final class AppController: NSObject, NSWindowDelegate {
         let reason = state.aiLog.first(where: { $0.nationID == aID })?.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let proposal = dialogLine("\(A.name) to \(B.name): let us make a trade agreement — open our markets so both our peoples prosper." + (reason.isEmpty ? "" : " (\(reason))"), maxLength: 170)
         let lineA = AIDialogLine(nationID: A.id, nationName: A.name, model: aiModel(for: A), text: proposal)
-        let modelB = aiModel(for: B)
-        var settings = state.aiSettings
-        settings.model = modelB
-        let relation: String
-        if civ.atWar(ai, bi) {
-            relation = "at war"
-        } else if let link = civ.tradePartners(ofNationIndex: ai).first(where: { $0.nationIndex == bi }) {
-            relation = String(format: "peaceful, existing trade link %.0f%%", link.strength * 100)
+        let atWar = civ.atWar(ai, bi)
+        let existingLink = civ.tradePartners(ofNationIndex: ai).first(where: { $0.nationIndex == bi })?.strength
+        let roll = crisisRoll(day: civ.elapsedDayCount, salt: ai * 37 + bi * 53 + 11)
+        let acceptChance = min(0.94, max(0.08, 0.30 + 0.45 * B.attributes.cooperation
+                                          + 0.25 * (existingLink ?? 0) - 0.25 * B.attributes.aggression))
+        let agrees = !atWar && roll < acceptChance
+        let replyText: String
+        let outcome: String
+        if agrees {
+            let deal = civ.makeTradeDeal(a: ai, b: bi)
+            outcome = deal
+            replyText = deal.hasPrefix("Trade deal agreed")
+                ? "AGREE — a trade link serves both our peoples."
+                : "AGREE — we are willing to open trade talks."
         } else {
-            relation = "peaceful, no trade link yet"
+            outcome = atWar ? "No deal — the two nations are at war" : "\(B.name) declined the trade deal"
+            replyText = atWar
+                ? "DECLINE — we are at war with you."
+                : "DECLINE — the time is not right for this trade agreement."
         }
-        let systemB = "You are the ruler of \(B.name) in WorldSim, a historical world simulation. Another nation's AI ruler is opening trade talks with you. Decide based on your nation's interests. Reply with ONE short line (under 25 words) that starts with AGREE or DECLINE and gives a brief reason. Nothing else."
-        let userB = [
-            "It is \(year). \(A.name) proposes a trade agreement to you.",
-            "YOUR NATION \(B.name): population \(Int(B.population.rounded())), food security \(Int((B.foodSecurity * 100).rounded()))%, treasury \(Int(B.treasury.rounded())) gold, GDP \(Int(B.gdp.rounded())) gold/year, tax \(Int((B.effectiveTaxRate * 100).rounded()))%, military \(Int(civ.militaryPower(forNationIndex: bi).rounded())), ruler aggression \(Int(B.attributes.aggression * 100)), cooperation \(Int(B.attributes.cooperation * 100)).",
-            "THEIR NATION \(A.name): population \(Int(A.population.rounded())), food security \(Int((A.foodSecurity * 100).rounded()))%, military \(Int(civ.militaryPower(forNationIndex: ai).rounded())), ruler aggression \(Int(A.attributes.aggression * 100)), cooperation \(Int(A.attributes.cooperation * 100)).",
-            "Relation: \(relation).",
-            "Proposal: \(proposal)",
-            "Reply with one line: AGREE <reason> or DECLINE <reason>."
-        ].joined(separator: "\n")
-        state.aiStatus = "Talking · \(A.name) → \(B.name) · \(modelB)…"
-        OllamaClient.chat(settings: settings, system: systemB, user: userB) { [weak self] result in
-            guard let self = self else { return }
-            var lines: [AIDialogLine] = [lineA]
-            var outcome = "No reply"
-            switch result {
-            case .failure(let err):
-                lines.append(AIDialogLine(nationID: B.id, nationName: B.name, model: modelB, text: dialogLine("No answer — \(err.localizedDescription)")))
-                outcome = "No answer from \(B.name)"
-            case .success(let raw):
-                lines.append(AIDialogLine(nationID: B.id, nationName: B.name, model: modelB, text: dialogLine(raw, maxLength: 170)))
-                let lower = raw.lowercased()
-                let agrees = (lower.contains("agree") || lower.contains("accept") || lower.contains("yes") || lower.contains("deal"))
-                    && !(lower.contains("decline") || lower.contains("refuse") || lower.contains("reject"))
-                if agrees {
-                    outcome = civ.makeTradeDeal(a: ai, b: bi)
-                } else {
-                    outcome = "\(B.name) declined the trade deal"
-                }
-            }
-            // Never longer than four lines.
-            let dialog = AIDialog(aID: A.id, aName: A.name, bID: B.id, bName: B.name, year: year, topic: "Trade agreement", lines: Array(lines.prefix(4)), outcome: outcome)
-            self.state.aiDialogs.insert(dialog, at: 0)
-            if self.state.aiDialogs.count > 60 { self.state.aiDialogs.removeLast(self.state.aiDialogs.count - 60) }
-            if self.aiInFlight.isEmpty { self.state.aiStatus = self.state.aiProvider.isOn ? "Ready · \(self.state.aiModel)" : "Off" }
-            self.syncCivilizationUI(force: false)
-            self.saveSession()
-        }
+        let lineB = AIDialogLine(nationID: B.id, nationName: B.name, model: "Automatic", text: dialogLine(replyText, maxLength: 170))
+        let dialog = AIDialog(aID: A.id, aName: A.name, bID: B.id, bName: B.name, year: year, topic: "Trade agreement", lines: [lineA, lineB], outcome: outcome)
+        state.aiDialogs.insert(dialog, at: 0)
+        if state.aiDialogs.count > 60 { state.aiDialogs.removeLast(state.aiDialogs.count - 60) }
     }
 
     private func pushAIRecord(_ r: AIDecisionRecord) {
@@ -1857,17 +2284,21 @@ final class AppController: NSObject, NSWindowDelegate {
     }
 
     /// Builds the system + user prompt describing one nation and asking for its
-    /// next decision (research, war attack, peace, town founding).
-    private func buildAIRequest(civ: CivilizationSimulation, index idx: Int) -> (system: String, user: String) {
+    /// next decision (research, war, peace, town founding, farms, taxes, spending
+    /// and trade). The prompt is kept compact: only decision-relevant facts are
+    /// sent, repeated labels and purely explanatory rules are trimmed, and in a
+    /// multi-nation batch the shared living-nations list is included once.
+    private func buildAIRequest(civ: CivilizationSimulation, index idx: Int, includeNationList: Bool = true) -> (system: String, user: String) {
         let n = civ.nations[idx]
         let era = TechTree.eraName(min(max(n.era, 0), TechTree.eras.count - 1))
         func pct(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
+        func r0(_ v: Double?) -> Int { Int((v ?? 0).rounded()) }
         let wars: [String] = civ.activeWars(forNationIndex: idx).compactMap { w in
             let otherIdx = w.attacker == idx ? w.defender : w.attacker
             guard otherIdx >= 0, otherIdx < civ.nations.count else { return nil }
             let assess = civ.warAssessment(for: w)
             let standing = assess.leader.flatMap { $0 >= 0 && $0 < civ.nations.count ? "\(civ.nations[$0].name) leading" : nil } ?? "stalemate"
-            return "at war with \(civ.nations[otherIdx].name) (\(standing))"
+            return "war with \(civ.nations[otherIdx].name) (\(standing))"
         }
         let neighbours = civ.landNeighbours(ofNationIndex: idx)
         let myPower = civ.militaryPower(forNationIndex: idx)
@@ -1878,9 +2309,9 @@ final class AppController: NSObject, NSWindowDelegate {
             let rel: String
             if civ.atWar(idx, j) { rel = "at war" }
             else if let s = partners[j] { rel = "peace, trade link \(Int((s * 100).rounded()))%" }
-            else { rel = "peace, little trade yet" }
+            else { rel = "peace" }
             let mPower = civ.militaryPower(forNationIndex: j)
-            neighbourLines.append("- \(m.name): \(rel); military strength \(Int(mPower.rounded())) vs ours \(Int(myPower.rounded())); population \(Int(m.population.rounded())); era \(TechTree.eraName(min(max(m.era, 0), TechTree.eras.count - 1)))")
+            neighbourLines.append("- \(m.name): \(rel); population \(Int(m.population.rounded())); military strength \(Int(mPower.rounded()))")
         }
         if neighbourLines.isEmpty { neighbourLines.append("- (no land neighbours)") }
         let otherNationsList = civ.nations.enumerated().filter { $0.offset != idx && $0.element.isFounded && $0.element.isAlive }.map { $0.element.name }
@@ -1890,7 +2321,7 @@ final class AppController: NSObject, NSWindowDelegate {
         var techLines: [String] = []
         for t in available.prefix(12) {
             let eff = t.effects.summary()
-            techLines.append("- \(t.name) (\(TechTree.eraName(t.era)), \(t.category.title), \(Int(t.cost)) RP" + (eff.isEmpty ? ")" : "; \(eff))"))
+            techLines.append(eff.isEmpty ? "- \(t.name) (\(Int(t.cost)) RP)" : "- \(t.name) (\(Int(t.cost)) RP): \(eff)")
         }
         if techLines.isEmpty { techLines.append("- (no new technologies available right now)") }
         let a = n.attributes
@@ -1899,26 +2330,36 @@ final class AppController: NSObject, NSWindowDelegate {
             guard c.ownerIndex == idx else { return nil }
             let cap = civ.cityCapacity(cityID: c.id)
             let taxPct = Int(((c.taxRate ?? n.effectiveTaxRate) * 100).rounded())
-            return "- \(c.name): population \(Int(c.population.rounded())), capacity \(Int(cap.rounded())), crowding \(String(format: "%.2f", c.population / max(cap, 40.0))), happiness \(Int(c.happiness.rounded()))%, crime \(Int(((c.crimeRate ?? 0) * 100).rounded()))%, tax \(taxPct)%"
+            return "- \(c.name): \(Int(c.population.rounded()))/\(Int(cap.rounded())) (crowding \(String(format: "%.2f", c.population / max(cap, 40.0)))), happiness \(Int(c.happiness.rounded()))%, crime \(Int(((c.crimeRate ?? 0) * 100).rounded()))%, tax \(taxPct)%"
         }
         let cityText = cityLines.isEmpty ? "- (no cities yet)" : cityLines.joined(separator: "\n")
+        let b = n.budget
+        let income = (b?.taxIncome ?? 0) + (b?.goldMining ?? 0) + (b?.resourceTrade ?? 0) + (b?.manufacturingTrade ?? 0)
+        let infra = b?.infrastructure.total ?? 0
+        let armyAndPolicy = (b?.militaryMaintenance ?? 0) + (b?.administration ?? 0) + (b?.education ?? 0)
+            + (b?.healthCare ?? 0) + (b?.religionCulture ?? 0) + (b?.lawOrder ?? 0)
+            + (b?.welfare ?? 0) + (b?.scienceResearch ?? 0)
+        let construction = b?.facilityConstruction ?? 0
+        let expenses = (b?.cityMaintenance ?? 0) + infra + armyAndPolicy + construction
+        let otherNationsBlock = includeNationList
+            ? "Other living nations you may open trade talks with: \(otherNationsList.isEmpty ? "(none)" : otherNationsList)\n"
+            : ""
         let user = """
-        It is \(civilYearLabel(elapsedDays: civ.elapsedDayCount)) in the simulation.
+        Year: \(civilYearLabel(elapsedDays: civ.elapsedDayCount))
         NATION: \(n.name) — \(n.government.displayName), \(era)
-        People: population \(Int(n.population.rounded())), growth \(growth >= 0 ? "+" : "")\(String(format: "%.2f", growth * 100))% a year, happiness \(Int(n.happiness.rounded()))%, stability \(Int(n.stability.rounded()))%, food security \(pct(n.foodSecurity)), treasury \(Int(n.treasury.rounded())) gold, GDP \(Int(n.gdp.rounded())) gold/year, tax rate \(Int((n.effectiveTaxRate * 100).rounded()))%
-        Ruler attributes (0-100): hard-working \(Int(a.hardWork * 100)), intelligence \(Int(a.intelligence * 100)), strength \(Int(a.strength * 100)), creativity \(Int(a.creativity * 100)), discipline \(Int(a.discipline * 100)), cooperation \(Int(a.cooperation * 100)), aggression \(Int(a.aggression * 100)), fertility \(Int(a.fertility * 100))
-        Realm: \(n.territoryCount) regions, \(civ.citiesOwned(by: idx).count) cities, military strength \(Int(myPower.rounded())), standing army \(Int((n.standingArmy ?? 0).rounded())) soldiers (upkeep \(Int((n.standingArmyCost ?? 0).rounded())) gold/day), \(n.researchedCount)/\(TechTree.count) technologies known
-        Cities (name, population, allowed capacity, crowding, happiness, crime, current city tax):
+        People: population \(Int(n.population.rounded())), growth \(growth >= 0 ? "+" : "")\(String(format: "%.2f", growth * 100))%/yr, happiness \(Int(n.happiness.rounded()))%, stability \(Int(n.stability.rounded()))%, food security \(pct(n.foodSecurity)), treasury \(Int(n.treasury.rounded())) gold, GDP \(Int(n.gdp.rounded())) gold/yr, tax rate \(Int((n.effectiveTaxRate * 100).rounded()))%
+        Ruler (0-100): hard-working \(Int(a.hardWork * 100)), intelligence \(Int(a.intelligence * 100)), strength \(Int(a.strength * 100)), creativity \(Int(a.creativity * 100)), discipline \(Int(a.discipline * 100)), cooperation \(Int(a.cooperation * 100)), aggression \(Int(a.aggression * 100)), fertility \(Int(a.fertility * 100))
+        Realm: \(n.territoryCount) regions, \(civ.citiesOwned(by: idx).count) cities, military strength \(Int(myPower.rounded())), standing army \(Int((n.standingArmy ?? 0).rounded())) (upkeep \(Int((n.standingArmyCost ?? 0).rounded())) gold/day), \(n.researchedCount)/\(TechTree.count) technologies known
+        Cities (population/capacity, crowding, happiness, crime, city tax):
         \(cityText)
-        Life expectancy now: \(Int((n.lifeExpectancy ?? 0).rounded())) years; health knowledge \(Int(n.bonuses.health.rounded())) (medical research lowers deaths; health spending raises life expectancy and happiness)
-        Current policy spending (percent of GDP): military \(String(format: "%.2f", (n.spendingPolicy?.military ?? 0) * 100)), administration \(String(format: "%.2f", (n.spendingPolicy?.administration ?? 0) * 100)), education \(String(format: "%.2f", (n.spendingPolicy?.education ?? 0) * 100)), health \(String(format: "%.2f", (n.spendingPolicy?.health ?? 0) * 100)), culture \(String(format: "%.2f", (n.spendingPolicy?.culture ?? 0) * 100)), law_order \(String(format: "%.2f", (n.spendingPolicy?.lawOrder ?? 0) * 100)), welfare \(String(format: "%.2f", (n.spendingPolicy?.welfare ?? 0) * 100)), science \(String(format: "%.2f", (n.spendingPolicy?.science ?? 0) * 100))
-        Government budget (gold/day): income taxes \(Int((n.budget?.taxIncome ?? 0).rounded())) + gold mining \(Int((n.budget?.goldMining ?? 0).rounded())) + resource trade \(Int((n.budget?.resourceTrade ?? 0).rounded())) + manufactured trade \(Int((n.budget?.manufacturingTrade ?? 0).rounded())); expenses city maintenance \(Int((n.budget?.cityMaintenance ?? 0).rounded())) + infrastructure \(Int((n.budget?.infrastructure.total ?? 0).rounded())) (footpaths \(Int((n.budget?.infrastructure.footpaths ?? 0).rounded())), roads \(Int((n.budget?.infrastructure.roads ?? 0).rounded())), water \(Int((n.budget?.infrastructure.waterSupply ?? 0).rounded())), power \(Int((n.budget?.infrastructure.powerPlants ?? 0).rounded()))) + military \(Int((n.budget?.militaryMaintenance ?? 0).rounded())) + administration \(Int((n.budget?.administration ?? 0).rounded())) + education \(Int((n.budget?.education ?? 0).rounded())) + health \(Int((n.budget?.healthCare ?? 0).rounded())) + religion/culture \(Int((n.budget?.religionCulture ?? 0).rounded())) + law/order \(Int((n.budget?.lawOrder ?? 0).rounded())) + welfare \(Int((n.budget?.welfare ?? 0).rounded())) + science \(Int((n.budget?.scienceResearch ?? 0).rounded())); net balance \(Int((n.budget?.netBalance ?? 0).rounded()))/day goes to the treasury
-        Farms: \(n.farms ?? 0) built, \(max(0, CivilizationSimulation.farmIdeas(for: n) - (n.farms ?? 0))) farm ideas/plots available; next farm costs \(Int(CivilizationSimulation.farmCost(for: n).rounded())) gold; each farm +8% food and city population capacity (famine risk when food security is low)
-        Education: literacy \(Int(((n.literacyRate ?? 0) * 100).rounded()))%, \(n.schools ?? 0) schools, \(n.universities ?? 0) universities; creativity \(Int(a.creativity * 100)), intelligence \(Int(a.intelligence * 100))
+        Life expectancy \(Int((n.lifeExpectancy ?? 0).rounded())) years; health knowledge \(Int(n.bonuses.health.rounded()))
+        Spending (% of GDP): military \(String(format: "%.2f", (n.spendingPolicy?.military ?? 0) * 100)), administration \(String(format: "%.2f", (n.spendingPolicy?.administration ?? 0) * 100)), education \(String(format: "%.2f", (n.spendingPolicy?.education ?? 0) * 100)), health \(String(format: "%.2f", (n.spendingPolicy?.health ?? 0) * 100)), culture \(String(format: "%.2f", (n.spendingPolicy?.culture ?? 0) * 100)), law_order \(String(format: "%.2f", (n.spendingPolicy?.lawOrder ?? 0) * 100)), welfare \(String(format: "%.2f", (n.spendingPolicy?.welfare ?? 0) * 100)), science \(String(format: "%.2f", (n.spendingPolicy?.science ?? 0) * 100))
+        Budget (gold/day): income \(r0(income)) (taxes \(r0(b?.taxIncome)), gold \(r0(b?.goldMining)), resource trade \(r0(b?.resourceTrade)), manufactured trade \(r0(b?.manufacturingTrade))); expenses \(r0(expenses)) (cities \(r0(b?.cityMaintenance)), facility upkeep \(r0(infra)), military/policy \(r0(armyAndPolicy)), construction \(r0(construction))); net \(r0(b?.netBalance))/day; treasury \(r0(n.treasury)) — every payment must come from the treasury and unpaid upkeep closes facilities
+        Farms: \(n.farms ?? 0) built, \(max(0, CivilizationSimulation.farmIdeas(for: n) - (n.farms ?? 0))) ideas/plots available; next costs \(Int(CivilizationSimulation.farmCost(for: n).rounded())) gold
+        Education: literacy \(Int(((n.literacyRate ?? 0) * 100).rounded()))%, \(n.schools ?? 0) schools, \(n.colleges ?? 0) colleges, \(n.universities ?? 0) universities; hospitals \(n.publicFacilities?.hospitals ?? 0), water level \(n.publicFacilities?.water ?? 0), power level \(n.publicFacilities?.power ?? 0), quality of life \(Int(((n.facilityQuality ?? 0) * 100).rounded()))%, facility upkeep funding \(Int(((n.facilityFunding ?? 1.0) * 100).rounded()))%
         Wars: \(wars.isEmpty ? "at peace" : wars.joined(separator: "; "))
-        Land neighbours:
+        \(otherNationsBlock)Land neighbours (our military strength \(Int(myPower.rounded()))):
         \(neighbourLines.joined(separator: "\n"))
-        Other living nations you may open trade talks with: \(otherNationsList.isEmpty ? "(none)" : otherNationsList)
         Current research: \(currentTech)
         Technologies you may research next:
         \(techLines.joined(separator: "\n"))
@@ -1929,7 +2370,7 @@ final class AppController: NSObject, NSWindowDelegate {
         - "found_city": true to let your people found new towns when ready, or false to hold off for now.
         - "build_farm": true to spend treasury gold and a farming idea to build one farm now (only if food is short or cities are crowded and the treasury can pay), or false.
         - "tax_rate": the national tax rate in percent you want to charge (a number from 3 to 45; higher taxes bring gold but can burden the people; choose what your ruler would set).
-        - "spending": an object choosing how much your government spends on each policy, as a percent of GDP per day (numbers from 0 to 25): {"military": 2.0, "administration": 1.0, "education": 2.0, "health": 1.5, "culture": 0.5, "law_order": 0.8, "welfare": 0.5, "science": 1.0}. You control these freely even if the treasury is not full — running a deficit is allowed (the treasury cannot go below zero). Spending more changes real outcomes: education funds more schools and higher literacy; health/medication raises life expectancy, lowers deaths and raises happiness; law_order reduces crime and raises stability; culture, welfare and health raise happiness; science speeds research; administration improves tax collection and stability; military funds the standing army, its equipment and city defense. Choose what the nation most needs now.
+        - "spending": an object choosing how much your government spends on each policy, as a percent of GDP per day (numbers from 0 to 25): {"military": 2.0, "administration": 1.0, "education": 2.0, "health": 1.5, "culture": 0.5, "law_order": 0.8, "welfare": 0.5, "science": 1.0}. Payments are limited by the treasury: city maintenance is paid first, then upkeep of built facilities, then these policies; deficits are not free and unpaid policies/facility upkeep reduce results and close facilities. Education and health shares set how many schools, colleges, universities and hospitals cities want to build and keep; hoarding gold by keeping these shares low slows research/literacy and leaves people with lower quality of life and shorter life expectancy. Spending more changes real outcomes: education funds schools/colleges/universities and literacy; health funds hospitals, medication and life expectancy; law_order reduces crime and raises stability; culture, welfare and health raise happiness; science speeds research; administration improves tax collection and stability; military funds the standing army, its equipment and city defense. Cities also automatically build and maintain roads, footpaths, water, power, docks, defences, parks, banks and civic buildings when the treasury can pay. Choose what the nation most needs now.
         - "city_taxes": optional object mapping exact city names to that city's own tax rate in percent (3 to 45), e.g. {"Ur":20,"Uruk":8}. Set the proper tax for each city to balance its population: crowded cities can bear higher taxes (which makes people leave and lowers births), while cities with room, low happiness or high crime need lower taxes to attract immigrants and raise births. Omitted cities follow your tax_rate and the realm's balancing policy.
         - "trade": the exact name of one other living nation to open trade talks with, or "none". Your message is sent to that nation's AI ruler, who answers AGREE or DECLINE in one short line; an accepted deal creates or strengthens a trade link (overland on the same landmass, or a sea route when both have shipping range).
         - "reason": one short sentence explaining the decision.
@@ -1939,26 +2380,23 @@ final class AppController: NSObject, NSWindowDelegate {
         You are the ruler of one nation in WorldSim, a historical world simulation. Each nation is led independently by its own ruler (other nations may be led by other models), and you pursue the interests of the nation described. You make one decision at a time and reply with a single JSON object and nothing else.
 
         RULES OF THE WORLD
-        - Time passes in years. You are asked for a decision every few years, and your choices take effect immediately.
-        - People: a nation's population is the sum of its cities. Births rise with fertility, food security, happiness and room in the cities, but high literacy lowers the birth rate strongly (up to 65 % fewer births at full literacy). Medical research lowers the death rate strongly, while famine, crowding and war raise it. Each city has a population limit raised by its level, health knowledge and administration.
-        - Food: every region feeds people according to its location, climate and altitude. Well-watered farmland and river valleys grow crops; deserts farm only along rivers and otherwise rely on herding and fishing; frost lands can farm hardy crops but keep few animals; coastal regions fish. Food security is production divided by need (0.022 food per person per day): above 100% is surplus, below 100% slows births, below 30% causes famine deaths.
-        - Education and research: every nation establishes schools and universities according to its population, knowledge and administration. Literacy rises with writing, printing, communication, school and university coverage, and the people's intelligence. Research points come from population size and growth, literacy, the number of universities, creativity (which fuels research even where few can read), intelligence (which strengthens education and scholarship), communication (writing, trade, libraries, printing, schools, media), government, contentment and research technologies. 560 technologies span 14 eras and 10 disciplines (Agriculture, Construction, Metallurgy, Military, Writing & Science, Trade & Economy, Medicine, Transport, Energy & Industry, Culture & Governance), each unlocking bonuses such as farm output, expansion, military power, economy, research, happiness, health, stability, administration, irrigation and communication. A technology needs its prerequisites (the previous tier, and across eras the top tier of the previous era plus one related discipline). Your "research" choice redirects your scholars to any currently available technology; otherwise the cheapest available one is studied automatically.
-        - Towns: a nation may found a new town when about a year has passed since the last founding, it has fewer cities than its population supports (capacity 2 + population/500 + government bonus, so each extra 500 people allow another city), the treasury can pay the expedition (the cost depends on the expected population of the new city, how many people it is allowed to hold, the research the nation has conducted and the age — cheap in the Stone Age, very expensive in modern ages), and its mother city (the largest city) holds enough people to spare — settlers are deducted from her. Every city also pays daily maintenance from the treasury; more cities raise maintenance for all of them, and a new small city costs more to maintain than it earns in taxes until its population and production grow enough to cover its upkeep. City site selection follows Civ V-style rules with border-touching placement: a new city must be founded on the nation's border — an unowned frontier cell touching territory the nation already holds — so its border immediately touches the existing realm; it must be at least 2 grid cells from existing cities of its own nation and at least 3 from foreign cities. Cities spread around the whole border in a rounded bubble: compact/concave border sites and less crowded sectors are preferred, and a candidate lying in the same direction from the realm's centroid as existing cities (or far beyond the average city radius) is strongly penalised, so new cities do not stack into a line or stretch into an arm; within that border the best site is chosen by scoring food and production in its workable rings, nearby resources, fresh water, coast and hills. A nation with water transport or seafaring (any shipping level) may also sail from its coastal cities or port to found a new coastal colony city up to its colony range away (12° at River Barges, 24° at Maritime Trade, 48° Compass Routing, 80° Dry Docks, 115° Sextants, 180° Steam Engines); such a colony may be on another continent, far from the capital and not touching the main border at all, and grows its own bubble from its coastal cell. A town is only absorbed into a much larger city (100× its people) after existing for at least 200 years. "found_city" true lets your people found towns when ready; false pauses founding.
-        - Farms and taxes: your nation's rulers do not build farms or change taxes on their own while you decide — you must choose "build_farm": true (using a farming idea/plot and `40 + 25 × farms` gold from the treasury; each farm raises food yield and city population capacity by 8 %) and set "tax_rate" (percent of GDP collected into the treasury, 3–45 %). Each city can also have its own tax rate in "city_taxes": taxation has a strong effect on population — a city with higher taxes than its neighbours loses people (emigration) and has fewer births, while a lower-tax city attracts immigrants and grows; use city taxes to balance population between crowded and roomy cities. Cities you omit are assigned the AI's balancing rate based on crowding and happiness.
-        - City upkeep, walls, government spending and infrastructure: every city pays daily maintenance from the treasury; more cities raise the upkeep of all cities, and a new small city runs at a loss until its population and production grow. Researched technologies also add daily mandatory infrastructure upkeep for all cities: Trails (footpaths), Road Networks, Paved Highways, Automobiles, High-Speed Rail and Maglev Networks (roads/transport), Aqueducts, Public Health and Reinforced Concrete (water supply), Mudbrick Walls, Stone Masonry, Castles, Star Forts and Reinforced Concrete (city walls that strengthen defense and slow sieges), and Coal Power, Power Grids, Nuclear Fission, Solar Power and Fusion Power (power plants and grid). Every nation also maintains its own standing army (professional soldiers); you decide military spending, and the daily cost per soldier rises with era and research level (spending 50% more while at war). YOU also choose the daily discretionary spending of the government in "spending" (percent of GDP): military (army size, equipment and defense), administration (tax collection and stability), education (number of schools and literacy), health/medication (life expectancy, death rate and happiness), culture/religion (happiness and stability), law_order (crime and stability), welfare (happiness and stability, especially in later eras) and science (research speed). Spending is paid from the treasury and may run a deficit, so choose what the nation most needs; if you omit a category, the AI balancing policy decides it for you. Income comes from taxes on GDP, mined gold, and net resource and manufactured-goods trade; income minus all expenses is the net daily balance added to the treasury.
-        - Diplomacy and trade talks: you may name another living nation in "trade" to open talks. Your message is delivered to that nation's own AI ruler, who answers AGREE or DECLINE in one line based on its nation's interests. If it agrees, a trade deal creates or strengthens a trade link (raising GDP and happiness and enabling resource and manufactured-goods trade); if it declines, no deal is made. Conversations are visible to the observer and never exceed four lines.
-        - Territory: land is settled slowly by a growing population; a frontier region needs about 42 people living nearby for every region already held there, and only land with food potential is settled. Territory follows population growth.
-        - Trade: peaceful neighbouring nations build trade links that raise GDP (up to +7% per full link) and happiness; trade links grow over the years and make war between neighbours very unlikely. War breaks a trade link.
-        - War: you alone decide whether to declare war on a land neighbour — no automatic war starts while you rule. You may declare war if you are not already at war with anyone else, the target is a listed land neighbour and neither of you is within a two-year (730-day) peace cooldown after a previous war. Wars can arise from failed trade, disputed borders and resource deposits; weigh your military strength, treasury, food and the target's strength before attacking. Aggression is the main driver of war: a high-aggression ruler (60+) is quick to threaten or attack weaker neighbours and is hard to talk out of war; a low-aggression ruler (below 40) prefers negotiation and trade. Aggressive neighbours may also threaten you with war — your reply (argument, deal or defiance) decides whether it is defused or becomes war. Wars have a front line and standing armies (people still fighting); strength depends on population, ruler strength and discipline, military technology, government, treasury and morale. The stronger side slowly takes frontier regions; a city on the front must be besieged before it falls. Every day of fighting kills soldiers on both sides (faster for the side losing ground) and the fallen are subtracted from the population. Wars end in automatic peace treaties after at least a month (more likely as they drag on), or when one side collapses after losing its last city. "peace": true ends all your current wars at once in a white peace.
-        - Collapse: a nation that loses its last city is destroyed and its remaining land passes to the conqueror.
+        - Time: decisions come every few years and take effect immediately.
+        - People: population is the sum of cities. Births rise with fertility, food, happiness and room in cities; high literacy lowers births (up to 65% fewer at full literacy). Medical knowledge lowers deaths; hospitals and clean water lower them further; famine, crowding and war raise them. City capacity grows with city level, health knowledge and administration.
+        - Food: food security = production / need. Above 100% is a surplus; below 100% slows births; below 30% causes famine deaths. Each farm adds 8% food and city capacity and costs gold plus one farm idea/plot (cost rises with farms built).
+        - Research: literacy and research points grow with population, literacy, universities, creativity, intelligence, communication, government, contentment and research technologies. "research" redirects scholars to any currently available technology; otherwise the cheapest available one is studied. Prerequisites are already applied in the available list.
+        - Towns: "found_city": true lets your people found towns when ready; false pauses founding. A town is founded only after about a year, if cities are below capacity (about 2 + population/500 + government bonus) and the treasury can pay the expedition cost (cheap in the Stone Age, very expensive in modern ages); settlers come from the largest city. Every city pays daily maintenance; small new cities may run a loss until they grow. City sites are chosen automatically from the best legal land/coastal locations: the AI looks for good growing weather and fertile/moist ground and prefers sites on or moving toward a river with water available, along with food, resources and sensible spacing — never a random location.
+        - Farms and taxes: you alone set "build_farm" (true spends gold and one farm idea/plot to build a farm now) and "tax_rate" (percent of GDP collected into the treasury, 3-45%). "city_taxes" sets individual city rates (3-45%): higher-taxed cities lose people and births, lower-tax cities attract immigrants. Omitted cities follow your tax_rate and automatic balancing.
+        - Facilities, upkeep and spending: everything costs money from the treasury. Cities and towns build and maintain schools, colleges, universities, hospitals, roads, footpaths, water supply, electrical grids, docks, defences, parks, banks and civic buildings; each has a one-off construction cost and daily upkeep. Only the treasury can pay: city maintenance and facility upkeep are paid first, then policy spending, and only the remaining surplus funds new construction. If the treasury is short, policies are underfunded and unpaid facility upkeep closes facilities (and missing facilities lower literacy/research, life expectancy, health and happiness). The AI spending shares (% of GDP/day, 0-25 each; payments cannot exceed the treasury) are: military (army size, equipment, defense), administration (tax collection, stability), education (schools/colleges/universities wanted, literacy), health (hospitals wanted, life expectancy, deaths, happiness), culture (happiness, stability), law_order (crime, stability), welfare (happiness, stability), science (research speed). Hoarding gold instead of funding education/health/facilities makes progress slower and the population poorer and shorter-lived. Income comes from GDP taxes, mined gold and resource/manufactured trade; income minus paid expenses is added to the treasury.
+        - Diplomacy and trade: "trade" names another living nation for talks; its AI ruler answers AGREE or DECLINE in one line for its own interests. Agreement creates or strengthens a trade link (+GDP up to 7% per full link, +happiness, resource/manufactured trade); war breaks links. Links grow over years and make war between neighbours very unlikely.
+        - Territory expands automatically with population on land with food potential.
+        - War: only you can declare war while you rule. You may attack one listed land neighbour if not already at war, the target is a land neighbour, and neither side is within a 2-year truce after a previous war. Aggression 60+ readily attacks weaker neighbours; below 40 prefers peace and trade. Aggressive neighbours may threaten you; your reply decides whether war follows. Strength depends on population, ruler strength and discipline, military technology, government, treasury and morale. The stronger side slowly takes frontier regions and must besiege frontier cities; fighting kills soldiers and people daily. Wars end by automatic peace after at least a month (more likely as they drag on), when a side loses its last city, or when you set "peace": true (white peace with all current wars). Losing your last city destroys the nation.
 
         YOUR OBJECTIVES
-        Your overriding goal is the long-term survival, strength and prosperity of your nation:
-        1. Keep your people fed, growing and content: protect and raise food security, happiness and stability, and avoid famine, crowding and ruinous war.
-        2. Advance knowledge: research the technologies that unlock your era — writing and communication above all, then farming, construction, the military and medicine. Better technology lifts every other limit.
-        3. Grow your realm: allow towns to be founded and let your territory expand as your population grows.
-        4. Prefer trade and peace when it serves your people. Fight only when you judge war winnable, affordable and advantageous (for example a weaker neighbour, valuable land, or removing a threat), and seek peace when a war turns against you.
-        Let your ruler attributes and your people's character (intelligence, fertility, hard work, cooperation, aggression, strength, discipline, creativity) guide your choices. Only choose technologies and nations from the lists given.
+        1. Keep people fed, growing and content; avoid famine, crowding and ruinous war.
+        2. Advance knowledge: prioritize writing and communication, then farming, construction, military and medicine.
+        3. Grow the realm: found towns when affordable and let territory expand.
+        4. Prefer trade and peace unless war is winnable, affordable and advantageous; seek peace when a war turns against you.
+        Let your ruler attributes guide your choices. Only choose technologies and nations from the lists given.
         """
         return (system, user)
     }

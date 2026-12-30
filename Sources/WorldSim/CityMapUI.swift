@@ -19,8 +19,16 @@ struct CityMapSnapshot {
     var ownerColor: Color
     var carsAllowed: Bool
     var orderliness: Double
+    /// Normalised trade activity of this city (0…1): national trade links,
+    /// wealth/GDP and city size determine dock and market type/scale.
+    var tradeLevel: Double
+    /// Current season for this city's latitude/hemisphere and its seasonal
+    /// strength (higher at high latitudes, weaker near the equator).
+    var season: CitySeason
+    var seasonStrength: Float
     // Local weather and sun at the city, driving the 3D scene's lighting.
     var latitude: Double
+    var longitude: Double
     var localSeconds: Double
     var localDay: Int
     var cloudPct: Double
@@ -29,6 +37,19 @@ struct CityMapSnapshot {
     var condition: WeatherCondition
     var solarElevationDeg: Double
 
+    /// Neutral fair-weather snapshot for the off-screen renderer (`CityShot`).
+    static func sample(population: Double, development: Double) -> CityMapSnapshot {
+        CityMapSnapshot(population: population, level: 5, crime: 0.05, gdp: population * 900, wealthPerCapita: 2.4,
+                        happiness: 70, stability: 70, discipline: 0.7, era: Int(development),
+                        progress: development - floor(development), development: development, foundingEra: 0,
+                        isCapital: true, ownerColor: Theme.cyan, carsAllowed: development >= 9.45, orderliness: 0.8,
+                        tradeLevel: 0.7, season: .summer, seasonStrength: 0.5, latitude: 42, longitude: 0, localSeconds: 54000,
+                        localDay: 180, cloudPct: 15, precipMM: 0, temperatureC: 18, condition: .clear,
+                        solarElevationDeg: 45)
+    }
+}
+
+extension CityMapSnapshot {
     init(city c: City, nation n: Nation?, region r: RegionInfo?) {
         population = c.population
         level = c.level
@@ -48,9 +69,22 @@ struct CityMapSnapshot {
         carsAllowed = dev.level >= 9.45          // late Industrial Age onward
         // Discipline (with a little stability) decides how orderly the streets are.
         orderliness = clampd(0.15 + 0.65 * (n?.attributes.discipline ?? 0.55) + 0.25 * (n?.stability ?? 55) / 100.0, 0.15, 1.0)
+        let linkStrength = min(1.0, (n?.tradeStrength ?? 0.0) / 2.0)
+        let wealth = clampd(wealthPerCapita / 3.0, 0.0, 1.0)
+        let cityScale = clampd(log10(max(c.population, 100.0) / 100.0) / 3.0, 0.0, 1.0)
+        tradeLevel = clampd(0.10 + 0.50 * linkStrength + 0.25 * wealth + 0.15 * cityScale + (c.isCapital ? 0.10 : 0.0), 0.04, 1.0)
         latitude = r?.lat ?? c.lat
+        longitude = r?.lon ?? c.lon
         localSeconds = r?.localSeconds ?? 43200
         localDay = r?.localDay ?? 1
+        let doy = Double((((localDay - 1) % 365 + 365) % 365)) + localSeconds / 86400.0
+        let sd = (doy + (latitude >= 0 ? 0.0 : 182.5)).truncatingRemainder(dividingBy: 365.0)
+        if sd < 59 { season = .winter }
+        else if sd < 151 { season = .spring }
+        else if sd < 243 { season = .summer }
+        else if sd < 334 { season = .autumn }
+        else { season = .winter }
+        seasonStrength = Float(clampd((abs(latitude) - 8.0) / 55.0, 0.12, 1.0))
         cloudPct = r?.cloudPct ?? 20
         precipMM = r?.precipMM ?? 0
         temperatureC = r?.tempC ?? 15
@@ -127,6 +161,9 @@ struct CityMapWindowView: View {
                 let waterKind = layout.waterKind
                 let totalBlocks = max(layout.blocks.count, 1)
                 let occupied = c.founderIndex != c.ownerIndex
+                let settlementColor: Color = layout.settlementClass == .village ? Theme.green
+                    : (layout.settlementClass == .town ? Theme.amber : Theme.cyan)
+                let placeWord = layout.settlementClass.title.lowercased()
 
                 VStack(alignment: .leading, spacing: 0) {
                     // Header (below the transparent title bar).
@@ -139,12 +176,13 @@ struct CityMapWindowView: View {
                                     .font(.system(size: 22, weight: .heavy, design: .rounded))
                                     .foregroundColor(Theme.text)
                                     .lineLimit(1)
+                                TinyChip(text: layout.settlementClass.title, color: settlementColor)
                                 if c.isCapital { TinyChip(text: "CAPITAL", color: Theme.amber) }
                                 if c.wasCapital && !c.isCapital { TinyChip(text: "FORMER CAPITAL", color: Theme.dim) }
                                 if occupied { TinyChip(text: "OCCUPIED", color: Theme.coral) }
                                 if (c.siegeProgress ?? 0) > 0 { TinyChip(text: "UNDER SIEGE", color: Theme.coral) }
                             }
-                            Text("\(nation?.name ?? "Unclaimed")\(nation.map { " · \($0.government.displayName)" } ?? "") · level \(c.level) city · founded \(civilYearLabel(elapsedDays: c.foundedDay))")
+                            Text("\(nation?.name ?? "Unclaimed")\(nation.map { " · \($0.government.displayName)" } ?? "") · level \(c.level) \(placeWord) · founded \(civilYearLabel(elapsedDays: c.foundedDay))")
                                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                                 .foregroundColor(Theme.dim)
                                 .lineLimit(1)
@@ -171,7 +209,7 @@ struct CityMapWindowView: View {
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8))
                                     .overlay(alignment: .topTrailing) {
-                                        Text("DRAG TO ORBIT · SCROLL TO ZOOM · DOUBLE-CLICK TO RESET")
+                                        Text("DRAG TO PAN · RIGHT-DRAG TO ROTATE · SCROLL TO ZOOM · DOUBLE-CLICK TO RESET")
                                             .font(.system(size: 8.2, weight: .bold, design: .rounded))
                                             .tracking(0.8)
                                             .foregroundColor(Color.white.opacity(0.72))
@@ -186,6 +224,7 @@ struct CityMapWindowView: View {
                                             legend(col(0.86, 0.60, 0.42), "people")
                                             if snap.carsAllowed { legend(col(0.80, 0.82, 0.86), "cars") }
                                             if loiterCount > 0 { legend(col(0.42, 0.22, 0.22), "loiterers") }
+                                            if !layout.farms.isEmpty { legend(col(0.80, 0.66, 0.30), "farms") }
                                             if waterKind > 0 { legend(col(0.20, 0.52, 0.70), "fishing harbour") }
                                             if stationActive { legend(col(0.86, 0.84, 0.70), "railway") }
                                             if airportActive { legend(col(0.70, 0.78, 0.90), "airport") }
@@ -209,6 +248,11 @@ struct CityMapWindowView: View {
                                     .foregroundColor(Theme.faint)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.7)
+                                Text("Settlement: \(layout.settlementClass.title) · \(layout.dwellingTarget) houses · \(layout.farms.count) farm plot\(layout.farms.count == 1 ? "" : "s") · Crops grown here: \(layout.crops.isEmpty ? "none" : layout.crops.joined(separator: ", "))")
+                                    .font(.system(size: 9.0, weight: .bold, design: .rounded))
+                                    .foregroundColor(settlementColor)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.65)
                             }
                             .padding(.horizontal, 2)
                         }
@@ -250,6 +294,13 @@ struct CityMapWindowView: View {
                                     budgetLine("Water supply", value: infra.waterSupply, expense: true)
                                     budgetLine("Power plants & grid", value: infra.powerPlants, expense: true)
                                     budgetLine("City walls & defences", value: infra.walls, expense: true)
+                                    let schoolUp = infra.schools + infra.colleges + infra.universities
+                                    if schoolUp > 0 { budgetLine("Schools, colleges & universities", value: schoolUp, expense: true) }
+                                    if infra.hospitals > 0 { budgetLine("Hospitals", value: infra.hospitals, expense: true) }
+                                    if infra.parks > 0 { budgetLine("Parks", value: infra.parks, expense: true) }
+                                    if infra.banks > 0 { budgetLine("Banks", value: infra.banks, expense: true) }
+                                    if infra.civic > 0 { budgetLine("Civic buildings", value: infra.civic, expense: true) }
+                                    if infra.docks > 0 { budgetLine("Docks", value: infra.docks, expense: true) }
                                     Divider().overlay(Color.white.opacity(0.08))
                                     let cityNet = cityTax - cityMaint - infra.total
                                     HStack(spacing: 6) {
@@ -276,7 +327,7 @@ struct CityMapWindowView: View {
                                                 .foregroundColor(mig >= 0 ? Theme.green : Theme.coral)
                                         }
                                     }
-                                    Text("Taxes from this city go into the national treasury; its maintenance and infrastructure are paid from the national treasury. Higher city taxes push residents out (emigration) and lower births; lower taxes attract immigrants and raise births — the AI sets each city's rate to balance population between crowded and roomy cities. National expenses — military, administration, education, health care, religion/culture, law and order, welfare and science — are shown in the nation's Government Budget.")
+                                    Text("Taxes from this city go into the national treasury; its maintenance and built facilities (footpaths, roads, water, power, defences, schools, colleges, universities, hospitals, parks, banks, civic buildings and docks) are paid from the national treasury through daily upkeep and one-off construction costs. New facilities are built only when the treasury can pay; unpaid upkeep closes them. Higher city taxes push residents out (emigration) and lower births; lower taxes attract immigrants and raise births — the AI sets each city's rate to balance population between crowded and roomy cities. National expenses — military, administration, education, health care, religion/culture, law and order, welfare and science — are shown in the nation's Government Budget.")
                                         .font(.system(size: 8.7, weight: .medium))
                                         .foregroundColor(Theme.faint)
                                         .lineSpacing(1.15)
@@ -422,6 +473,12 @@ struct CityMapWindowView: View {
                                         .font(.system(size: 9.6, weight: .bold, design: .rounded))
                                         .foregroundColor(Theme.green)
                                         .fixedSize(horizontal: false, vertical: true)
+                                    Text(layout.crops.isEmpty
+                                         ? "This \(placeWord) has no fields of its own."
+                                         : "Fields around this \(placeWord): \(layout.crops.joined(separator: ", ")) · \(layout.farms.count) farm plot\(layout.farms.count == 1 ? "" : "s") (a village is mostly small houses and farms; a town has fewer farms and more houses; a city has almost none)")
+                                        .font(.system(size: 8.9, weight: .bold, design: .rounded))
+                                        .foregroundColor(Theme.amber)
+                                        .fixedSize(horizontal: false, vertical: true)
                                     if let mix = nation?.foodMix {
                                         Text(mix)
                                             .font(.system(size: 8.8, weight: .bold, design: .rounded))
@@ -432,11 +489,35 @@ struct CityMapWindowView: View {
                                         .font(.system(size: 9.1, weight: .semibold, design: .rounded))
                                         .foregroundColor(Theme.cyan)
                                         .fixedSize(horizontal: false, vertical: true)
+                                    if let f = c.facilities {
+                                        Text("Built facilities: \(f.schools) schools · \(f.colleges) colleges · \(f.universities) universities · \(f.hospitals) hospitals · \(f.water) water level · \(f.power) power level · \(f.roads) roads · \(f.paths) paths · \(f.parks) parks · \(f.banks) banks · \(f.civic) civic · \(f.docks) docks · \(f.defenses) defences")
+                                            .font(.system(size: 8.6, weight: .semibold, design: .rounded))
+                                            .foregroundColor(Theme.dim)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
                                     Text(c.captureCount == 0 ? "Never captured — held by the \(founder?.name ?? "founders") since founding." : "Captured \(c.captureCount) \(c.captureCount == 1 ? "time" : "times")\(c.lastCapturedDay.map { " · last in \(civilYearLabel(elapsedDays: $0))" } ?? "").")
                                         .font(.system(size: 8.9, weight: .medium))
                                         .foregroundColor(Theme.faint)
                                         .fixedSize(horizontal: false, vertical: true)
-                                    Text("Map saved for this city: seed \(String(format: "%08llX", layout.seed & 0xFFFF_FFFF)), size \(layout.sizeClass), core built in the \(foundingEraName). Its irregular web of winding lanes and \(layout.blocks.count) parcels stays the same on every visit. Streets begin as muddy tracks, are cobbled in the medieval and early modern ages and paved in the industrial age; each at its own time, like the buildings.")
+                                    if let tech = c.lastCapturedTech, !tech.isEmpty {
+                                        Text("Research inherited on last capture: \(tech)")
+                                            .font(.system(size: 8.9, weight: .bold, design: .rounded))
+                                            .foregroundColor(Theme.cyan)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    if c.founderIndex != c.ownerIndex, let u = c.unrest, u > 0.06 {
+                                        Text("Unrest in the foreign-origin quarters: \(Int((u * 100).rounded()))%")
+                                            .font(.system(size: 8.9, weight: .semibold, design: .rounded))
+                                            .foregroundColor(Theme.amber)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    if let rd = c.lastRevoltDay, let ri = c.lastRevoltNationIndex, ri >= 0, ri < app.nations.count {
+                                        Text("Revolted back to \(app.nations[ri].name) in \(civilYearLabel(elapsedDays: rd)).")
+                                            .font(.system(size: 8.9, weight: .bold, design: .rounded))
+                                            .foregroundColor(Theme.green)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Text("Map saved for this city: seed \(String(format: "%08llX", layout.seed & 0xFFFF_FFFF)), size \(layout.sizeClass), core built in the \(foundingEraName). Its irregular \(layout.blocks.count)-parcel street web has a seeded organic shape and winding lanes. Population decides the settlement class and changes it progressively: under 500 people it is a village of small houses and farms laced with earth pathways (no engineered roads); 500 to 2,999 is a town with more houses and fewer farms and lanes; 3,000+ is a city with almost no farms and full urban infrastructure. Its crops are specific to its biome and saved seed, so they are the same on every visit. Streets begin as muddy tracks, are cobbled in the medieval and early modern ages and paved in the industrial age; each at its own time, like the buildings.")
                                         .font(.system(size: 8.4, weight: .medium))
                                         .foregroundColor(Theme.faint.opacity(0.9))
                                         .lineSpacing(1.1)

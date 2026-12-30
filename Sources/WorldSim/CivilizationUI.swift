@@ -176,7 +176,9 @@ struct ModalOverlayView: View {
     var body: some View {
         ZStack {
             Color.black.opacity(0.56)
-            if app.draftNationID != nil, app.nationDraft != nil {
+            if app.showAIProgressDialog && !app.aiProgress.isEmpty {
+                AIProgressDialog()
+            } else if app.draftNationID != nil, app.nationDraft != nil {
                 NationDraftDialog()
             } else if app.grantNationID != nil {
                 GrantTechnologyDialog()
@@ -198,6 +200,8 @@ struct ModalOverlayView: View {
                 ManufacturingDialog(nationID: mid)
             } else if app.showNationComparison {
                 NationComparisonDialog()
+            } else if app.showRegionYearSummary, let summary = app.regionYearSummary {
+                RegionYearDialog(summary: summary)
             } else if app.detailsNationID != nil {
                 NationDetailsDialog()
             } else if let cid = app.cityDetailsID {
@@ -697,10 +701,10 @@ struct NationDetailsDialog: View {
                         TinyChip(text: TechTree.eraName(min(max(n.era, 0), TechTree.eras.count - 1)), color: Theme.cyan)
                         if n.isAlive, app.aiProvider.isOn {
                             Menu {
-                                Button("Default (\(app.aiModel))") { app.setNationModel(n.id, "") }
+                                Button("Default — \(app.selectedModelLabel)") { app.setNationModel(n.id, "", provider: nil) }
                                 Divider()
-                                ForEach(app.aiModels.filter { !$0.lowercased().contains("embed") }, id: \.self) { m in
-                                    Button(m) { app.setNationModel(n.id, m) }
+                                ForEach(app.availableModelOptions) { opt in
+                                    Button(opt.label) { app.setNationModel(n.id, opt.model, provider: opt.provider) }
                                 }
                             } label: {
                                 TinyChip(text: "AI · \(n.aiModel ?? app.aiModel)", color: Theme.ar)
@@ -708,7 +712,7 @@ struct NationDetailsDialog: View {
                             .menuStyle(.borderlessButton)
                             .menuIndicator(.hidden)
                             .fixedSize()
-                            .help("Ollama model that decides for this nation while AI is on")
+                            .help("Model that decides for this nation while AI is on (from Ollama Cloud, Ollama Local or oMLX)")
                         }
                         if !n.isAlive {
                             TinyChip(text: "FALLEN", color: Theme.coral)
@@ -812,6 +816,25 @@ struct NationDetailsDialog: View {
                                     if b.infrastructure.walls > 0 {
                                         budgetLine("City walls & defences", value: b.infrastructure.walls, expense: true)
                                     }
+                                    let schoolUpkeep = b.infrastructure.schools + b.infrastructure.colleges + b.infrastructure.universities
+                                    if schoolUpkeep > 0 {
+                                        budgetLine("Schools, colleges & universities upkeep", value: schoolUpkeep, expense: true)
+                                    }
+                                    if b.infrastructure.hospitals > 0 {
+                                        budgetLine("Hospitals upkeep", value: b.infrastructure.hospitals, expense: true)
+                                    }
+                                    if b.infrastructure.parks > 0 {
+                                        budgetLine("Parks upkeep", value: b.infrastructure.parks, expense: true)
+                                    }
+                                    if b.infrastructure.banks > 0 {
+                                        budgetLine("Banks upkeep", value: b.infrastructure.banks, expense: true)
+                                    }
+                                    if b.infrastructure.civic > 0 {
+                                        budgetLine("Town halls & civic buildings upkeep", value: b.infrastructure.civic, expense: true)
+                                    }
+                                    if b.infrastructure.docks > 0 {
+                                        budgetLine("Docks & harbour upkeep", value: b.infrastructure.docks, expense: true)
+                                    }
                                     budgetLine("Military & defence (\(formatCompactNumber(n.standingArmy ?? 0)) standing)\(spendingShareSuffix(n.spendingPolicy?.military))", value: b.militaryMaintenance, expense: true)
                                     budgetLine("Administration & courts\(spendingShareSuffix(n.spendingPolicy?.administration))", value: b.administration, expense: true)
                                     budgetLine("Education & schools\(spendingShareSuffix(n.spendingPolicy?.education))", value: b.education, expense: true)
@@ -822,6 +845,9 @@ struct NationDetailsDialog: View {
                                         budgetLine("Poor relief & welfare\(spendingShareSuffix(n.spendingPolicy?.welfare))", value: b.welfare, expense: true)
                                     }
                                     budgetLine("Science & research\(spendingShareSuffix(n.spendingPolicy?.science))", value: b.scienceResearch, expense: true)
+                                    if b.facilityConstruction > 0 {
+                                        budgetLine("Public works & facility construction", value: b.facilityConstruction, expense: true)
+                                    }
                                     Divider().overlay(Color.white.opacity(0.08))
                                     HStack(spacing: 6) {
                                         Text("NET BALANCE → TREASURY")
@@ -834,7 +860,7 @@ struct NationDetailsDialog: View {
                                             .monospacedDigit()
                                             .foregroundColor(b.netBalance >= 0 ? Theme.green : Theme.coral)
                                     }
-                                    Text("The AI ruler chooses the spending share of GDP for military, administration, education, health, culture, law & order, welfare and science each decision — the percentage is shown beside each line. Spending more is linked to real results: education starts schools and lifts literacy; health/medication raises life expectancy, lowers deaths and lifts happiness; law & order cuts crime; culture, welfare and health raise happiness; science speeds research; administration improves tax collection and stability; military funds the standing army and defense. It may run a deficit if the nation needs investment. City maintenance and infrastructure upkeep are mandatory and depend on population, cities and researched technologies (Trails footpaths; Road Networks / Paved Highways / Automobiles / High-Speed Rail / Maglev Networks roads; Aqueducts / Public Health / Reinforced Concrete water; Mudbrick Walls / Stone Masonry / Castles / Star Forts / Reinforced Concrete walls; Coal Power / Power Grids / Nuclear Fission / Solar Power / Fusion Power power plants). Income minus expenses is added to the treasury (cannot fall below zero); farm building and new city expeditions are one-off costs.")
+                                    Text("The AI ruler chooses the spending share of GDP for military, administration, education, health, culture, law & order, welfare and science each decision — the percentage is shown beside each line. Every payment must actually come from the treasury: city maintenance is paid first, then the upkeep of built facilities, then policy spending, and only what remains can fund new construction. If the treasury runs short, policies are underfunded and unpaid upkeep closes facilities; deficits are not free. Cities and towns build and maintain their own facilities from treasury money: footpaths, roads, water supply, electrical grid, defences and docks depend on researched technologies and settlement size; schools are built for population, while colleges, universities and hospitals depend on city population and the education/health spending shares (and on the treasury actually paying for them). Low education/health funding — hoarding gold instead of investing — leaves the realm with fewer schools, colleges, universities and hospitals, slower research, lower quality of life and shorter life expectancy. Banks, parks, civic buildings, town halls and docks also cost capital and daily upkeep; built facilities provide water/power/hospital/education/park/civic/bank coverage that raises life expectancy, happiness, literacy and productivity. Income minus paid expenses is added to the treasury (cannot fall below zero); farm building, facility construction and new city expeditions are one-off costs.")
                                         .font(.system(size: 8.7, weight: .medium))
                                         .foregroundColor(Theme.faint)
                                         .lineSpacing(1.2)
@@ -887,7 +913,7 @@ struct NationDetailsDialog: View {
                                         .foregroundColor(Theme.cyan)
                                     Text("·")
                                         .foregroundColor(Theme.faint)
-                                    Text("literacy \(Int(((n.literacyRate ?? 0) * 100).rounded()))% · \(n.schools ?? 0) schools · \(n.universities ?? 0) universities · communication ×\(String(format: "%.1f", 1.0 + n.bonuses.communication))")
+                                    Text("literacy \(Int(((n.literacyRate ?? 0) * 100).rounded()))% · \(n.schools ?? 0) schools · \(n.colleges ?? 0) colleges · \(n.universities ?? 0) universities · \(n.publicFacilities?.hospitals ?? 0) hospitals · quality \(Int(((n.facilityQuality ?? 0) * 100).rounded()))% · communication ×\(String(format: "%.1f", 1.0 + n.bonuses.communication))")
                                         .font(.system(size: 9.3, weight: .medium, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(Theme.faint)
@@ -1660,7 +1686,7 @@ struct CityDetailsDialog: View {
                     ScrollView(.vertical, showsIndicators: true) {
                         VStack(alignment: .leading, spacing: 10) {
                             LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-                                CivStatTile(label: "Population", value: formatCompactNumber(c.population), sub: "\(c.birthRate != nil ? "level \(c.level) · \(formatAnnualGrowth((c.birthRate ?? 0) - (c.deathRate ?? 0)))" : "level \(c.level) settlement")")
+                                CivStatTile(label: "Population", value: formatCompactNumber(c.population), sub: "\(SettlementClass.classify(c.population).title.lowercased()) · level \(c.level)\(c.birthRate != nil ? " · \(formatAnnualGrowth((c.birthRate ?? 0) - (c.deathRate ?? 0)))" : "")")
                                 CivStatTile(label: "City GDP", value: formatCompactNumber(c.gdp), sub: "gold per year", tint: Theme.amber)
                                 CivStatTile(label: "City tax", value: "\(Int((cityTaxRate * 100).rounded()))%", sub: c.taxRate != nil ? "own rate set by AI" : "national rate", tint: Theme.amber)
                                 CivStatTile(label: "Happiness", value: "\(Int(c.happiness.rounded()))%", sub: occupied ? "under occupation" : "content", tint: c.happiness > 68 ? Theme.green : (c.happiness > 42 ? Theme.text : Theme.coral))
@@ -1685,6 +1711,13 @@ struct CityDetailsDialog: View {
                                 budgetLine("Water supply", value: infra.waterSupply, expense: true)
                                 budgetLine("Power plants & grid", value: infra.powerPlants, expense: true)
                                 budgetLine("City walls & defences", value: infra.walls, expense: true)
+                                let citySchoolUpkeep = infra.schools + infra.colleges + infra.universities
+                                if citySchoolUpkeep > 0 { budgetLine("Schools, colleges & universities", value: citySchoolUpkeep, expense: true) }
+                                if infra.hospitals > 0 { budgetLine("Hospitals", value: infra.hospitals, expense: true) }
+                                if infra.parks > 0 { budgetLine("Parks", value: infra.parks, expense: true) }
+                                if infra.banks > 0 { budgetLine("Banks", value: infra.banks, expense: true) }
+                                if infra.civic > 0 { budgetLine("Civic buildings", value: infra.civic, expense: true) }
+                                if infra.docks > 0 { budgetLine("Docks", value: infra.docks, expense: true) }
                                 Divider().overlay(Color.white.opacity(0.08))
                                 let cityNet = cityTax - cityMaint - infra.total
                                 HStack(spacing: 6) {
@@ -1711,7 +1744,7 @@ struct CityDetailsDialog: View {
                                             .foregroundColor(mig >= 0 ? Theme.green : Theme.coral)
                                     }
                                 }
-                                Text("This city's taxes go into the national treasury, and its maintenance and infrastructure are paid from the national treasury. Higher city taxes push residents out (emigration) and lower births; lower taxes attract immigrants and raise births — the AI sets each city's rate to balance population between crowded and roomy cities. Other government expenses — military, administration, education, health care, religion/culture, law and order, welfare and science — are paid nationally and listed in the nation's Government Budget.")
+                                Text("This city's taxes go into the national treasury, and its maintenance and built facilities (footpaths, roads, water, power, defences, schools, colleges, universities, hospitals, parks, banks, civic buildings and docks) are paid from the national treasury through daily upkeep and one-off construction costs. New facilities are built only when the treasury can pay; unpaid upkeep closes them. Higher city taxes push residents out (emigration) and lower births; lower taxes attract immigrants and raise births — the AI sets each city's rate to balance population between crowded and roomy cities. Other government expenses — military, administration, education, health care, religion/culture, law and order, welfare and science — are paid nationally and listed in the nation's Government Budget.")
                                     .font(.system(size: 8.7, weight: .medium))
                                     .foregroundColor(Theme.faint)
                                     .lineSpacing(1.2)
@@ -1850,6 +1883,25 @@ struct CityDetailsDialog: View {
                                     Text("Original founder: \(founder?.name ?? "unknown") · current owner: \(owner?.name ?? "none")")
                                         .font(.system(size: 9.3, weight: .medium))
                                         .foregroundColor(Theme.faint)
+                                    if let tech = c.lastCapturedTech, !tech.isEmpty {
+                                        Text("Research inherited by \(owner?.name ?? "the capturer") on capture: \(tech)")
+                                            .font(.system(size: 9.6, weight: .bold, design: .rounded))
+                                            .foregroundColor(Theme.cyan)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    if c.founderIndex != c.ownerIndex, let u = c.unrest, u > 0.06 {
+                                        let oldN = (c.founderIndex >= 0 && c.founderIndex < app.nations.count) ? app.nations[c.founderIndex].name : (prevNation?.name ?? "the old nation")
+                                        Text("Unrest in the \(oldN) quarters: \(Int((u * 100).rounded()))% — a large overextended empire may lose this city back to \(oldN).")
+                                            .font(.system(size: 9.4, weight: .semibold, design: .rounded))
+                                            .foregroundColor(Theme.amber)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    if let rd = c.lastRevoltDay, let ri = c.lastRevoltNationIndex, ri >= 0, ri < app.nations.count {
+                                        Text("Revolted and returned to \(app.nations[ri].name) in \(civilYearLabel(elapsedDays: rd)).")
+                                            .font(.system(size: 9.4, weight: .bold, design: .rounded))
+                                            .foregroundColor(Theme.green)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
                                 }
                             }
                             .padding(10)

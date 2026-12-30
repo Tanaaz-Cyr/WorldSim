@@ -1,0 +1,555 @@
+import Foundation
+import simd
+
+struct CityTreeInstance { var posScale: SIMD4<Float>; var rot: SIMD4<Float> }
+struct CityPropInstance { var posScale: SIMD4<Float>; var rot: SIMD4<Float>; var color: SIMD4<Float> }
+
+/// Everything the realistic renderer needs to draw one settlement at one moment in history.
+final class CityWorld {
+    struct Input {
+        var layout: CityMapLayout
+        var development: Double
+        var previousDevelopment: Double?
+        var population: Double
+        var trade: Float
+        var season: CitySeason
+        var seasonStrength: Float
+    }
+    struct Chunk { var center: SIMD3<Float>; var radius: Float; var start: Int; var count: Int; var low = SIMD3<Float>(repeating: 1e9), high = SIMD3<Float>(repeating: -1e9) }
+    struct Spot { var pos: SIMD2<Float>; var yaw: Float; var kind: Int; var lift: Float = 0 }          // 0 stand, 1 talk, 2 sit
+
+    let input: Input
+    private(set) var vertices: [CityVertex] = []
+    private(set) var chunks: [Chunk] = []
+    private(set) var terrain: [CityVertex] = []
+    private(set) var terrainIndex: [UInt32] = []
+    private(set) var trees: [[CityTreeInstance]] = Array(repeating: [], count: CityTreeKind.allCases.count)
+    private(set) var props: [[CityPropInstance]] = Array(repeating: [], count: CityProp.allCases.count)
+    private(set) var segs: [SIMD4<Float>] = []
+    private(set) var rects: [SIMD4<Float>] = []
+    private(set) var lamps: [SIMD4<Float>] = []
+    private(set) var spots: [Spot] = []
+    /// Sidewalk width (units), road half-width scale and overall paving.
+    private(set) var sidewalk: Float = 0, roadScale: Float = 1
+    let mapHalf: Float, ground: CityGround
+    private(set) var railway: CityRailway?, airfield: Float = 0       // rail line; surface height of the runway
+    var growing = false
+
+    private var cells: [SIMD2<Int32>: [CityVertex]] = [:]
+    private var legacyCache: [SIMD3<Float>: (Float, SIMD4<Float>)] = [:]
+
+    init(_ i: Input) {
+        input = i
+        mapHalf = i.layout.radius * 1.22 + 0.6
+        ground = CityGround(i.layout, development: i.development)
+        build()
+    }
+
+    // MARK: Occupied ground
+
+    private struct Plot { var c: SIMD2<Float>; var h: SIMD2<Float>; var cs: Float; var sn: Float }
+    private var plots: [Plot] = [], plotGrid: [SIMD2<Int32>: [Int]] = [:]
+    private func cell(_ p: SIMD2<Float>) -> SIMD2<Int32> { SIMD2(Int32(floorf(p.x)), Int32(floorf(p.y))) }
+    private func axes(_ p: Plot) -> (SIMD2<Float>, SIMD2<Float>) { (SIMD2(p.cs, -p.sn), SIMD2(p.sn, p.cs)) }
+    private func overlaps(_ a: Plot, _ b: Plot) -> Bool {
+        let d = b.c - a.c, (ax, az) = axes(a), (bx, bz) = axes(b)
+        for n in [ax, az, bx, bz] {
+            let ra = abs(simd_dot(ax, n)) * a.h.x + abs(simd_dot(az, n)) * a.h.y, rb = abs(simd_dot(bx, n)) * b.h.x + abs(simd_dot(bz, n)) * b.h.y
+            if abs(simd_dot(d, n)) > ra + rb - 0.0025 { return false }
+        }
+        return true
+    }
+    private func free(_ p: Plot) -> Bool {
+        let c = cell(p.c)
+        for x in -1...1 { for z in -1...1 { for i in plotGrid[c &+ SIMD2(Int32(x), Int32(z))] ?? [] where overlaps(p, plots[i]) { return false } } }
+        for p2 in bigPlots where overlaps(p, p2) { return false }
+        return true
+    }
+    private var bigPlots: [Plot] = []
+    private func plot(_ x: Float, _ z: Float, _ hw: Float, _ hd: Float, _ yaw: Float) -> Plot { Plot(c: SIMD2(x, z), h: SIMD2(hw, hd), cs: cosf(yaw), sn: sinf(yaw)) }
+    private func add(_ p: Plot, paved: Bool = true) {
+        if max(p.h.x, p.h.y) > 0.9 { bigPlots.append(p) } else { plots.append(p); plotGrid[cell(p.c), default: []].append(plots.count - 1) }
+        if paved { rects.append(SIMD4(p.c.x, p.c.y, p.h.x, p.h.y)); rects.append(SIMD4(p.cs, p.sn, 0, 0)) }
+    }
+    private var roads: [(SIMD2<Float>, SIMD2<Float>, Float)] = [], roadGrid: [SIMD2<Int32>: [Int]] = [:]
+    /// Distance from the nearest road edge (large when far away).
+    func roadDistance(_ p: SIMD2<Float>) -> Float {
+        var best: Float = 9
+        for i in roadGrid[cell(p)] ?? [] {
+            let (a, b, h) = roads[i], ab = b - a, t = min(max(simd_dot(p - a, ab) / max(simd_length_squared(ab), 1e-9), 0), 1)
+            best = min(best, simd_distance(p, a + ab * t) - h)
+        }
+        return best
+    }
+    private func inWater(_ p: SIMD2<Float>, margin: Float) -> Bool {
+        let l = input.layout; guard l.waterKind > 0 else { return false }
+        let d = simd_dot(p, ground.outward); if d < l.shoreDistance - margin { return false }
+        return l.waterKind == 2 || d < l.shoreDistance + 0.8 + l.riverWidth + margin
+    }
+
+    // MARK: Build
+
+    private func build() {
+        let l = input.layout, dev = input.development, pop = input.population, cls = l.settlementClass
+        var rng = SplitMix64(seed: l.seed ^ 0x574F_524C_4432)
+        func rnd(_ a: Float = 0, _ b: Float = 1) -> Float { a + (b - a) * rng.nextFloat() }
+        let paved = cls == .city ? dev >= 6 : dev >= 9
+        roadScale = cls == .village ? 0.62 : cls == .town ? 0.9 : 1.05
+        sidewalk = (cls == .village ? 1.2 : dev >= 9 ? 3.0 : 2.1) * cityMetre
+        var streetLevel: [Int] = []
+        for s in l.streets {
+            let level = s.surfaceLevel(development: dev), h = s.width * roadScale * 0.5; streetLevel.append(level)
+            let n = s.points.count; for i in 0..<(s.closed ? n : n - 1) {
+                let a = s.points[i], b = s.points[(i + 1) % n]
+                segs.append(SIMD4(a.x, a.y, b.x, b.y)); segs.append(SIMD4(h, Float(level), 0, 0)); roads.append((a, b, h))
+                let lo = cell(simd_min(a, b) - 0.75), hi = cell(simd_max(a, b) + 0.75)
+                for x in lo.x...hi.x { for z in lo.y...hi.y { roadGrid[SIMD2(x, z), default: []].append(roads.count - 1) } }
+            }
+        }
+        for f in l.farms { bigPlots.append(plot(f.x, f.z, f.halfW + 0.03, f.halfD + 0.03, f.yaw)) }
+        buildTerrain()
+
+        // Parcels of the saved layout keep their purpose and place.
+        let bucketNow = CitySceneBuilder.bucket(for: Int(floor(dev)))
+        let airport = !l.airportBlocks.isEmpty && l.airportBlocks.allSatisfy { $0 < l.blocks.count && CityMapLayout.styleEra(for: l.blocks[$0], development: dev, foundingEra: l.foundingEra) >= 10 }
+        if let si = l.stationBlock, l.blocks.indices.contains(si), CityMapLayout.styleEra(for: l.blocks[si], development: dev, foundingEra: l.foundingEra) >= 9 { buildRailway(l.blocks[si], modern: bucketNow >= 4) }
+        for (i, b) in l.blocks.enumerated() {
+            let se = CityMapLayout.styleEra(for: b, development: dev, foundingEra: l.foundingEra)
+            let grow = input.previousDevelopment.map { CitySceneBuilder.bucket(for: CityMapLayout.styleEra(for: b, development: $0, foundingEra: l.foundingEra)) != CitySceneBuilder.bucket(for: se) } ?? false
+            if b.transport == 2 {
+                add(plot(b.x, b.z, b.halfW, b.halfD, b.yaw), paved: false)
+                if airport { let P = plot(b.x, b.z, b.halfW, b.halfD, b.yaw), y = level(P); airfield = y + 0.25 * cityMetre; var a = arch(era: se, hash(i, 3, 9)); a.f.place(x: b.x, y: y, z: b.z, yaw: b.yaw); a.airport(b.halfW * 80, b.halfD * 80); commit(a, at: P.c, grow: false)
+                    let (ax, az) = axes(P); for z in [Float(-0.36), -0.18, 0, 0.18, 0.36] { let q = P.c + az * (z * b.halfD * 2) + ax * (b.halfW * 0.42); lamps.append(SIMD4(q.x, q.y, 1.0, 0)) } }
+                continue
+            }
+            if b.transport == 1, l.stationBlock == i, se >= 9 {
+                add(plot(b.x, b.z, b.halfW, b.halfD, b.yaw)); buildStation(b, modern: bucketNow >= 4)
+                continue
+            }
+            if inWater(SIMD2(b.x, b.z), margin: 0) || (b.kind == .dwellings && onRailway(plot(b.x, b.z, b.halfW, b.halfD, b.yaw))) { continue }
+            parcel(b, se: se, grow: grow, index: i, rng: &rng)
+        }
+        infill(streetLevel: streetLevel, rng: &rng)
+        streetFurniture(streetLevel: streetLevel, paved: paved, rng: &rng)
+
+        // Harbour and fields reuse the existing models, re-dressed in scanned materials.
+        var mb = CityMeshBuilder(capacity: 60_000)
+        if let w = CitySceneBuilder.waterInfo(l, bucket: bucketNow) {
+            CitySceneBuilder.addWaterfront(&mb, layout: l, winfo: w, wb: bucketNow, development: dev, trade: input.trade, season: input.season, seasonStrength: input.seasonStrength, population: pop)
+        }
+        var old = convert(mb.vertices); for i in old.indices where Int(old[i].normal.w) == Mat.foliage { old[i].normal.w = Float(Mat.paint) }   // green containers, not hedges
+        farms()
+        // Whole triangles go to the cell of their centre.
+        for i in stride(from: 0, to: old.count - 2, by: 3) { let m = (old[i].pos + old[i + 1].pos + old[i + 2].pos) / 3; cells[cell(SIMD2(min(max(m.x, -40), 40), min(max(m.z, -40), 40))) / 2, default: []] += old[i...(i + 2)] }
+
+        nature(rng: &rng)
+
+        for (_, vs) in cells {
+            var ch = Chunk(center: .zero, radius: 0, start: vertices.count, count: vs.count)
+            for v in vs { let p = SIMD3(v.pos.x, v.pos.y, v.pos.z); ch.low = simd_min(ch.low, p); ch.high = simd_max(ch.high, p) }
+            ch.center = (ch.low + ch.high) * 0.5; ch.radius = simd_distance(ch.low, ch.high) * 0.5
+            vertices += vs; chunks.append(ch)
+        }
+        cells = [:]
+    }
+
+    private func buildTerrain() {
+        let g = ground, n = g.axis.count; terrain.reserveCapacity(n * n); terrainIndex.reserveCapacity(n * n * 6)
+        for iz in 0..<n { for ix in 0..<n {
+            let nn = g.normal(ix, iz); terrain.append(CityVertex(pos: SIMD4(g.axis[ix], g.h[iz * n + ix], g.axis[iz], 1), normal: SIMD4(nn, Float(Mat.ground)), color: SIMD4(1, 1, 1, 0), uv: .zero))
+        } }
+        for z in 0..<(n - 1) { for x in 0..<(n - 1) { let a = UInt32(z * n + x), b = a + 1, c = a + UInt32(n), d = c + 1; terrainIndex += [a, c, b, b, c, d] } }
+    }
+
+    private func arch(era: Int, _ seed: UInt64) -> CityArchitect {
+        var a = CityArchitect(); a.trad = .of(input.layout.biome); a.era = era; a.rng = SplitMix64(seed: seed); return a
+    }
+    private func commit(_ a: CityArchitect, at p: SIMD2<Float>, grow: Bool) {
+        if grow { growing = true }
+        cells[cell(p) / 2, default: []] += a.f.out
+        // Remember how tall the building on this plot is, for the camera.
+        if let i = plotGrid[cell(p)]?.last(where: { plots[$0].c == p }) { var y: Float = 0; for v in a.f.out { y = max(y, v.pos.y) }; tops[i] = y }
+    }
+    private var tops: [Int: Float] = [:]
+    /// How far a camera can back away from `t` along `d` before a building is in the way.
+    func clearance(from t: SIMD3<Float>, along d: SIMD3<Float>, upTo far: Float) -> Float {
+        func inside(_ q: SIMD3<Float>) -> Bool { let p = SIMD2(q.x, q.z); for i in plotGrid[cell(p)] ?? [] { guard let y = tops[i], q.y < y + 0.01 else { continue }; let o = plots[i], (ax, az) = axes(o), v = p - o.c; if abs(simd_dot(v, ax)) < o.h.x + 0.012, abs(simd_dot(v, az)) < o.h.y + 0.012 { return true } }; return false }
+        if inside(t) { return far }; var s: Float = 0.004; while s < far { if inside(t + d * s) { return max(s - 0.006, 0.01) }; s += 0.008 }; return far
+    }
+    /// Lowest ground under a plot, so walls always reach the soil.
+    private func level(_ p: Plot) -> Float {
+        let (ax, az) = axes(p); var h = ground.height(p.c)
+        for (u, v) in [(Float(1), Float(1)), (-1, 1), (1, -1), (-1, -1), (0, 1)] { h = max(h, ground.height(p.c + ax * p.h.x * u + az * p.h.y * v)) }
+        return h
+    }
+    private func hash(_ a: Int, _ b: Int, _ c: Int) -> UInt64 { var r = SplitMix64(seed: input.layout.seed ^ UInt64(bitPattern: Int64(a &* 73_856_093 ^ b &* 19_349_663 ^ c &* 83_492_791))); return r.next() }
+
+    /// Floors allowed at a distance from the centre: a skyline that rises towards downtown.
+    private func floors(_ p: SIMD2<Float>, bucket b: Int, roll: Float) -> Int {
+        let c = max(0, 1 - simd_length(p) / max(input.layout.radius * 0.95, 0.5)), pop = input.population, big = Float(min(1, max(0, (log10(max(pop, 1)) - 3.9) / 2.1)))
+        if pop < 500 { return roll > 0.75 && b > 0 ? 2 : 1 }
+        if pop < 3000 { return b == 0 ? 1 : 2 + (roll > 0.6 && b > 1 ? 1 : 0) }
+        switch b {
+        case 0: return roll > 0.6 ? 2 : 1
+        case 1: return 2 + Int(roll * 1.4 + c * 1.1)
+        case 2: return 3 + Int(roll * 1.5 + c * 1.6)
+        case 3: return 3 + Int(roll * 1.6 + c * 2.4)
+        case 4: return 4 + Int(c * c * (8 + 26 * big) * (0.4 + roll * 0.9) + roll * 2)
+        default: return 4 + Int(c * c * (12 + 38 * big) * (0.35 + roll) + roll * 3)
+        }
+    }
+
+    /// One building that fits a w × d metre plot.
+    private func building(_ a: inout CityArchitect, w: Float, d: Float, floors n: Int, bucket b: Int, center c: Float) {
+        let shop = input.population > 2500 && a.chance(0.25 + c * 0.7)
+        switch b {
+        case 0: if a.era <= 1, w < 9.5, a.trad != .arid, a.chance(0.7) { a.roundHut(min(w, d) * 0.36) } else { a.farmhouse(w, min(d, 8), floors: n) }
+        case 1: a.medieval(w, d, floors: n, shop: shop)
+        case 2: if input.population < 1500, w > 8 { a.villa(min(w, 11), min(d, 9)) } else { a.townhouse(w, d, floors: n, shop: shop) }
+        case 3: if w > 19, a.chance(0.55) { a.factory(w, d) } else { a.townhouse(w, d, floors: n, shop: shop) }
+        default:
+            if input.population < 3000 { if w > 8, a.chance(0.7) { a.villa(min(w, 13), min(d, 10)) } else { a.townhouse(w, d, floors: n, shop: shop) } }
+            else if n >= 10, w > 17 { a.tower(w, d, floors: n) } else { a.apartment(w, d, floors: min(n, 9), shop: shop) }
+        }
+    }
+
+    private func parcel(_ b: CityBlock, se: Int, grow: Bool, index: Int, rng: inout SplitMix64) {
+        let bk = CitySceneBuilder.bucket(for: se), W = b.halfW * 80, D = b.halfD * 80, P = plot(b.x, b.z, b.halfW, b.halfD, b.yaw), p = SIMD2(b.x, b.z), c = max(0, 1 - simd_length(p) / input.layout.radius)
+        let h0 = hash(index, 7, 1), roll = Float(h0 % 1000) / 1000, big = input.population >= 3000
+        func one(_ body: (inout CityArchitect) -> Void) { var a = arch(era: se, h0); a.f.place(x: b.x, y: level(P), z: b.z, yaw: b.yaw, growing: grow); body(&a); commit(a, at: p, grow: grow) }
+        func local(_ x: Float, _ z: Float) -> SIMD2<Float> { SIMD2(b.x + (x * P.cs + z * P.sn) * cityMetre, b.z + (-x * P.sn + z * P.cs) * cityMetre) }
+        func spot(_ x: Float, _ z: Float, _ y: Float, _ k: Int) { spots.append(Spot(pos: local(x, z), yaw: b.yaw + y, kind: k)) }
+        switch b.kind {
+        case .park, .plaza:
+            add(P, paved: b.kind == .plaza)
+            let green = b.kind == .park
+            if big || bk > 0 { var a = arch(era: se, h0); a.f.place(x: b.x, y: level(P), z: b.z, yaw: b.yaw)
+                if se >= 3 { a.fountain(green ? 2.6 : min(4.2, W * 0.16)) } else { a.well() }; commit(a, at: p, grow: false) }
+            var r = SplitMix64(seed: h0); func q(_ a: Float, _ b: Float) -> Float { a + (b - a) * r.nextFloat() }
+            for k in 0..<(green ? 26 : 6) {
+                let a = green ? q(0, 6.28) : Float(k) / 6 * 6.28, R = green ? q(0.34, 0.98) : 0.86; tree(local(cosf(a) * R * W * 0.48, sinf(a) * R * D * 0.48), street: !green, q(0.75, 1.15), &r)
+            }
+            if green { for _ in 0..<240 { plant(.grass, local(q(-W, W) * 0.5, q(-D, D) * 0.5), q(0.7, 1.3), &r) }; for _ in 0..<14 { plant(.bush, local(q(-W, W) * 0.48, q(-D, D) * 0.48), q(0.7, 1.4), &r) } }
+            for k in 0..<4 { let a = Float(k) * .pi / 2 + 0.78, R = min(W, D) * 0.30, lp = local(sinf(a) * R, cosf(a) * R); if se >= 5, R > 3 || k == 0 { prop(.bench, lp, b.yaw + a + .pi); if k % 2 == 0 || big { spots.append(Spot(pos: lp, yaw: b.yaw + a + .pi, kind: 2)) } } }
+            for k in 0..<5 { let a = Float(k) * 1.26, R = min(W, D) * q(0.36, 0.44); spot(sinf(a) * R, cosf(a) * R, a + .pi, 0); if k < 3 { spot(sinf(a) * R + cosf(a) * 0.9, cosf(a) * R - sinf(a) * 0.9, a - .pi / 2, 1); spot(sinf(a) * R - cosf(a) * 0.1, cosf(a) * R + sinf(a) * 0.1, a + .pi / 2, 1) } }
+        case .market where bk <= 2 || !big:
+            add(P); var r = SplitMix64(seed: h0); let cols = [rgb(0.42, 0.06, 0.04), rgb(0.10, 0.20, 0.10), rgb(0.08, 0.14, 0.26), rgb(0.50, 0.34, 0.08), rgb(0.30, 0.10, 0.20)]
+            let rows = max(1, Int(D / 7)), n = max(2, Int(W / 4.2))
+            for i in 0..<rows { for k in 0..<n where r.nextFloat() < 0.88 {
+                let x = -W / 2 + W * (Float(k) + 0.5) / Float(n), z = -D / 2 + D * (Float(i) + 0.5) / Float(rows), f: Float = i % 2 == 0 ? 0 : .pi
+                prop(se >= 4 ? .stall : .stallOld, local(x, z), b.yaw + f, color: se >= 4 ? cols[Int(r.next() % 5)] : [rgb(0.30, 0.21, 0.13), rgb(0.40, 0.32, 0.21), rgb(0.22, 0.15, 0.09)][Int(r.next() % 3)]); if r.nextFloat() < 0.6 { prop(r.nextFloat() < 0.5 ? .crate : .barrel, local(x + 1.9, z - cosf(f) * 0.9), b.yaw + r.nextFloat()) }
+                spot(x, z - cosf(f) * 1.7, f, 1); if r.nextFloat() < 0.8 { spot(x + 0.4, z + cosf(f) * 1.9, f + .pi, 1) }; if r.nextFloat() < 0.5 { spot(x - 0.7, z + cosf(f) * 2.0, f + .pi + 0.3, 0) }
+            } }
+        case .civic: add(P); one { a in if bk == 0 { a.farmhouse(W * 0.75, D * 0.6, floors: big ? 2 : 1) } else if bk >= 5, a.chance(0.4) { a.apartment(W * 0.9, D * 0.8, floors: 5, shop: false) } else if input.population < 500 { a.villa(min(W, 14), min(D, 10)) } else { a.classical(min(W, 26), min(D, 26), dome: c > 0.5) } }
+        case .temple: add(P); one { a in
+            if se <= 1 { a.stoneCircle(min(W, D) * 0.36) } else if se <= 3 { if a.trad == .arid || a.trad == .tropical { a.stepPyramid(min(W, D) * 0.8) } else { a.classical(min(W, 20), min(D, 24), dome: false) } }
+            else if a.trad == .arid || a.trad == .savanna { a.mosque(W, D) } else if a.trad == .tropical { a.pagoda(W, D) } else { a.church(W, D) } }
+        case .landmark: add(P); one { a in
+            switch bk { case 0: if se <= 1 { a.stoneCircle(min(W, D) * 0.4) } else if a.trad == .arid || a.trad == .tropical { a.stepPyramid(min(W, D) * 0.95) } else { a.classical(W * 0.9, D * 0.95, dome: false) }
+            case 1: a.keep(W, D); case 2: a.classical(W * 0.95, D * 0.95, dome: true); case 3: a.clockTower(min(W, D)); default: if big { a.tower(W * 0.9, D * 0.9, floors: floors(p, bucket: bk, roll: 0.8) + 4, spire: true) } else { a.clockTower(min(W, D)) } } }
+        default:
+            if big, bk >= 3 { add(P); one { a in building(&a, w: W * 0.94, d: D * 0.92, floors: floors(p, bucket: bk, roll: roll), bucket: bk, center: c) }; return }
+            // Smaller houses share the parcel, with yards between them.
+            let cols = big ? max(1, Int(W / (bk >= 2 ? 10 : 8))) : max(1, Int(W / 13)), rows = big ? 2 : max(1, Int(D / 13)), cw = W / Float(cols), cd = D / Float(rows)
+            for i in 0..<cols { for j in 0..<rows {
+                var a = arch(era: se, hash(index, i, j + 10)); if !big, a.chance(0.18) { continue }
+                let w = big ? cw * 0.99 : min(cw * 0.72, a.r(6.5, 9.5)), d = min(cd * (big ? 0.86 : 0.66), a.r(7, 11)), q = local(-W / 2 + (Float(i) + 0.5) * cw + (big ? 0 : a.r(-1, 1)), -D / 2 + (Float(j) + 0.5) * cd), yaw = b.yaw + (j == 0 && rows > 1 ? .pi : 0) + (big ? 0 : a.r(-0.22, 0.22))
+                let pl = plot(q.x, q.y, w / 2 * cityMetre, d / 2 * cityMetre, yaw); add(pl); a.f.place(x: q.x, y: level(pl), z: q.y, yaw: yaw, growing: grow)
+                building(&a, w: w, d: d, floors: floors(q, bucket: bk, roll: a.r()), bucket: bk, center: c); commit(a, at: q, grow: grow)
+                if !big { var r = SplitMix64(seed: h0 &+ UInt64(i * 7 + j)); let e = local(-W / 2 + (Float(i) + 0.95) * cw, -D / 2 + (Float(j) + 0.2) * cd); if r.nextFloat() < 0.6, roadDistance(e) > 0.05 { tree(e, street: false, 0.6 + 0.3 * r.nextFloat(), &r) }; spot(-W / 2 + (Float(i) + 0.5) * cw, -D / 2 + (Float(j) + 0.98) * cd, 0, r.nextFloat() < 0.5 ? 0 : 1)
+                    if r.nextFloat() < 0.5 { prop([.barrel, .crate, .cart][Int(r.next() % (se >= 3 && se < 10 ? 3 : 2))], local(-W / 2 + (Float(i) + 0.12) * cw, -D / 2 + (Float(j) + 0.85) * cd), r.nextFloat() * 6) } }
+            } }
+        }
+    }
+
+    /// Continuous street fronts between the saved parcels.
+    private func infill(streetLevel: [Int], rng: inout SplitMix64) {
+        let l = input.layout, dev = input.development, pop = input.population; guard pop >= 500 else { return }
+        let density: Float = pop < 3000 ? 0.30 + 0.35 * Float((pop - 500) / 2500) : min(1, 0.80 + 0.16 * Float(log10(pop / 3000)))
+        let order = l.streets.indices.sorted { (l.streets[$0].kind == 2 ? 0 : 1, $0) < (l.streets[$1].kind == 2 ? 0 : 1, $1) }
+        for si in order { let s = l.streets[si], h = s.width * roadScale * 0.5; guard s.length > 0.2 else { continue }
+            for side in [Float(1), -1] {
+                var t: Float = 0.06, k = 0
+                while t < s.length - 0.06 {
+                    k += 1; let key = hash(si, k, side > 0 ? 1 : 2); var r = SplitMix64(seed: key)
+                    let (q0, _) = s.sample(t / s.length), c = max(0, 1 - simd_length(q0) / l.radius), variant = r.nextFloat()
+                    func era(_ d: Double) -> Int { min(TechTree.eras.count - 1, max(l.foundingEra, Int(floor(d + 0.25 - 0.75 * Double(variant))))) }
+                    // Old fabric survives into later ages, less so downtown.
+                    let keepOld = r.nextFloat(), older = Int(r.next() % 3)
+                    func styled(_ d: Double) -> Int { let e = era(d); if e >= 10, keepOld < 0.52 - c * 0.42 { return max(min(6 + older, e), l.foundingEra) }; if e >= 6, e < 10, keepOld < 0.22 { return max(4, l.foundingEra) }; return e }
+                    let se = styled(dev), b = CitySceneBuilder.bucket(for: se), grow = input.previousDevelopment.map { CitySceneBuilder.bucket(for: styled($0)) != b } ?? false
+                    var w: Float, d: Float
+                    switch b { case 0: w = 7 + r.nextFloat() * 3; d = 8; case 1: w = 6 + r.nextFloat() * 4; d = 9 + r.nextFloat() * 3; case 2: w = 7.5 + r.nextFloat() * 6; d = 11 + r.nextFloat() * 3; case 3: w = 9 + r.nextFloat() * 14; d = 13 + r.nextFloat() * 4
+                    default: w = 15 + r.nextFloat() * (10 + 10 * c); d = 15 + r.nextFloat() * 7 }
+                    if pop < 3000 { w = min(w, 11); d = min(d, 10) }
+                    let gap: Float = b == 0 || pop < 3000 ? 3 + r.nextFloat() * 5 : (b >= 4 ? 1.5 + r.nextFloat() * 4 : 0.04)
+                    if r.nextFloat() > density * (0.62 + 0.5 * min(1, c * 1.8)) { t += (w + gap) * cityMetre * 0.6; continue }
+                    var done = false
+                    for shrink in [Float(1), 0.72, 0.5] {
+                        let W = max(5.5, w * (shrink == 1 ? 1 : shrink + 0.1)), D = max(6.5, d * shrink), mid = t + W * 0.5 * cityMetre; if mid > s.length - 0.04 { break }
+                        let (p, tan) = s.sample(mid / s.length), n = SIMD2(-tan.y, tan.x) * side, set = h + sidewalk + (pop < 3000 ? 1.5 * cityMetre : 0.012), q = p + n * (set + D * 0.5 * cityMetre), yaw = atan2f(-n.x, -n.y)
+                        let P = plot(q.x, q.y, W * 0.5 * cityMetre, D * 0.5 * cityMetre, yaw), (ax, az) = axes(P)
+                        if simd_length(q) > l.radius * 1.04 || inWater(q, margin: 0.22) || !free(P) { continue }
+                        var ok = true
+                        for (u, v) in [(Float(-1), Float(1)), (0, 1), (1, 1), (-1, -1), (0, -1), (1, -1), (1, 0), (-1, 0)] where roadDistance(q + ax * P.h.x * u + az * P.h.y * v) < sidewalk * 0.72 { ok = false; break }
+                        if !ok { continue }
+                        add(P); var a = arch(era: se, key); a.f.place(x: q.x, y: level(P), z: q.y, yaw: yaw, growing: grow)
+                        building(&a, w: W, d: D, floors: floors(q, bucket: b, roll: a.r()), bucket: b, center: c); commit(a, at: q, grow: grow)
+                        t += (W + gap) * cityMetre; done = true; break
+                    }
+                    if !done { t += 0.07 }
+                }
+            }
+        }
+    }
+
+    // MARK: Streets
+
+    private func prop(_ k: CityProp, _ p: SIMD2<Float>, _ yaw: Float, scale: Float = 1, color: SIMD3<Float> = rgb(0.5, 0.5, 0.5)) {
+        props[k.rawValue].append(CityPropInstance(posScale: SIMD4(p.x, ground.height(p), p.y, scale * cityMetre), rot: SIMD4(cosf(yaw), sinf(yaw), 0, 0), color: SIMD4(color, 1)))
+    }
+    static let paints = [rgb(0.55, 0.56, 0.57), rgb(0.02, 0.02, 0.022), rgb(0.62, 0.62, 0.60), rgb(0.12, 0.125, 0.13), rgb(0.28, 0.02, 0.018), rgb(0.02, 0.06, 0.18), rgb(0.60, 0.60, 0.58), rgb(0.05, 0.075, 0.06), rgb(0.22, 0.20, 0.17)]
+
+    private func streetFurniture(streetLevel: [Int], paved: Bool, rng: inout SplitMix64) {
+        let l = input.layout, dev = input.development, big = input.population >= 3000, lampKind: CityProp? = dev >= 10.6 ? .lampModern : dev >= 7.2 ? .lampOld : (big || input.population > 900) && dev >= 1 ? .lampTorch : nil
+        for (si, s) in l.streets.enumerated() where s.length > 0.3 {
+            var standing: [SIMD2<Float>] = []
+            let h = s.width * roadScale * 0.5, main = s.kind >= 2, step: Float = (lampKind == .lampModern ? 27 : 19) * cityMetre
+            if let lk = lampKind, main || dev >= 9 || s.kind == 1 {
+                var t = step * 0.5, k = 0
+                while t < s.length { let (p, tan) = s.sample(t / s.length), sd: Float = k % 2 == 0 ? 1 : -1, n = SIMD2(-tan.y, tan.x) * sd, q = p + n * (h + 0.013); t += step; k += 1
+                    if roadDistance(q) < 0.008 || inWater(q, margin: 0) || insidePlot(q) { continue }
+                    prop(lk, q, atan2f(-n.x, -n.y)); standing.append(q); let head = q - n * (lk == .lampModern ? 0.042 : 0); lamps.append(SIMD4(head.x, head.y, lk == .lampModern ? 1.0 : lk == .lampOld ? 0.55 : 0.4, 0)) }
+            }
+            // Street trees, benches, bins and parked cars.
+            if big, dev >= 6 { var t: Float = 0.12 + rng.nextFloat() * 0.1; let leafy = main || rng.nextFloat() < 0.6
+                while t < s.length { let (p, tan) = s.sample(t / s.length); for sd in [Float(1), -1] { let n = SIMD2(-tan.y, tan.x) * sd, q = p + n * (h + 0.017), roll = rng.nextFloat()
+                    if roadDistance(q) < 0.012 || inWater(q, margin: 0) || insidePlot(q) { continue }
+                    if roll < 0.90 { standing.append(q) }; if leafy, roll < 0.72 { tree(q, street: true, 0.62 + 0.3 * rng.nextFloat(), &rng) } else if roll < 0.80, dev >= 9 { prop(.bin, q, 0) } else if roll < 0.90, dev >= 8 { let y = atan2f(-n.x, -n.y); prop(.bench, q + n * 0.012, y); spots.append(Spot(pos: q + n * 0.012, yaw: y, kind: 2)) } }
+                    t += (9 + 5 * rng.nextFloat()) * cityMetre } }
+            if dev >= 9.6, streetLevel[si] == 2, s.width * roadScale > 0.11 || !main { var t: Float = 0.2; while t < s.length - 0.2 { let (p, tan) = s.sample(t / s.length); t += (6.6 + 4 * rng.nextFloat()) * cityMetre; let sd: Float = rng.nextFloat() < 0.5 ? 1 : -1; if rng.nextFloat() > (big ? 0.42 : 0.12) { continue }
+                let n = SIMD2(-tan.y, tan.x) * sd, q = p + n * (h + 0.004); if roadDistance(q) < -0.004 || standing.contains(where: { simd_distance($0, q) < 0.075 }) { continue }; standing.append(q)
+                let kinds: [CityProp] = dev < 10.9 ? [.oldCar] : [.sedan, .hatch, .suv, .sedan, .van, .hatch]; let f = tan * (sd > 0 ? -1 : 1); prop(kinds[Int(rng.next() % UInt64(kinds.count))], q, atan2f(f.x, f.y), color: Self.paints[Int(rng.next() % UInt64(Self.paints.count))]) } }
+            if dev < 9.6, dev >= 1.5, rng.nextFloat() < 0.5 { let (p, tan) = s.sample(rng.nextFloat()), n = SIMD2(-tan.y, tan.x), q = p + n * (h + 0.03); if roadDistance(q) > 0.02, !insidePlot(q) { prop(.cart, q, atan2f(tan.x, tan.y)) } }
+            // People who linger on the pavement.
+            var t: Float = 0.1; while t < s.length { let (p, tan) = s.sample(t / s.length), n = SIMD2(-tan.y, tan.x) * (rng.nextFloat() < 0.5 ? 1 : -1), q = p + n * (h + sidewalk * 0.78); t += (big ? 11 : 26) * cityMetre * (0.6 + rng.nextFloat()); if roadDistance(q) < 0.02 || insidePlot(q) || inWater(q, margin: 0) { continue }
+                let y = atan2f(-n.x, -n.y); if rng.nextFloat() < 0.55 { let o = SIMD2(tan.x, tan.y) * 0.011, a = atan2f(o.x, o.y); spots.append(Spot(pos: q - o, yaw: a + 0.15, kind: 1)); spots.append(Spot(pos: q + o, yaw: a + .pi - 0.1, kind: 1)); if rng.nextFloat() < 0.35 { spots.append(Spot(pos: q + n * 0.014, yaw: y, kind: 0)) } } else { spots.append(Spot(pos: q, yaw: y + rng.nextFloat() - 0.5, kind: 0)) } }
+        }
+    }
+    func insidePlot(_ q: SIMD2<Float>, margin: Float = 0.006) -> Bool {
+        let p = Plot(c: q, h: SIMD2(margin, margin), cs: 1, sn: 0); return !free(p)
+    }
+
+    // MARK: Nature
+
+    private func plant(_ k: CityTreeKind, _ p: SIMD2<Float>, _ s: Float, _ r: inout SplitMix64) {
+        let a = r.nextFloat() * 6.2832; trees[k.rawValue].append(CityTreeInstance(posScale: SIMD4(p.x, ground.height(p), p.y, s * cityMetre), rot: SIMD4(cosf(a), sinf(a), r.nextFloat(), r.nextFloat())))
+    }
+    private func tree(_ p: SIMD2<Float>, street: Bool, _ s: Float, _ r: inout SplitMix64) {
+        let v = r.nextFloat(); let k: CityTreeKind
+        switch input.layout.biome {
+        case .desert: k = .palm
+        case .savanna: k = v < 0.7 ? .acacia : .palm
+        case .rainforest: k = v < 0.5 ? .palm : .broadC
+        case .borealForest, .tundra, .alpine: k = v < (street ? 0.5 : 0.85) ? .firB : .broadA
+        case .iceCap, .seaIce: return
+        default: k = v < 0.4 ? .broadA : v < 0.75 ? .broadB : .broadC
+        }
+        plant(k, p, k.rawValue >= CityTreeKind.palm.rawValue ? s * 1.15 : s, &r)
+    }
+    private func nature(rng: inout SplitMix64) {
+        let l = input.layout, R = l.radius, built = l.builtExtentFraction * R, city = input.population >= 3000
+        // Gardens and courtyards behind the street fronts.
+        for _ in 0..<Int(R * R * (city ? 26 : 12)) { let a = rng.nextFloat() * 6.2832, q = SIMD2(cosf(a), sinf(a)) * R * sqrtf(rng.nextFloat()); if roadDistance(q) < 0.09 || insidePlot(q, margin: 0.055) || inWater(q, margin: 0.05) { continue }; if rng.nextFloat() < 0.6 { tree(q, street: false, 0.6 + 0.4 * rng.nextFloat(), &rng) } else { plant(.bush, q, 0.7 + rng.nextFloat() * 0.8, &rng) } }
+        let kinds: [(CityTreeKind, Float)], cover: Float
+        switch l.biome {
+        case .desert: kinds = [(.bush, 0.8), (.palm, 0.2)]; cover = 0.10
+        case .savanna: kinds = [(.acacia, 0.55), (.bush, 0.45)]; cover = 0.20
+        case .rainforest: kinds = [(.broadC, 0.5), (.broadB, 0.25), (.palm, 0.25)]; cover = 1
+        case .borealForest: kinds = [(.firA, 0.6), (.firB, 0.32), (.broadA, 0.08)]; cover = 0.95
+        case .alpine: kinds = [(.firA, 0.6), (.firB, 0.4)]; cover = 0.45
+        case .tundra: kinds = [(.bush, 0.75), (.firB, 0.25)]; cover = 0.12
+        case .temperateForest: kinds = [(.broadA, 0.34), (.broadB, 0.30), (.broadC, 0.20), (.firA, 0.16)]; cover = 0.85
+        case .iceCap, .seaIce, .ocean: kinds = []; cover = 0
+        case .grassland: kinds = [(.broadA, 0.45), (.broadB, 0.25), (.bush, 0.30)]; cover = 0.32
+        }
+        if !kinds.isEmpty {
+            for i in 0..<9000 {
+                let u = rng.nextFloat(), rr = built * 0.9 + (R * 4.2 + 6) * powf(u, 1.5), a = rng.nextFloat() * 6.2832, q = SIMD2(cosf(a), sinf(a)) * rr, roll = rng.nextFloat(), size = rng.nextFloat(), pickv = rng.nextFloat()
+                let wood = CityGround.noise(q * 0.42 + 9) * 0.65 + CityGround.noise(q * 1.3 + 31) * 0.35
+                if wood < 1 - cover * 0.86 + (rr < R * 1.15 ? 0.16 : 0) || roll > 0.25 + cover { continue }
+                if roadDistance(q) < 0.07 || inWater(q, margin: 0.08) || l.nearFarm(q.x, q.y, margin: 0.06) || insidePlot(q, margin: 0.05) || ground.height(q) > 3.2 { continue }
+                var x = pickv, k = kinds[0].0; for (kk, p) in kinds { if x < p { k = kk; break }; x -= p }
+                plant(k, q, (0.75 + 0.55 * size) * (rr > R * 2.4 ? 1.25 : 1), &rng); _ = i
+            }
+        }
+        if ![Biome.desert, .iceCap, .seaIce].contains(l.biome) { let n = city ? 2500 : 5000
+            for _ in 0..<n { let a = rng.nextFloat() * 6.2832, q = SIMD2(cosf(a), sinf(a)) * (city ? R : built * 1.5) * sqrtf(rng.nextFloat()); if roadDistance(q) < 0.045 || insidePlot(q, margin: 0.03) || inWater(q, margin: 0.02) { continue }; plant(.grass, q, 0.7 + rng.nextFloat(), &rng) } }
+    }
+
+    // MARK: Fields
+
+    /// Ploughed plots with real rows of whatever this settlement grows, in the state the season leaves them.
+    private func farms() {
+        let l = input.layout; guard !l.farms.isEmpty else { return }; let m = 1 / cityMetre, k = min(1, max(0, input.seasonStrength))
+        func lin(_ c: SIMD3<Float>) -> SIMD3<Float> { SIMD3(powf(c.x, 2.2), powf(c.y, 2.2), powf(c.z, 2.2)) }
+        func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a + (b - a) * t }
+        for (fi, f) in l.farms.enumerated() {
+            let P = plot(f.x, f.z, f.halfW, f.halfD, f.yaw), (ax, az) = axes(P), W = f.halfW * m, D = f.halfD * m, look = CitySceneBuilder.cropLook(l.crops.isEmpty ? "Wheat" : l.crops[f.crop % l.crops.count]); var r = SplitMix64(seed: hash(fi, 77, 3))
+            func at(_ x: Float, _ z: Float) -> SIMD2<Float> { P.c + ax * (x * cityMetre) + az * (z * cityMetre) }
+            var a = arch(era: 5, hash(fi, 9, 9)); let y0 = ground.height(P.c); a.f.place(x: f.x, y: y0, z: f.z, yaw: f.yaw); func h(_ x: Float, _ z: Float) -> Float { (ground.height(at(x, z)) - y0) * m }
+            var grow: Float = 1, col = lin(look.row), ear = lin(look.accent); let green = rgb(0.10, 0.20, 0.035)
+            switch input.season { case .winter: grow = look.hardy ? 0.28 : 0; col = mix(col, green * 0.8, 0.7); case .spring: grow = 0.55; col = mix(col, green, 0.45 + 0.4 * k); ear = mix(ear, green, 0.6); case .autumn: col = mix(col, rgb(0.42, 0.29, 0.09), 0.35 * k); default: break }
+            // Soil, following the land, with a trodden edge.
+            let soil = rgb(0.105, 0.070, 0.042), nx = max(2, Int(W * 2 / 3)), nz = max(2, Int(D * 2 / 3))
+            for i in 0..<nx { for j in 0..<nz { let x0 = -W + 2 * W * Float(i) / Float(nx), x1 = -W + 2 * W * Float(i + 1) / Float(nx), z0 = -D + 2 * D * Float(j) / Float(nz), z1 = -D + 2 * D * Float(j + 1) / Float(nz)
+                func p(_ x: Float, _ z: Float) -> SIMD3<Float> { SIMD3(x, h(x, z) + 0.10, z) }; a.f.tri(p(x0, z0), p(x0, z1), p(x1, z0), Mat.soil, soil, hint: SIMD3(0, 1, 0)); a.f.tri(p(x1, z0), p(x0, z1), p(x1, z1), Mat.soil, soil, hint: SIMD3(0, 1, 0)) } }
+            // Ridges between the furrows.
+            let ridge: Float = 0.67; var rx = -W + 0.6; while rx < W - 0.5 { for j in 0..<nz { let z0 = -D + 2 * D * Float(j) / Float(nz), z1 = -D + 2 * D * Float(j + 1) / Float(nz), a0 = h(rx, z0) + 0.09, a1 = h(rx, z1) + 0.09
+                for sg in [Float(-1), 1] { a.f.quad(SIMD3(rx + sg * 0.22, a0, z0), SIMD3(rx + sg * 0.22, a1, z1), SIMD3(rx, a1 + 0.13, z1), SIMD3(rx, a0 + 0.13, z0), Mat.soil, soil * 1.12, hint: SIMD3(sg, 1.2, 0)) } }; rx += ridge * 1.0 }
+            let shed = f.variant > 0.60 && W > 5 && D > 5
+            if f.fence || shed { let wood = rgb(0.21, 0.155, 0.10), e: Float = 0.7
+                func line(_ x0: Float, _ z0: Float, _ x1: Float, _ z1: Float) { let L = hypotf(x1 - x0, z1 - z0), n = max(1, Int(L / 2.6)); var q = SIMD3<Float>.zero
+                    for i in 0...n { let t = Float(i) / Float(n), x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t, y = h(x, z); a.f.box(x - 0.07, x + 0.07, y - 0.3, y + 1.15 + 0.08 * a.r(), z - 0.07, z + 0.07, Mat.weathered, wood); let c = SIMD3(x, y, z); if i > 0 { for dy in [Float(0.45), 0.95] { a.f.beam(q + SIMD3(0, dy, 0), c + SIMD3(0, dy + 0.05 * (a.r() - 0.5), 0), 0.08, Mat.weathered, wood) } }; q = c } }
+                if f.fence { line(-W - e, -D - e, W + e, -D - e); line(W + e, -D - e, W + e, D + e); line(-W - e, D + e, -1.6, D + e); line(1.6, D + e, W + e, D + e); line(-W - e, -D - e, -W - e, D + e) } }
+            if shed { let sx = W - 3, sz = -D + 2.6, y = max(h(sx - 2, sz), h(sx + 2, sz)); a.f.box(sx - 2.4, sx + 2.4, y - 1, y + 2.5, sz - 1.7, sz + 1.7, Mat.weathered, rgb(0.23, 0.16, 0.10)); a.f.gable(4.8, 3.4, y + 2.5, 1.5, over: 0.4, alongX: true, input.development >= 9 ? Mat.iron : Mat.thatch, input.development >= 9 ? rgb(0.20, 0.17, 0.15) : rgb(0.36, 0.27, 0.12), wall: Mat.weathered, wallCol: rgb(0.23, 0.16, 0.10), seed: 0.3, cx: sx, cz: sz); a.f.box(sx - 0.7, sx + 0.7, y - 0.2, y + 2, sz + 1.68, sz + 1.76, Mat.planks, rgb(0.10, 0.065, 0.04)) }
+            commit(a, at: P.c, grow: false)
+            func clear(_ x: Float, _ z: Float, _ e: Float) -> Bool { abs(x) < W - e && abs(z) < D - e && !(shed && x > W - 6.2 && z < -D + 5.4) }
+            func crop(_ kind: CityTreeKind, _ step: Float, _ scale: Float, _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ blend: Float) {
+                var x = -W + step * 0.5 + 0.2; while x < W { var z = -D + step * 0.5 + 0.2; while z < D { defer { z += step }; if !clear(x, z, step * 0.45) { continue }
+                    let q = at(x, z), n = CityGround.noise(q * 9) * 0.6 + r.nextFloat() * 0.4, c = simd_clamp(mix(a, b, n * blend) * (0.85 + 0.3 * n), SIMD3(repeating: 0), SIMD3(repeating: 1)) * 255, pk = Float(Int(c.x) << 16 | Int(c.y) << 8 | Int(c.z)), turn: Float = r.nextFloat() < 0.5 ? 1 : -1
+                    trees[kind.rawValue].append(CityTreeInstance(posScale: SIMD4(q.x, ground.height(q) + 0.10 * cityMetre, q.y, scale * (0.92 + 0.16 * r.nextFloat()) * cityMetre), rot: SIMD4(P.cs * turn, P.sn * turn, pk, r.nextFloat()))) }; x += step } }
+            func orchard(_ kind: CityTreeKind, _ step: Float, _ s: Float) { var x = -W + step * 0.6; while x < W { var z = -D + step * 0.6; while z < D { if clear(x, z, 1.2) { plant(kind, at(x + r.nextFloat() * 0.5, z + r.nextFloat() * 0.5), s * (0.85 + 0.3 * r.nextFloat()), &r) }; z += step }; x += step } }
+            switch look.style {
+            case 3: orchard(.broadB, 5.0, 0.42)
+            case 4: orchard(.palm, 6.0, 0.95)
+            case _ where grow == 0: break
+            case 5: crop(.grain, 3.6, 2.0 * max(0.35, grow), green * 1.1, col, 0.8)
+            case 6, 0: crop(.grain, 1.9, max(0.3, look.height * 11 * grow), col, ear, 0.9)
+            case 2: crop(.grain, 1.7, 0.8 * grow, green * 1.2, ear, input.season == .summer ? 0.7 : 0.1)
+            case 8: crop(.leafy, 3.4, 1.9, green * 0.9, col, 0.7)
+            default: crop(.leafy, 2.0, 0.65 + 0.5 * grow, green, col, 0.7)
+            }
+        }
+    }
+
+    // MARK: Railway and station
+
+    private func onRailway(_ p: Plot) -> Bool {
+        guard let r = railway else { return false }; let q = Plot(c: r.origin, h: SIMD2(r.half, 0.09), cs: r.dir.x, sn: -r.dir.y); return overlaps(p, q)
+    }
+    private func buildRailway(_ b: CityBlock, modern: Bool) {
+        let r = CityRailway(station: b, radius: input.layout.radius, ground: ground); railway = r; let seg: Float = 0.2, n = Int(r.half * 2 / seg), m = 1 / cityMetre
+        for i in 0..<n {
+            let s0 = -r.half + Float(i) * seg, p = r.origin + r.dir * s0, q = p + r.dir * seg, mid = (p + q) * 0.5, base = min(ground.height(p), ground.height(q)), wet = inWater(mid, margin: 0)
+            if simd_length(mid) < input.layout.radius * 1.3 { add(plot(mid.x, mid.y, seg * 0.5, 0.09, b.yaw), paved: false) }
+            var a = arch(era: 10, UInt64(i)); a.f.place(x: p.x, y: base, z: p.y, yaw: b.yaw)
+            let cross = !wet && min(roadDistance(p + r.dir * seg * 0.25), roadDistance(mid), roadDistance(q - r.dir * seg * 0.25)) < 0.03
+            a.track(seg * m, (r.height(s0) - base) * m, (r.height(s0 + seg) - base) * m, ground: ((ground.height(p) - base) * m, (ground.height(q) - base) * m), modern: modern, crossing: cross, water: wet, mast: i % 5 == 0); commit(a, at: mid, grow: false)
+        }
+    }
+    private func buildStation(_ b: CityBlock, modern: Bool) {
+        guard let rl = railway else { return }; let P = plot(b.x, b.z, b.halfW, b.halfD, b.yaw), wet = inWater(P.c, margin: 0.2), y = wet ? max(level(P), 0.012) : level(P), tz = (b.halfD + 0.20) / cityMetre, ry = (rl.height(0) - y) / cityMetre, len: Float = 70
+        let Q = Plot(c: rl.origin - axes(P).1 * 0.12, h: SIMD2(len * 0.5 * cityMetre, 0.07), cs: P.cs, sn: P.sn); add(Q, paved: false)
+        var a = arch(era: 9, hash(3, 11, 5)); a.f.place(x: b.x, y: y, z: b.z, yaw: b.yaw); a.station(b.halfW * 80, b.halfD * 80, tz: tz, rail: ry, platform: len, modern: modern)
+        if wet { let w = b.halfW * 80, d = b.halfD * 80; a.f.box(-w * 0.75, w * 0.75, -4, 0.05, -d * 0.62 - 26, tz - 5.6, Mat.concreteWorn, rgb(0.30, 0.29, 0.27), top: Mat.pavers, topCol: rgb(0.34, 0.32, 0.29)) }     // stands on a quay
+        commit(a, at: P.c, grow: false)
+        for k in -2...2 { let q = rl.origin + rl.dir * Float(k) * 0.32 - axes(P).1 * 0.09; lamps.append(SIMD4(q.x, q.y, modern ? 1.0 : 0.5, 0)) }
+        var r = SplitMix64(seed: hash(5, 17, 2)); for k in 0..<16 { let x = (Float(k) - 7.5) * 3.6 + r.nextFloat() * 2, z = tz - 2.9 - r.nextFloat() * 1.0, p = SIMD2(b.x + (x * P.cs + z * P.sn) * cityMetre, b.z + (-x * P.sn + z * P.cs) * cityMetre)
+            spots.append(Spot(pos: p, yaw: b.yaw + (r.nextFloat() - 0.5) * 2.4, kind: k % 3 == 0 ? 1 : 0, lift: y + (ry + 0.92) * cityMetre - ground.height(p))) }
+    }
+
+    // MARK: Older models
+
+    private func legacy(_ b: CityBlock, _ body: (inout CityMeshBuilder, Float) -> Void) {
+        var mb = CityMeshBuilder(capacity: 8000); body(&mb, ground.height(SIMD2(b.x, b.z)) + 0.006); CitySceneBuilder.transformRange(&mb, from: 0, yaw: b.yaw, tx: b.x, tz: b.z)
+        cells[cell(SIMD2(b.x, b.z)) / 2, default: []] += convert(mb.vertices)
+    }
+    /// Gives the older flat-coloured models a scanned material that suits their colour.
+    static func classify(_ c: SIMD3<Float>) -> (Float, SIMD3<Float>) {
+        let lin = SIMD3(powf(max(c.x, 0), 2.2), powf(max(c.y, 0), 2.2), powf(max(c.z, 0), 2.2)), mx = max(c.x, c.y, c.z), mn = min(c.x, c.y, c.z), sat = (mx - mn) / max(mx, 0.01), l = lin
+        let warm = c.x >= c.y && c.y >= c.z, green = c.y > c.x * 1.06 && c.y > c.z * 1.06, blue = c.z > c.x * 1.12
+        func near(_ p: SIMD3<Float>) -> Bool { simd_distance(p, c) < 0.03 }
+        if near(CityPalette.thatch) || near(CityPalette.thatchDark) { return (Float(Mat.thatch), l) }
+        if near(CityPalette.glassBlue) || near(CityPalette.glassTeal) || near(CityPalette.glassDark) || near(CityPalette.glassLight) || near(CityPalette.glassWarm) { return (Float(Mat.glass), l * 0.5) }
+        if near(CityPalette.brick) || near(CityPalette.brickDark) { return (Float(Mat.brick), l) }
+        if near(CityPalette.clayRoof) || near(CityPalette.terracotta) || near(CityPalette.roofRed) { return (Float(Mat.clayTiles), l) }
+        if near(CityPalette.steel) || near(CityPalette.steelDark) { return (Float(Mat.metalPlate), l) }
+        if near(CityPalette.asphalt) || near(CityPalette.asphaltLight) { return (Float(Mat.asphalt), l) }
+        if near(CityPalette.sand) || near(CityPalette.sandBeach) || near(CityPalette.sandDark) { return (Float(Mat.sand), l) }
+        if green { return (Float(mx < 0.62 ? Mat.foliage : Mat.paint), l * 0.8) }
+        if warm, sat > 0.30, mx < 0.62 { return (Float(Mat.planks), l) }
+        if sat < 0.14 { return (Float(mx > 0.80 ? Mat.stucco : mx < 0.2 ? Mat.paint : Mat.concreteWorn), l * (mx > 0.80 ? 0.72 : 1)) }
+        if blue { return (Float(Mat.paint), l) }
+        return (Float(warm && sat < 0.35 ? Mat.stucco : Mat.paint), l)
+    }
+    private func convert(_ v: [CitySceneVertex]) -> [CityVertex] { Self.convert(v, &legacyCache) }
+    static func convert(_ v: [CitySceneVertex], _ cache: inout [SIMD3<Float>: (Float, SIMD4<Float>)]) -> [CityVertex] {
+        var out: [CityVertex] = []; out.reserveCapacity(v.count); var last = SIMD3<Float>(repeating: -9), hit: (Float, SIMD4<Float>) = (0, .zero)
+        for q in v {
+            let c = SIMD3(q.color.x, q.color.y, q.color.z)
+            if c != last { last = c; if let h = cache[c] { hit = h } else { let (m, l) = classify(c); hit = (m, SIMD4(l, 0)); cache[c] = hit } }
+            var m = hit.0, k = hit.1
+            if q.color.w < -0.5 { m = Float(Mat.water) } else if q.color.w > 0.35 { m = Float(Mat.emissive); k.w = q.color.w * 1.1 }
+            out.append(CityVertex(pos: q.pos, normal: SIMD4(q.normal.x, q.normal.y, q.normal.z, m), color: k, uv: .zero))
+        }
+        return out
+    }
+}
+
+/// Height of the land, shared by the terrain mesh and everything standing on it.
+final class CityGround {
+    let axis: [Float], h: [Float], outward: SIMD2<Float>
+    private let core: Float, coreStep: Float, coreN: Int, side: Int
+
+    static func hash(_ x: Float, _ y: Float) -> Float { let a = sinf(x * 127.1 + y * 311.7) * 43758.547; return a - floorf(a) }
+    static func noise(_ p: SIMD2<Float>) -> Float {
+        let i = SIMD2(floorf(p.x), floorf(p.y)), f = p - i, u = f * f * (3 - 2 * f), a = hash(i.x, i.y), b = hash(i.x + 1, i.y), c = hash(i.x, i.y + 1), d = hash(i.x + 1, i.y + 1)
+        return (a + (b - a) * u.x) + ((c + (d - c) * u.x) - (a + (b - a) * u.x)) * u.y
+    }
+    static func ridged(_ p: SIMD2<Float>) -> Float { var q = p, a: Float = 0.55, s: Float = 0; for _ in 0..<6 { let n = 1 - abs(noise(q) * 2 - 1); s += n * n * a; q = SIMD2(q.x * 1.7 - q.y * 1.1, q.x * 1.1 + q.y * 1.7) + 7.7; a *= 0.48 }; return s }
+
+    init(_ l: CityMapLayout, development: Double) {
+        outward = [SIMD2<Float>(0, 1), SIMD2(1, 0), SIMD2(0, -1), SIMD2(-1, 0)][((l.waterSide % 4) + 4) % 4]
+        core = l.radius * 1.2 + 0.5; coreN = 230; coreStep = core * 2 / Float(coreN)
+        var ax: [Float] = [], far: [Float] = []; var s = coreStep, x = core
+        while x < 420 { s *= 1.085; x += s; far.append(x) }
+        ax = far.reversed().map { -$0 }; side = far.count; for i in 0...coreN { ax.append(-core + Float(i) * coreStep) }; ax += far; axis = ax
+        let n = ax.count, o = outward, R = l.radius; var out = [Float](repeating: 0, count: n * n)
+        let peaks = l.mountains.enumerated().map { (i, m) -> (SIMD2<Float>, Float, Float) in
+            var d = SIMD2(m.dirX, m.dirZ); let len = simd_length(d); d = len > 0.01 ? d / len : SIMD2(0, -1)
+            return (d * (R * 1.5 + m.radius * 2.6 + 2.5 + Float(i) * 1.6), (2.6 + 5.5 * m.elevation), m.radius * 1.4 + 3.2) }
+        let hilly = CitySceneBuilder.terrainHilliness(l), sd = Float(l.seed & 1023) * 0.37
+        out.withUnsafeMutableBufferPointer { buf in
+            let b = UnsafeMutableBufferPointer(rebasing: buf[...])
+            DispatchQueue.concurrentPerform(iterations: n) { iz in for ix in 0..<n {
+                let p = SIMD2(ax[ix], ax[iz]), r = simd_length(p); var h = abs(p.x) < 60 && abs(p.y) < 60 ? CitySceneBuilder.terrainHeight(x: p.x, z: p.y, layout: l) : 0
+                if r > R * 1.12 {
+                    let e = min(1, max(0, (r - R * 1.12) / (R * 1.6))), k = e * e * (3 - 2 * e); var land: Float = 1
+                    if l.waterKind > 0 { let d = simd_dot(p, o); if l.waterKind == 2 { land = min(1, max(0, (l.shoreDistance - 0.3 - d) / 3)) } else { let far = d - (l.shoreDistance + 0.8 + l.riverWidth); land = d < l.shoreDistance ? min(1, (l.shoreDistance - 0.1 - d) / 2) : min(1, max(0, (far - 0.6) / 4)) }; land = max(0, land) }
+                    var clear: Float = 1; for f in l.farms { let d = simd_distance(p, SIMD2(f.x, f.z)) - max(f.halfW, f.halfD) * 1.4; clear = min(clear, min(1, max(0, d / 1.5))) }; for i in l.airportBlocks where i < l.blocks.count { let a = l.blocks[i]; clear = min(clear, min(1, max(0, (simd_distance(p, SIMD2(a.x, a.z)) - max(a.halfW, a.halfD) * 1.3) / 2.5))) }
+                    let roll = Self.noise(p * 0.11 + sd) * 0.62 + Self.noise(p * 0.27 + sd * 2) * 0.28 + Self.noise(p * 0.8 + sd) * 0.10
+                    h += k * land * clear * max(0, roll - 0.30) * (1.5 + 4.2 * hilly) * min(1.6, 0.6 + r / 60)
+                    for (c, H, rad) in peaks { let d = simd_distance(p, c) / (rad * 1.9); if d < 1 { let g = (1 - d * d); h += land * clear * k * H * g * g * (0.30 + 0.95 * Self.ridged(p * 0.32 + sd)) } }
+                }
+                if l.waterKind > 0 { let d = simd_dot(p, o) - l.shoreDistance - 0.45; if d > 0, l.waterKind == 2 || d < l.riverWidth + 0.35 { h = -0.05 } }
+                b[iz * n + ix] = h
+            } }
+        }
+        h = out
+    }
+    private func locate(_ v: Float) -> (Int, Float) {
+        if abs(v) < core { let t = (v + core) / coreStep, i = min(coreN - 1, Int(t)); return (side + i, t - Float(i)) }
+        var lo = 0, hi = axis.count - 1; while hi - lo > 1 { let m = (lo + hi) / 2; if axis[m] <= v { lo = m } else { hi = m } }
+        return (lo, min(1, max(0, (v - axis[lo]) / (axis[lo + 1] - axis[lo]))))
+    }
+    /// Exact height of the drawn surface (same triangle split as the mesh).
+    func height(_ p: SIMD2<Float>) -> Float {
+        let n = axis.count, (x, u) = locate(p.x), (z, v) = locate(p.y), a = h[z * n + x], b = h[z * n + x + 1], c = h[(z + 1) * n + x], d = h[(z + 1) * n + x + 1]
+        return u + v <= 1 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1 - u) + (b - d) * (1 - v)
+    }
+    func normal(_ x: Int, _ z: Int) -> SIMD3<Float> {
+        let n = axis.count, x0 = max(0, x - 1), x1 = min(n - 1, x + 1), z0 = max(0, z - 1), z1 = min(n - 1, z + 1)
+        return simd_normalize(SIMD3(-(h[z * n + x1] - h[z * n + x0]) / (axis[x1] - axis[x0]), 1, -(h[z1 * n + x] - h[z0 * n + x]) / (axis[z1] - axis[z0])))
+    }
+}

@@ -154,18 +154,19 @@ float2 sphereUV(float3 n) {
 }
 
 float3 thermalColor(float tC) {
-    float x = clamp((tC + 45.0) / 90.0, 0.0, 1.0) * 7.0;
+    // Temperature scale: blue at -15 C and below, red at +35 C and above.
+    float x = clamp((tC + 15.0) / 50.0, 0.0, 1.0) * 7.0;
     int i = min(int(floor(x)), 6);
     float f = x - float(i);
     float3 cols[8] = {
-        float3(0.14, 0.04, 0.42),
-        float3(0.05, 0.22, 0.82),
-        float3(0.05, 0.68, 0.95),
-        float3(0.25, 0.88, 0.55),
-        float3(0.98, 0.90, 0.25),
-        float3(1.00, 0.45, 0.10),
-        float3(0.93, 0.10, 0.22),
-        float3(1.00, 0.62, 0.85)
+        float3(0.04, 0.14, 0.78),
+        float3(0.05, 0.42, 0.96),
+        float3(0.10, 0.72, 0.95),
+        float3(0.22, 0.86, 0.52),
+        float3(0.96, 0.90, 0.26),
+        float3(1.00, 0.54, 0.12),
+        float3(0.95, 0.18, 0.12),
+        float3(0.86, 0.04, 0.08)
     };
     return mix(cols[i], cols[i + 1], f);
 }
@@ -351,7 +352,8 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
                               texture2d<float> weatherTex [[texture(2)]],
                               texture2d<float> fieldsTex [[texture(3)]],
                               texture2d<float> politicalTex [[texture(4)]],
-                              texture3d<float> noiseLattice [[texture(5)]]) {
+                              texture3d<float> noiseLattice [[texture(5)]],
+                              texture2d<float> ecologyTex [[texture(6)]]) {
     constexpr sampler texSampler(coord::normalized, filter::linear, mip_filter::none, address::repeat);
     float3 n = normalize(in.normal);
     float3 V = normalize(U.camPos.xyz - in.worldPos);
@@ -411,6 +413,22 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
     float lush = clamp(patch * 1.8 + 0.45, 0.0, 1.0) * land * closeUp;
     albedo = mix(albedo, albedo * float3(0.84, 1.06, 0.82), 0.38 * lush);
     albedo = mix(albedo, albedo * float3(1.08, 0.98, 0.84), 0.22 * land * closeUp * (1.0 - lush));
+    // Real-time ecology patches: the simulation slowly greens land after rain
+    // and turns drought-stressed land toward desert sand. Noise breaks the
+    // 256x128 state map into organic patches that evolve with the weather.
+    float4 eco = ecologyTex.sample(texSampler, uv);
+    float ecoLand = land * eco.a;
+    float ecoPatch = macro * 1.5 + micro * 0.8 + closeUp * patch * 1.2;
+    float greenAmt = clamp(eco.r + ecoPatch * 0.26, 0.0, 1.0);
+    float lushMask = smoothstep(0.10, 0.68, greenAmt) * ecoLand;
+    float3 lushCol = albedo * float3(0.62, 1.14, 0.52) + float3(0.012, 0.038, 0.006);
+    albedo = mix(albedo, lushCol, lushMask * 0.58);
+    float dryAmt = clamp(eco.b + ecoPatch * 0.22, 0.0, 1.0);
+    float sandMask = smoothstep(0.35, 0.82, dryAmt) * ecoLand * (1.0 - 0.35 * lushMask);
+    float sandLum = dot(albedo, float3(0.2126, 0.7152, 0.0722));
+    float3 sandCol = mix(float3(0.56, 0.43, 0.24), float3(0.78, 0.64, 0.40),
+                         clamp(sandLum * 1.6 + 0.20 + ecoPatch * 0.55, 0.0, 1.0));
+    albedo = mix(albedo, sandCol, sandMask * 0.80);
     // A touch of vibrance so forests, deserts and reefs read clearly from orbit.
     float albLuma = dot(albedo, float3(0.2126, 0.7152, 0.0722));
     albedo = max(mix(float3(albLuma), albedo, 1.16) * 1.06, 0.0);

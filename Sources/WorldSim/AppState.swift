@@ -322,9 +322,20 @@ final class AppState: ObservableObject {
     @Published var aiModel: String = "gpt-oss:20b"
     @Published var aiDecisionIntervalYears: Double = 4.0
     @Published var aiModels: [String] = []
+    /// Combined dropdown catalog: every chat model from Ollama Cloud, Ollama
+    /// Local and oMLX, each tagged with its engine.
+    @Published var aiModelOptions: [AIModelOption] = []
     @Published var aiModelsBusy: Bool = false
     @Published var aiStatus: String = "Off"
     @Published var aiInFlight: Int = 0
+    /// Total chat requests sent to models since launch/new world, and requests
+    /// currently waiting for a reply (used to show progress and auto-pause).
+    @Published var aiRequestCount: Int = 0
+    @Published var aiActiveRequests: Int = 0
+    /// Live progress of every request currently in flight (tokens sent, output
+    /// tokens, TPS) and whether the waiting dialog is shown.
+    @Published var aiProgress: [AIRequestProgress] = []
+    @Published var showAIProgressDialog: Bool = false
     @Published var aiLog: [AIDecisionRecord] = []
     @Published var aiDialogs: [AIDialog] = []
     @Published var civWarHistory: [CivWarRecord] = []
@@ -382,6 +393,8 @@ final class AppState: ObservableObject {
     @Published var stats = GlobalStats()
     @Published var region = RegionInfo()
     @Published var hasRegion: Bool = false
+    @Published var showRegionYearSummary: Bool = false
+    @Published var regionYearSummary: RegionYearSummary? = nil
     @Published var tempHistory: [Double] = []
     @Published var places: [SavedPlace] = []
     @Published var newPlaceName: String = ""
@@ -478,9 +491,11 @@ final class AppState: ObservableObject {
     }
 
     var hasModal: Bool {
-        (draftNationID != nil && nationDraft != nil) || researchNationID != nil || detailsNationID != nil || cityDetailsID != nil
+        (showAIProgressDialog && !aiProgress.isEmpty)
+            || (draftNationID != nil && nationDraft != nil) || researchNationID != nil || detailsNationID != nil || cityDetailsID != nil
             || warDetailsID != nil || grantNationID != nil || resourceDetailsID != nil
             || manufacturingNationID != nil || showNationComparison
+            || (showRegionYearSummary && regionYearSummary != nil)
             || dialogDetailID != nil || decisionDetailID != nil
             || warRecordDetail != nil || nearWarDetailID != nil
     }
@@ -616,7 +631,7 @@ final class AppState: ObservableObject {
 
     func setRightTab(_ tab: RightPanelTab) {
         rightPanelTab = tab
-        if tab == .ai, aiModels.isEmpty, !aiModelsBusy {
+        if tab == .ai, aiModelOptions.isEmpty, !aiModelsBusy {
             refreshAIModels()
         }
     }
@@ -624,15 +639,89 @@ final class AppState: ObservableObject {
     // MARK: AI (Ollama) actions
 
     func setAIProvider(_ provider: AIProvider) {
-        aiProvider = provider
+        let old = aiProvider
+        let changed = old != provider
+        if changed {
+            // Keep each engine's API key separate: save the old provider's key
+            // to its own Keychain account before loading the new provider's key.
+            AISettingsStore.saveKey(aiAPIKey, for: old)
+            aiProvider = provider
+            aiBaseURL = provider.defaultBaseURL
+            aiAPIKey = AISettingsStore.loadKey(for: provider)
+            if let first = aiModelOptions.first(where: { $0.provider == provider }) {
+                aiModel = first.model
+            } else if provider.isOn {
+                aiModel = ""
+            } else {
+                aiModel = ""
+            }
+        }
         saveAISettings()
         controller?.aiSettingsChanged()
+    }
+
+    /// Picks a model from the combined dropdown; the model's engine becomes the
+    /// active engine (so the toggles follow the selected model).
+    func selectAIModel(provider: AIProvider, model: String) {
+        let old = aiProvider
+        if old != provider {
+            AISettingsStore.saveKey(aiAPIKey, for: old)
+            aiProvider = provider
+            aiBaseURL = provider.defaultBaseURL
+            aiAPIKey = AISettingsStore.loadKey(for: provider)
+        }
+        aiModel = model
+        saveAISettings()
+        controller?.aiSelectionChanged()
+    }
+
+    /// Toggle one engine on/off: turning one on automatically turns the other
+    /// two off (single active provider); clicking the active engine turns AI off.
+    func toggleAIProvider(_ provider: AIProvider) {
+        if aiProvider == provider {
+            setAIProvider(.off)
+        } else {
+            setAIProvider(provider)
+        }
+    }
+
+    /// All models offered in the combined dropdown and in each nation's model
+    /// details box: Ollama Cloud, Ollama Local and oMLX, always including the
+    /// currently selected/manual model so it is never missing.
+    var availableModelOptions: [AIModelOption] {
+        var list = aiModelOptions
+        let current = aiModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !current.isEmpty, !list.contains(where: { $0.provider == aiProvider && $0.model == current }) {
+            list.append(AIModelOption(provider: aiProvider, model: current))
+        }
+        let order: [AIProvider: Int] = [.ollama: 0, .ollamaLocal: 1, .mlx: 2, .off: 3]
+        return list.sorted { a, b in
+            let oa = order[a.provider] ?? 9, ob = order[b.provider] ?? 9
+            if oa != ob { return oa < ob }
+            return a.model.localizedCaseInsensitiveCompare(b.model) == .orderedAscending
+        }
+    }
+
+    var availableAIModels: [String] {
+        availableModelOptions.map { $0.model }
+    }
+
+    var selectedModelLabel: String {
+        let current = aiModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return current.isEmpty ? "Choose a model…" : "\(aiProvider.groupTitle) · \(current)"
     }
 
     func setAIModel(_ model: String) {
         aiModel = model
         saveAISettings()
-        controller?.aiSettingsChanged()
+        controller?.aiSelectionChanged()
+    }
+
+    /// Updates the model name from the editable model field without triggering
+    /// a model-list network refresh on every keystroke.
+    func setAIModelName(_ model: String) {
+        aiModel = model
+        saveAISettings()
     }
 
     func setAIAPIKey(_ key: String) {
@@ -658,8 +747,16 @@ final class AppState: ObservableObject {
         controller?.askAINow()
     }
 
-    func setNationModel(_ nationID: UUID, _ model: String) {
-        controller?.setNationModel(nationID: nationID, model: model)
+    func setNationModel(_ nationID: UUID, _ model: String, provider: AIProvider? = nil) {
+        controller?.setNationModel(nationID: nationID, model: model, provider: provider)
+    }
+
+    func hideAIProgressDialog() {
+        controller?.hideAIProgressDialog()
+    }
+
+    func cancelAIRequests() {
+        controller?.cancelAIRequests()
     }
 
     func spreadModelsAcrossNations() {
@@ -719,6 +816,10 @@ final class AppState: ObservableObject {
 
     func openNationComparison() {
         controller?.openNationComparison()
+    }
+
+    func openRegionYearSummary() {
+        controller?.openRegionYearSummary()
     }
 
     func openDialogDetail(_ id: UUID) {

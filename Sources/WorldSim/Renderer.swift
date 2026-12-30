@@ -103,6 +103,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var heightTex: MTLTexture?
     private var weatherTex: MTLTexture?
     private var fieldsTex: MTLTexture?
+    private var ecologyTex: MTLTexture?
     private var library: MTLLibrary!
     /// Pre-baked static deep-space backdrop (sampled by the background pass).
     private var spaceBackdrop: MTLTexture?
@@ -128,6 +129,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var selectionVector = SIMD4<Float>(0, 0, 1, 0)
     private var weatherBytes = [UInt8](repeating: 0, count: SimConst.N * 4)
     private var fieldsBytes = [UInt8](repeating: 0, count: SimConst.N * 4)
+    private var ecologyBytes = [UInt8](repeating: 0, count: SimConst.N * 4)
 
     init(device: MTLDevice, view: MTKView) {
         self.device = device
@@ -244,6 +246,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         weatherTex?.label = "Weather"
         fieldsTex = device.makeTexture(descriptor: wd)
         fieldsTex?.label = "Fields"
+        ecologyTex = device.makeTexture(descriptor: wd)
+        ecologyTex?.label = "Ecology"
 
         let pd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: SimConst.W, height: SimConst.H, mipmapped: false)
         pd.usage = [.shaderRead]
@@ -306,12 +310,16 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func uploadWeatherTextures() {
         sim.buildTextures(weather: &weatherBytes, fields: &fieldsBytes)
+        sim.buildEcologyTexture(&ecologyBytes)
         let region = MTLRegionMake2D(0, 0, SimConst.W, SimConst.H)
         weatherBytes.withUnsafeBytes { raw in
             weatherTex?.replace(region: region, mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: SimConst.W * 4)
         }
         fieldsBytes.withUnsafeBytes { raw in
             fieldsTex?.replace(region: region, mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: SimConst.W * 4)
+        }
+        ecologyBytes.withUnsafeBytes { raw in
+            ecologyTex?.replace(region: region, mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: SimConst.W * 4)
         }
     }
 
@@ -619,7 +627,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
         // 2. Planet, clouds, selection marker.
-        if hasWorld, let surfaceTex = surfaceTex, let heightTex = heightTex, let weatherTex = weatherTex, let fieldsTex = fieldsTex {
+        if hasWorld, let surfaceTex = surfaceTex, let heightTex = heightTex, let weatherTex = weatherTex, let fieldsTex = fieldsTex, let ecologyTex = ecologyTex {
             enc.setFrontFacing(.counterClockwise)
             enc.setVertexBuffer(sphereNormals, offset: 0, index: 0)
             let uniformSize = MemoryLayout<FrameUniforms>.stride
@@ -648,6 +656,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentTexture(fieldsTex, index: 3)
             enc.setFragmentTexture(politicalTex, index: 4)
             enc.setFragmentTexture(noiseLattice, index: 5)
+            enc.setFragmentTexture(ecologyTex, index: 6)
             drawSphere(radius: 1.0)
 
             // Clouds.

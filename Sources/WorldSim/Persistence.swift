@@ -55,9 +55,16 @@ struct SimSnapshot: Codable {
     var temp: Data
     var q: Data
     var cloud: Data
+    var cloudWater: Data?
     var rain: Data
     var soil: Data
     var instab: Data
+    var wetness: Data?
+    var greenness: Data?
+    var droughtYears: Data?
+    var aridity: Data?
+    var ecoRainAvg: Data?
+    var biomes: Data?
 }
 
 struct PersistedSession: Codable {

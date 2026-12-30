@@ -20,13 +20,37 @@ over territory, resources and ambition.
 - **Metal-rendered globe** — procedural albedo and height textures, normal-mapped terrain, ocean
   specular glints, a translucent cloud shell, atmospheric limb scattering, night-side city lights,
   a star field with a soft Milky Way band, and a slowly moving sun.
-- **Living weather model** — a 256 × 128 lat/lon grid integrates temperature, humidity, pressure,
-  geostrophic winds, convergence/orographic lift, cloud water, precipitation, soil moisture and
-  convective instability. Clouds and rain are carried across the planet by the upper-level wind
-  field; they form from evaporation, converge and rise over mountains, grow into rain or snow,
-  and clear as dry air moves in. Cyclones are tracked as moving systems that intensify over warm
-  ocean, decay over land and are rendered as animated vortices with an eye, spiral bands and
-  lightning.
+- **Cloud-driven weather model** — a 256 × 128 lat/lon grid integrates temperature, humidity,
+  pressure, **two great cloud bands** — tropical/subtropical trade easterlies moving ocean cloud
+  east-to-west and mid-latitude westerlies moving Atlantic/Pacific cloud west-to-east (plus polar
+  easterlies) — and their Hadley/Ferrel meridional branches, a **land–sea/monsoon onshore
+  circulation** that draws ocean cloud onto eastern continental margins, convergence, **mountains
+  changing the wind direction** (blocked flow turns along steep slopes, with drag), orographic
+  lift, **mountain rainfall enhancement** (high terrain adds lifted cooling, lowers the
+  condensation threshold and raises rain efficiency, so mountains generally receive more rain
+  than surrounding lowlands — even in dry regions such as Arabian or Indian highlands — and are
+  far less likely to be desert), a **finite cloud-water reservoir**, precipitation, soil moisture and convective
+  instability. Clouds form over the ocean from warm, windy, moist sea air, move with the wind, and
+  **how much cloud arrives decides how much it rains**: thick cloud and windward/mountain lift
+  rain heavily, rain removes water from the finite cloud budget so depleted cloud leaves downwind
+  interiors and rain shadows dry, and dry descending air evaporates thin cloud. Subtropical
+  subsidence is weaker over sun-heated continents, the mid-latitude storm/cloud band is wide and
+  rain efficiency lets cloud travel deep across continents with vegetation recycling moisture, so
+  **mid-latitude land (including Europe-style west coasts and eastern China/eastern USA-style
+  margins) gets regular cloud rain and stays green**; deserts form only in genuinely warm dry
+  interiors/rain shadows where little cloud survives, though an unusually thick cloud system can
+  still bring a shower. Cyclones are tracked
+  as moving systems that intensify over warm ocean, decay over land and are rendered as animated
+  vortices with an eye, spiral bands and lightning.
+- **Living biome patches that change in real time** — a slow ecology layer tracks plant-available
+  wetness, monthly rain, drought memory and greenness on every land cell. Rain events green the
+  land quickly (lush patches spread), while places that go without effective rain accumulate
+  drought and, after **10+ years**, dry out: warm dry regions turn toward **desert**, while cool
+  mid-latitude belts degrade only to grassland/steppe/tundra instead of impossible high-latitude
+  deserts. If rain returns they gradually green again. Biome state feeds back into cloud/rain
+  physics (dry land evaporates clouds), gameplay, and the globe shader, which blends evolving
+  green and sand patches with noise-broken organic edges in real time at every simulation speed
+  (including Year/s) and through calendar jumps. The state persists in saves.
 - **Real-time clock with local time of day** — the simulation clock starts at day 1, 15:48 UTC.
   Speed options are **1×** (one simulated second per real second), **8×**, **16×**, **Day/s** (one
   whole simulated day per real second) and **1 yr/s** (one simulated year — 365.2425 days — per
@@ -46,9 +70,10 @@ over territory, resources and ambition.
   the balance to 100 %, with O₂ and Ar held at Earth-like levels. The panel shows the full
   composition bar, radiative forcing (W/m²), equilibrium temperature and pressure.
 - **Fixed, random and named-seed worlds** — the home world is a fixed seeded planet. `Random Map`
-  generates a new seamless spherical world (continents, mountain belts, deserts, forests, ice caps)
-  in about a second on a background thread. You can also type any **seed name** and press
-  `Generate`; the same name always produces the same world, and the name becomes the world's title.
+  generates a new seamless spherical world (continents, fewer mountain belts/ridges, more
+  mountain-fed rivers, deserts, forests, ice caps) in a few seconds on a background thread. You
+  can also type any **seed name** and press `Generate`; the same name always produces the same
+  world, and the name becomes the world's title.
 - **Pinned places** — click anywhere on the globe, type a name in the **Pinned Places** list box
   under the World panel, and click `Pin` (or press Return). Add as many named places as you like;
   click a place in the list to swing the camera to it and select it, or use its × button to remove it.
@@ -200,15 +225,17 @@ over territory, resources and ambition.
   ongoing war and the history of all finished wars — who fought, who won (or stalemate), the
   cause, dates and duration, and what each party gained or lost (regions and cities taken/lost,
   battle deaths, collapse and the peace or collapse reason). **War Like** lists near-war crises:
-  an aggressive ruler threatens a land neighbour with war, and the target nation's own AI ruler
-  answers with an **argument**, a **deal** (a trade agreement or tribute gold) or **defiance**.
+  an aggressive ruler threatens a land neighbour with war, and the target nation's ruler
+  answers with an **argument**, a **deal** (a trade agreement or tribute gold) or **defiance**
+  (resolved by deterministic local rules — no extra AI call, shown as model `Automatic`).
   Each card shows aggressor and target, year, the cause, the aggressor's threat, the target
   ruler's reply and model, and the outcome — **DEFUSED** (argument accepted, deal struck, or
   aggressor backed down) or **WAR** (defiance or a rejected argument led to war). **Dialogs** shows the nations' internal AI decisions
   (what they chose and why) and the short AI-to-AI conversations: when an AI ruler names another
-  nation in `trade`, its proposal is sent to that nation's AI model, which answers AGREE or DECLINE
-  in one line; an agreement creates or strengthens a trade link (overland on the same landmass, or
-  a sea route when both have shipping range). A conversation never exceeds four lines. Selecting a
+  nation in `trade`, a two-line talk is recorded and resolved locally (AGREE or DECLINE by local
+  rules, shown as model `Automatic` — no extra AI call); an agreement creates or strengthens a
+  trade link (overland on the same landmass, or a sea route when both have shipping range).
+  A conversation never exceeds four lines. Selecting a
   nation filters Dialogs to that nation's conversations and decisions. Clicking any conversation
   opens it in a large popup box with a larger, easy-to-read font, showing both rulers, their models,
   every line and the outcome. Clicking an internal-decision card likewise opens a large popup with
@@ -228,17 +255,25 @@ over territory, resources and ambition.
   to found new towns or hold off. Automatic border war rolls are suspended for AI-controlled
   nations — their wars come only from AI decisions. Every decision is applied to the simulation
   and listed in the panel's **Recent decisions** log with the model that made it and its reason.
-- **Rivers and rainfall** — every generated world calculates where rain falls most heavily and how
-  that water runs down to the sea. Climate wetness (wet equatorial belt, stormy mid-latitudes, dry
-  subtropics, moisture noise) is modulated by temperature and by orographic lift along the
-  prevailing zonal winds, wringing moisture out on windward slopes and leaving rain shadows
-  downwind. A priority-flood depression fill gives every land cell a descending path to the ocean,
-  steepest-descent D8 routing picks the receiving cell, and flow accumulation sums the upstream
-  rainfall. Cells draining more than the river threshold become rivers, painted as anti-aliased
-  channels that start as thin creeks, merge into wider, lighter trunk rivers and reach the coast;
-  polar ice sheets carry none. Rivers also feed the civilisation layer: river valleys count as
-  fertile land even in deserts and mountains, add farm yield, cost less settler effort, and are
-  preferred sites for cities.
+- **Cloud/rain climate before land, then rivers** — every generated world runs a multi-week
+  climate/cloud simulation **before** biomes, terrain colours or rivers are produced, on the same
+  256 × 128 grid as the live weather model. On the height field it computes the planetary wind
+  bands and meridional cells plus the onshore land–sea/monsoon circulation (which carries ocean
+  cloud up eastern continental margins), lets mountains turn the wind along their slopes,
+  evaporates sea water into cloud, advects vapour and the finite cloud-water budget with that
+  wind, makes rain proportional to the cloud amount and lifting (with rain depleting the cloud
+  water downwind), and dries leeward interiors/rain shadows while keeping mid-latitude land wet. Long-term rain amount then drives
+  biome placement: **deserts** are warm dry regions where little cloud rain arrives, **forests and
+  rainforests** the wet, high-rain regions, with savanna/grassland transitions between them. The
+  same rainfall map feeds the live weather model's initial ecology and the river network: A priority-flood depression fill gives every land cell a
+  descending path to the ocean, steepest-descent D8 routing picks the receiving cell, and flow
+  accumulation sums the upstream rainfall plus highland runoff (mountain slopes contribute extra
+  rain/snowmelt, so more rivers begin in the mountains and flow down to the lowlands and sea). The
+  river threshold is lower (strongest ~7 % of drainage cells plus a small minimum catchment),
+  giving more waterways; they are painted as anti-aliased channels that start as thin creeks,
+  merge into wider, lighter trunk rivers and reach the coast; polar ice sheets carry none. Rivers
+  also feed the civilisation layer: river valleys count as fertile land even in deserts and
+  mountains, add farm yield, cost less settler effort, and are preferred sites for cities.
 - **Markdown save files** — `Save` in the World panel writes the entire game to a single `.md`
   file: a readable record of the world, atmosphere, clocks, weather, camera, pinned places,
   resources, every nation, city, war and known technology, followed by a compressed
@@ -300,48 +335,166 @@ over territory, resources and ambition.
   crop basket, buildings and conquest history beside it. Clicking a city also moves the selection
   pin and the **Selected Region** selector to that city, so its weather condition, biome,
   temperature, wind, humidity, precipitation and **altitude** are shown there.
-- **Real cities, not grids** — each city's map is generated once from its own seed, founding size
-  and founding era and saved with the city, so its layout never changes between visits. Streets
-  form an organic, irregular web: winding radial lanes, crooked irregular ring roads, scattered
-  side alleys and a waterfront road if the city lies on a river or the sea. In old ages most roads
-  are uneven packed-mud tracks with wobbling edges and ruts; each lane is cobbled later and paved
-  with asphalt (and lane markings) in the industrial age, one at a time. Parcels sit at free angles
-  along the lanes: round thatched huts, hide tents and adobe houses in the Stone/Bronze/Iron/
-  Classical ages (with camp fires in the poorest yards), timber-framed townhouses and thatched
-  cottages in the medieval ages, masonry townhouses with varied roofs, brick terraces and chimney
-  stacks in the industrial age, concrete apartment slabs with ribbon windows in the electric /
-  atomic age, and glass skyscrapers with luminous crowns in the information / orbital ages.
-- **Living streets** — walking people are fully modelled 3D figures (head, hair or hat, torso,
-  swinging upper arms, forearms, hands, swinging thighs, shins and shoes) with varied clothing,
-  skin and hair colours, casting shadows and stepping in pace with their stride. Discipline and
-  stability set how orderly they walk: tidy sidewalk lanes or chaotic wandering across the road.
-  On paved roads in the motor age, 3D cars, vans and buses drive in lanes with headlights and
-  taillights; after dark or in heavy storm they use their lights. High crime gathers loiterers
-  around markets and squares. Clicking any city opens its window and the simulation keeps running;
-  the window can be dragged anywhere by its header, resized, orbited (drag), zoomed (scroll or
-  pinch), and the view resets with a double-click.
+- **Real cities, not grids or circles** — each city's street web is generated from its own seed,
+  founding size and founding era and saved with the city. Its footprint is an organic, lopsided,
+  elongated or lobed outline (random low-frequency harmonics with odd terms, no mirror symmetry),
+  never a fixed circle or the same shape twice; winding radial lanes, crooked ring roads, side
+  alleys and a waterfront road (on rivers/coasts) fill that footprint. In old ages most roads are
+  uneven packed-mud tracks with wobbling edges and ruts; each lane is cobbled later and paved with
+  asphalt (and lane markings) in the industrial age, one at a time. Parcels sit at free angles and
+  irregular asymmetric lots along the lanes: round wattle-and-daub huts with stone plinths and
+  thick thatch, hide tents, parapeted adobe houses with protruding roof beams in the Stone/Bronze/
+  Iron/Classical ages; thatched cottages with timber framing and jettied townhouses in the medieval
+  ages; taller masonry townhouses with cornices, framed windows, doors, dormers and mixed roofs in
+  the Renaissance/enlightenment; staggered rows of individual brick terrace houses with varied
+  heights, doors, windows and chimneys in the industrial age; detached suburban houses with
+  garages, porches and chimneys or staggered apartment blocks with balconies in the electric /
+  atomic age; and flat-roofed modern villas with terraces/pools or asymmetrically placed glass
+  towers with setbacks and crowns in the information / orbital ages. The **number of houses grows
+  with the city's population** (capped by the street network's room): a village under 500 people
+  has only **very few small houses** (about 2–4 house parcels holding a handful of cottages),
+  towns have progressively more, and cities many more. The street layout and footprint stay
+  seeded while house parcels are appended or trimmed deterministically as people arrive or
+  leave. **Realism:** the building palette is muted and weathered (earth, clay, timber, stone,
+  aged plaster) rather than saturated; every house sits on a stone plinth with a damp base band,
+  overhanging eaves and fascia with ridge-cap tiles, and framed doors and windows (lintels,
+  sills, jambs, timber mullions, stone thresholds, shutters) instead of flat boxes. The city
+  shader adds world-space surface grain/mottling, ground grime on vertical walls, filmic tone
+  response with mild desaturation, and the city view uses 4× MSAA for smooth edges.
+- **Living streets — real rigged 3D people with purpose.** Walking people are **Blender-authored
+  skinned 3D humanoid meshes**, not procedural boxes. The assets in `Resources/Characters/` are
+  exported in **FBX and GLB** (also `.blend` sources) with embedded textures, full-body skeletons
+  (68 joints including 15 finger bones per hand and facial controls: jaw, brows, eyelids, lips),
+  IK control bones/constraints for arms and legs (hand_ik/foot_ik + elbow/knee poles), layered
+  skin weights, facial shape keys (Blink, BrowUp, Smile, MouthOpen, MouthWide) and named
+  animations: **Idle (standing), Walk, Run, Sit, PickUp, Talk (lip-sync/jaw)**. The assets are
+  compatible with Blender, Unity and Unreal; WorldSim loads the GLBs directly, plays skeleton
+  animations with real-time GPU skinning, and renders them with textures, per-person skin/hair/
+  clothing tint, soft shadows and the city's filmic lighting. Character variants cover ancient
+  tunics, long dress, coat, bare wraps and heavy cloaks, plus modern outfits.
+  **Clothing adapts to era, temperature and season, and to the garment industry:** in ancient
+  eras warm summer weather (and warm regions) makes people wear fewer clothes — men and women go
+  **topless** in simple wrap garments (`human_male_bare` / `human_female_bare`); cool weather
+  gives them tunics/dresses or heavy **cloaks** (`human_male_cloak` / `human_female_cloak`).
+  As eras advance, the garment-industry factor (`smoothstep(2.5, 8.5, development)`) rises and
+  clothing coverage increases; from the Industrial Age onward (development ≥ 8.5) everyone is
+  fully clothed in modern/coat/dress outfits regardless of climate.
+- **Persistent residents tracked by identity, with purpose.** Every settlement stores a stable
+  roster of residents (`CityResident`): each has a fixed appearance seed, walking speed (slow
+  natural pace, ~0.028–0.046 world units/s), gait sway, phase and a **purposeful loop**
+  home → destination → second destination (market, workshop, civic/temple, park, plaza, dock) →
+  home, routed along the actual street graph (Dijkstra over street points and intersections).
+  At each stop they pause briefly and perform the matching activity (Idle, Talk/browse, Sit on
+  park stops, PickUp at markets/docks). Because movement is a pure function of time and identity,
+  the same person stays the same and never pops in or out randomly; people are persistent across
+  frames and city visits. **Per-person data is stored on disk** as one JSON record per resident
+  in `~/Library/Application Support/WorldSim/Characters/<seed>.people.jsonl` with free parameters:
+  heightScale, buildScale, female/male override, skinTint/hairTint/clothesTint, clothingPreference
+  (`bare`, `light`, `cloak`, `full`), speed, phase, sway and purpose. The runtime keeps only a
+  compact byte-offset index plus a small LRU cache; off-screen residents are culled before their
+  records are decoded, so only the visible people on the streets are loaded in memory to display
+  (most data stays on disk). **Cars are 3D meshes too:** `car_sedan`, `car_van`, `car_bus` are
+  Blender-exported GLB/FBX 3D vehicle models (rounded bodies, glass, wheels, trim, lights) loaded
+  through the same textured instanced pass. In the modern city each car has a persistent identity
+  and disk record (`<seed>.cars.jsonl`: body type, paint colour, scale, speed multiplier); cars
+  drive on paved roads in lanes, are tracked along their street route, cast shadows, and only
+  visible cars are loaded/decoded for display. Clicking any city opens its window and the
+  simulation keeps running; the window can be dragged anywhere by its header, resized, orbited
+  (drag), zoomed (scroll or pinch), and the view resets with a double-click.
 - **Slow, staggered era changes** — every parcel and every street has its own `variant` threshold
   around the era boundaries, so a new era never swaps the whole city at once: early adopters
   restyle in the last quarter of the previous era, the rest follow over the first three quarters of
   the new one, and each restyled building rises over a few seconds. The live counts of older /
   current / already-restyled parcels are shown in the window.
-- **Waterfront, railway and airport** — a city beside a river or the sea (from the terrain field)
-  gets its fishing quarter on the water side: a beach or bank, timber jetties, stilt fishing huts,
-  net-drying racks, moored and drifting sailing boats, and a lighthouse. In the industrial age and
-  after these give way to a stone quay with bollards, warehouses and trawlers. A reserved edge
+- **Waterfront, docks, railway and airport** — a city beside a river or the sea (from the terrain
+  field) gets docks whose size follows **settlement population and live trade volume** (normalised
+  from national trade-link strength, city wealth/GDP and city population in
+  `CityMapSnapshot.tradeLevel`): a **village** gets at most a tiny fishing jetty (or no dock at
+  all when small/low-trade — no quay furniture, cranes, storehouses, breakwater or lighthouse),
+  a **trading town** gets a very small landing/wharf (one short narrow pier, at most a single
+  little storehouse or hand crane on busy later-era towns, no tanks/container stacks), and a
+  **city** gets a full harbour whose pier count/length/width, warehouses, cranes and terminals
+  grow larger with both population and trade. Within each class the dock type also follows the
+  era:
+  - **Stone/Classical ages:** a simple small timber landing — one or two narrow plank jetties on
+    timber posts, a couple of stilt fishing huts, net-drying racks and small boats; a busy town
+    may add one tiny thatched timber storehouse.
+  - **Early/High Medieval:** more timber trestle piers, a packed-earth/stone shore, wooden
+    storehouses and (for busy trade) a wooden hand crane.
+  - **Renaissance / Age of Sail / Enlightenment:** a stone quay with slab lines and bollards,
+    longer timber/stone wharves, stone/brick gable warehouses with hoist beams and loading doors,
+    wooden cranes and quay lamps; high trade adds more warehouses and cranes.
+  - **Industrial Age:** long wide wharves with curbs and fenders, brick saw-tooth/rail warehouses,
+    brick clock-tower docks, riveted iron/steam cranes, bulk fuel tanks and stacked cargo boxes.
+  - **Electric/Atomic and Information/Orbital:** wide concrete piers for large ships with lamp
+    posts and mooring bollards, portal **gantry container cranes** with booms over the berth,
+    stacked coloured shipping containers, white steel bulk tanks, and flat-roofed distribution
+    warehouses with loading bays, glass offices and rooftop solar panels.
+  Trade level also gates the number of piers, warehouses, cranes, tanks and container rows; old
+  or poor settlements have only a simple fishing landing while big modern trading cities have a
+  full container terminal. A village's tiny jetty is one short narrow timber pier with at most
+  one small boat; a town's landing is one (rarely two) short narrow piers with a single slot and
+  at most one small storehouse, hut or hand crane; only cities reach stone quays, breakwaters,
+  lighthouses, gantry cranes, tanks and container stacks. **Sea and river docks are built differently:** sea ports have longer, wider
+  ocean-ship piers with rubber fenders, curbs, pier lamps, a stone **breakwater arm with beacon**
+  and a lighthouse; river ports have smaller, shorter low landing stages and wharves (mostly
+  timber even into later ages), timber mooring piles for barges, stone/timber landing steps down
+  to the water on both sides, fewer cranes/tanks/container rows, smaller river boats, and no
+  lighthouse. Moored/drifting boats use the same pier positions.
+  **Water horizon:** the open sea is drawn as a huge plane extending far beyond the camera's
+  visible/fogged distance, so when the city view is panned or zoomed out the ocean looks
+  unending. A river is a bounded strip across its width that runs far along the valley, with an
+  explicit raised opposite-bank land strip, pale far shore lip and seasonal far-bank vegetation,
+  so panning across a river clearly shows the opposite shore.
+  - **Markets** are likewise determined by trade level and era: a poor ancient/medieval town gets
+    only a handful of open jittered stalls (woven cloth awnings, trestle tables, striped valances)
+    around a well; busier towns add a permanent hall — a colonnaded classical stone market, a
+    timber-framed medieval hall with bell turret, a stone/brick arcade with columns and cupola,
+    an industrial brick covered market with iron-and-glass ridge roof and clock tower, a modern
+    concrete/glass hall with cantilevered canopy and illuminated sign, or a glass-and-steel arcade
+    with luminous roof edge and solar strips. Stall count, hall scale and details grow with trade
+    activity (activity above ~0.27 builds a hall; above ~0.62 adds high-trade features). A reserved edge
   parcel becomes a railway station with platform, canopy, clock tower, rails and sleepers (with a
   steam or electric train running through) in the industrial age, and a larger town reserves an
   outlying airfield that opens in the electric age with runway, taxiway, apron, glazed terminal,
-  jet bridges, control tower, hangars, a parked airliner and an aircraft circling overhead.
+  jet bridges, control tower and hangars. Aircraft no longer circle the city indefinitely:
+  four different planes (different sizes, airline liveries and gates) run staggered schedules of
+  parked-at-gate → taxi out → takeoff roll and climb away, and approach on the extended runway
+  centreline → touchdown → landing roll-out → taxi back to the gate; planes have landing gear,
+  multiple landings and takeoffs overlap in time, and off-stage phases are hidden beyond the
+  airfield rather than orbiting the town.
 - **Countryside follows the terrain** — the land around each city reflects the biome of its cell:
   **grassland** shows open green meadows with soft colour patches, grass tufts, a few lone trees
-  and bushes; **temperate forest** is ringed with broadleaf woods mixed with conifers;
+  and bushes; **temperate forest** is ringed with broadleaf woods mixed with conifers (with
+  seasonal leaf colours, bare winter branches, spring blossoms and snow-laden conifer boughs);
   **boreal forest** with dense dark evergreens; **rainforest** with lush tropical broadleaf trees
   and palms; **savanna** with flat-topped acacias and dry grass; **desert** with sand, dunes
   patches, rocks, dead snags and a few palms; **tundra** with stony grey ground, low conifers and
   boulders; **alpine** highlands with a ring of snow-capped rocky peaks, shoulder ridges, conifers
   and scree; **ice cap / sea ice** with white-blue pack ice ground, jagged ice ridges and frozen
-  water. Rivers carry the same countryside along their far bank.
+  water. Trees are modelled organically: conifers have flared trunks and irregular drooping bough
+  tiers; broadleaves have leaning trunks, visible limbs and clustered overlapping crowns; palms
+  have curved segmented trunks, drooping fronds and coconuts; acacias fork into layered umbrella
+  canopies; bushes and dead snags are multi-lobed/branched. They cast the same real shadow-map
+  shadows as buildings. Rivers carry the same countryside along their far bank.
+- **Mountains beside the city** — `WeatherSimulation.nearbyMountains(forCellIndex:)` scans the
+  terrain grid within two cells of the city's own cell for alpine or high-elevation ground. Each
+  such high/alpine area is stored on the city layout as a `CityMountain` (direction, elevation,
+  radius, permanent snow) and rendered as real rocky peaks just outside the built-up footprint on
+  that side, so a city lying beside a mountain shows it rising behind the town instead of hiding
+  it. Peak height and snow cap scale with elevation, season and latitude; permanent alpine peaks
+  keep a snow cap all year.
+- **Seasons per city (latitude, hemisphere and weather)** — `CityMapSnapshot` derives the city's
+  current season from its local day and latitude (winter/spring/summer/autumn, reversed in the
+  southern hemisphere) and a seasonal strength from its latitude (weak near the equator, strong at
+  high latitudes). Spring gives fresh light-green growth, blossom clusters and greener ground;
+  summer deepens foliage and grass; autumn turns deciduous crowns orange/red/gold and the ground
+  warm/rust; winter drops leaves from temperate broadleaf/acacia trees, turns remaining foliage
+  olive/brown, cools the sunlight/sky/ambient toward blue and lays snow caps on conifers and
+  mountains. Seasonal snow cover also settles on roofs/ground when it is cold enough, while the
+  live weather condition (snow/blizzard, rain, cloud, temperature) still overrides or adds its own
+  snow, wetness, haze and light exactly as the biome requires. Changing season rebuilds the static
+  city mesh while keeping the same camera.
 - **Seamless landscape, no floating tile** — the countryside ground is drawn out to the horizon
   as one continuous surface (same biome colour), with distant canopy clumps, dunes, ice floes,
   rocky hills and a further ring of big snow peaks for alpine towns filling the outer land.
@@ -370,6 +523,15 @@ over territory, resources and ambition.
 - **Altitude in the Selected Region panel** — clicking anywhere on the globe shows the cell's ground
   altitude in metres (or `1.27 km · 1269 m` on high ground; `Sea level` on water) alongside
   temperature, wind, humidity and precipitation.
+- **Full Year Info for the Selected Region** — a **FULL YEAR INFO** button in the Selected Region
+  panel opens a complete twelve-month climatology for that cell: annual max, annual min and
+  **annual average temperature**, annual rain, and for every month the max and min temperature,
+  rain in millimetres, rainy days, cloudy days and clear days (temperatures from the same
+  seasonal/diurnal model as the live weather, rain and sky cover from the cell's simulated
+  climate). Temperature values in the dialog and Selected Region panel — like the globe's
+  temperature overlay — use the same continuous cold-to-hot ramp (blue at -15 °C and below,
+  cyan, green, yellow, orange to red at +35 °C and above), with a visible gradient legend in the
+  full-year dialog.
 - **Political layer** — the fifth display layer draws nation territory as a coloured wash over the
   living terrain with readable borders and gentle night-side illumination, so expansion stays
   visible as the planet turns.
@@ -442,7 +604,7 @@ source string, so the same code works from `swift run` and inside the `.app`.
 | Open a nation sheet | Select a founded nation → `Details` | — |
 | Open the research tree | Select a founded nation → `Research` | — |
 | Open a city from the map | Click its marker on the globe | — |
-| Look around a city (3D map) | Drag inside the city view to orbit; scroll or pinch to zoom in to street level; double-click to reset the view | — |
+| Look around a city (3D map) | Drag with the left button inside the city view to pan, with the right button to rotate; scroll or pinch to zoom in to street level; double-click to reset the view | — |
 | Move the city window | Drag its header strip (the top of the window) | — |
 | Close the city window | Close button (red) — the app and the globe stay open | — |
 | Open a war from the map | Click the crossed-swords marker at the front line | — |
@@ -736,29 +898,95 @@ price and imports).
 opens a separate, movable, resizable window for that city. The header gives population, crime
 rate, wealth per person and the current era. The main panel is a live 3D Metal view of the city
 that can be orbited and zoomed down to street level, with the legend and the sunlight/weather line
-underneath (condition, cloud, sun elevation, local clock, temperature). The details column beside
-it lists population and settlement level (with birth/death rate), crime rate (with tier), wealth
+underneath (condition, cloud, sun elevation, local clock, temperature) plus the settlement class
+chip and a line naming the settlement's houses, farm plots and the specific crops grown in its
+fields. The details column beside it lists population and settlement level (with birth/death rate), crime rate (with tier), wealth
 per person, city GDP, happiness, food supply, defence and founding date; **Era & architecture**
 (era progress bar, live counts of older/current/already-restyled parcels, and the lighting note);
 **Waterfront & transport** (sea-coast or riverside fishing harbour, or inland; whether the railway
 site and airfield site are reserved or open, with the age they open in); **People & movement**
 (discipline, orderliness and the walker/car note); **Population & origins** (current owner's share
 versus the original founder's share); and **Food, buildings & history** (crop basket, food mix,
-buildings, capture count, last capture and date, and the saved map seed/size/founding era).
+the settlement's own field crops/farm count, buildings, capture count, last capture and date, and
+the saved map seed/size/founding era).
 
 How the city is built and updated:
-- **Saved layout.** The first time a city is opened, `CivilizationSimulation.ensureCityMap` assigns
-  its saved `mapSeed` (a stable hash of name + id for old saves), `mapSize` (a size class from the
-  population then) and `mapFoundingEra`. The layout is regenerated deterministically from those
-  values (and the terrain for the water side), so streets, parcels and waterfront never move
-  between visits; only surfaces and building styles change with the ages.
-- **Organic street plan.** `CityMapLayout.make` grows a central square ring, irregular ring roads
-  that hug the land (clipped along the shore when there is water), wiggly radial lanes, a
-  waterfront road and crooked side alleys from a SplitMix64 stream. Parcels are rejection-sampled
-  along those lanes with random rotation, size and spacing; markets, plazas, civic buildings,
-  temples, parks, workshop sites, the landmark at the heart, a railway station edge parcel and an
-  outlying airfield (towns of class 3+) are placed deterministically. Each parcel stores its own
-  `variant` used both for the staggered era/street transitions and for shape variation.
+- **Saved layout and population-driven houses.** The first time a city is opened,
+  `CivilizationSimulation.ensureCityMap` assigns its saved `mapSeed` (a stable hash of name + id
+  for old saves), `mapSize` (a size class from the population then) and `mapFoundingEra`. The
+  street web, footprint and special sites are regenerated deterministically from those values and
+  the terrain water side; the ordinary house parcels use a separate SplitMix64 stream and their
+  target count comes from the **current city population** (`CityMapLayout.dwellingTarget`). When
+  the population changes enough to change the target, `AppController` regenerates the layout and
+  the renderer rebuilds the static mesh (also when the settlement class or population/dock size
+  bucket changes) while keeping the same camera; growing the population appends new parcels
+  without moving the existing ones, shrinking removes the last ones. Villages have only a small
+  central square and market with no civic/temple/park/railway/airfield sites; those appear
+  progressively in towns and cities.
+- **Organic shape and street plan.** `CityMapLayout.make` first defines a random area-normalised
+  warped footprint (stretch, squash, odd harmonics and a unilateral lobe; never symmetric), then
+  grows a central square ring, irregular ring roads hugging that footprint and the shore, wiggly
+  radial lanes, a waterfront road and crooked side alleys. Parcels are rejection-sampled along
+  those lanes in tightened asymmetric lots with random rotation, size, spacing and no 2×2 mirror
+  grid; markets, plazas, civic buildings, temples, parks, workshop sites and the landmark (scaled
+  by settlement class), plus a railway station edge parcel for towns/cities and an outlying
+  airfield for cities of class 3+, are placed deterministically.
+  Villages get a plain trodden-earth village green with a stone well and a broadleaf tree instead
+  of a paved plaza/fountain/statue. The settled ground is drawn from the footprint polygon, and
+  forests/rocks are kept outside it by point-in-polygon tests. **The city is not built on a flat
+  plane:** the 3D scene generates a detailed rolling terrain mesh (132×132 grid) around the
+  settlement from a seeded multi-wave height field. Relative relief comes from the world terrain
+  cell's elevation and local ruggedness (`Simulation.cityTerrainProfile`): flat grassland still
+  gets gentle ups and downs and micro-undulation, while hilly/upland/alpine cells get higher
+  rolling hills and ridges. Ground normals are smooth-shaded, sloped ground exposes rock/earth
+  tones, the built-up footprint is tinted into terrain colours, and every road/path ribbon,
+  farm field, tree, rock, mountain, building, person, vehicle, train and aircraft follows the
+  terrain height. Buildings and farm fields sit on levelled terraces/pads cut into the slope,
+  with foundations extending into the hillside so nothing floats or is buried. Each parcel stores its own `variant` used both for the staggered
+  era/street transitions and for shape variation. `CityMapLayout.population` stores the
+  population the layout was built for; docks read the live snapshot population directly.
+- **Village, town and city.** Population decides the settlement class (`SettlementClass` in
+  `CityMap.swift`): under 500 people is a **village**, 500–2,999 a **town**, and 3,000+ a **city**.
+  The change is progressive, never a sudden rebuild: the dwelling target grows steadily with
+  population while the farm target (`farmTarget(forPopulation:radius:)`) shrinks steadily — about
+  20–24 farm plots around a small village, fewer and fewer through a town, and almost none at
+  3,000 fading to zero by ~3,400 as houses, streets and urban infrastructure take over. A village
+  has only 2–4 house parcels clustered near its green; streets exist only where the built parcels
+  are. Farm plots
+  are rejection-sampled outside the built-up footprint on their own SplitMix64 stream, so existing
+  parcels and farms stay put when the targets change; the rendered farm count drops one plot at a
+  time as the population grows.
+- **Consistent, specific crops.** Each city's crops (`cropList(seed:biome:)`) are chosen
+  deterministically from its saved map seed and the terrain biome (e.g. dates, chickpeas and
+  barley in a desert; maize, taro and soybeans in rainforest; barley, potatoes and oats in cold
+  lands; wheat, barley, oats and other temperate crops elsewhere). The list is stored on the
+  layout and shown in the 3D city window, and every field's visual is drawn from that crop — not
+  random per visit: grain fields show patchy striped beds with seed heads (wheat, barley, oats,
+  rye, millet, sorghum, rice), flax rows carry blue flowers, pulses/vegetables and roots grow as
+  leafy clumps, olives and figs are small orchards with fruit, dates are palms with drooping
+  fronds, maize and sugarcane are tall stalks with tassels, bananas/taro are broad-leaf clumps,
+  and grapes are post-and-wire trellised vines with dark clusters. Fields also follow the
+  seasons: sprouts in spring, full/golden in summer, stubble/harvest tones in autumn and frosted
+  fallow or hardy shoots in winter. Some plots have a wooden post-and-rail fence or clipped hedge
+  and a small corner shed.
+- **No pre-made empty roads or paths.** The seeded street skeleton is generated first so parcel
+  positions stay deterministic as the population changes, but after houses, markets, plazas and
+  other built parcels are placed, every street is **pruned to the stretches that actually serve a
+  building**. Stretches with no nearby parcel are dropped, so a small village is never left with a
+  large empty road web where there are no houses. Villages also cluster their few houses around
+  the central green and market (within about half the map radius), and the settled ground patch
+  and tree line shrink to the extent actually built on (`CityMapLayout.builtExtentFraction`);
+  the surrounding countryside fills the rest. As houses are added the streets serving them grow
+  progressively around the real buildings.
+- **Village pathways that grow into roads.** A small Stone Age village's lanes are drawn as
+  simple **single-person walking paths**: very narrow, light trodden-earth trails with soft
+  wobbly edges blended into a grassy/frosty seasonal verge, a barely visible trodden centre, no
+  wheel ruts, shoulders, markings or road furniture. A `roadness` value (0→1) rises with both
+  **population and era** (`pathRoadness`): as the village grows the path widens from about half a
+  road's width, gains a worn centre and then soft ruts; once it is large enough or the era reaches
+  cobbled/paved surfaces it becomes a wider mud lane, cobbled street or shoulder-edged asphalt
+  road. Pedestrians use the same visual street width so they walk on the drawn path. Towns and
+  cities widen into proper lanes, cobbled streets and asphalt roads as population and era advance.
 - **Era transition.** `styleEra(for:development:foundingEra:)` is
   `clamp(floor(development + 0.25 − 0.75·variant), foundingEra, 13)` where `development` is
   era + research progress through the era. A parcel whose style era changes is re-modelled in the
@@ -838,30 +1066,36 @@ Computer Science to a Stone Age people does nothing until its whole prerequisite
 then works immediately. Granted technologies are saved with the nation and listed in the nation
 sheet and Markdown save.
 
-**Education: schools, universities and literacy.** Every nation establishes **schools** and
-**universities**; their numbers follow population, era and knowledge (administration and research
-bonuses):
+**Education: schools, colleges, universities and literacy.** Nothing is created for free: every
+settlement must **build and maintain its own schools, colleges and universities from the national
+treasury**. Desired numbers follow the city's population, era and administration/research bonuses,
+multiplied by the education funding ratio (policy spending vs baseline), so a government that
+starves education or hoards gold instead of funding it wants and builds fewer institutions:
 
-- **Schools** = `max(1, round(population / max(120, 1200 / (1 + 0.40·era + 0.18·admin + 0.12·research))))`
-  — one tribal school for a founding band, about one per ~1,200 people in the Stone Age (a
-  27,200-person people has around 23 schools instead of 73), falling toward one per 120–300
-  people in later eras.
-- **Universities** = `round(population / max(3000, 9000 / (1 + 0.35·era + 0.18·research + 0.12·admin)))`
-  — **none before the Iron Age** (era < 2), then a handful and later more.
+- **Schools** (all eras): base `max(1, round(population / max(300, 1200 / (1 + 0.25·era + 0.12·admin + 0.08·research))))`,
+  then multiplied by the education funding ratio (clamped 0–4× and rounded).
+- **Colleges** (from the Classical Age, era ≥ 3):
+  `round(population / max(3500, 9000 / (1 + 0.45·era + 0.20·research + 0.12·admin))) × education funding`.
+- **Universities** (from the High Medieval Age, era ≥ 5):
+  `round(population / max(6000, 14000 / (1 + 0.40·era + 0.20·research + 0.12·admin))) × education funding`.
+- Each new school/college/university has a one-off construction cost paid from the treasury and a
+  daily upkeep (paid before policy spending). If the treasury cannot pay, or if education funding
+  is cut so the desired count drops, excess facilities are closed. Facilities only work to the
+  extent upkeep was actually paid.
 - **Literacy** (0–100 %, shown on the nation sheet):
   `schooledLiteracy + knowledge × intelligence factor × coverageF`, where
   `schooledLiteracy = 0.45 × coverage × intelligence factor`,
-  `coverage = clamp((schools × pupilsPerSchool + universities × studentsPerUniversity) / population, 0, 1)`,
-  `pupilsPerSchool = 20 + 3·min(communication, 60)` (20 pupils per school in the Stone Age),
+  `coverage = clamp((schools × pupilsPerSchool + colleges × pupilsPerCollege + universities × studentsPerUniversity) / population, 0, 1)`,
+  `pupilsPerSchool = 20 + 3·min(communication, 60)`,
+  `pupilsPerCollege = 60 + 3.5·min(communication, 60)`,
   `studentsPerUniversity = 80 + 4·min(communication, 60)`,
   `coverageF = 0.45 + 0.55 × coverage`,
   `knowledge = 1 − exp(−(max(communication, 1) / 30)^1.3)` and the intelligence factor is
-  `0.70 + 0.60·intelligence` (0.70–1.30). Schools therefore teach literacy directly even when
-  formal communication bonuses are still tiny — with 73 schools a 27,200-person Stone Age people
-  would have ~5 % of its people in school and a literacy rate of several percent, never 0 %;
-  with balanced school numbers (~23 schools) it is about 1–2 %. Writing, printing, public schools,
-  media and the internet raise communication and multiply what schools achieve, while
-  intelligence scales the result.
+  `0.70 + 0.60·intelligence` (0.70–1.30). Effective school/college/university counts are scaled by
+  the fraction of facility upkeep the treasury actually paid, so underfunded or unbuilt schools
+  leave literacy (and research) low. Without schools only informal knowledge contributes.
+  The nation sheet's education tile shows schools, colleges, universities, hospitals, facility
+  quality and upkeep funding; built facilities are listed on each city.
 
 **Research model.** Output in research points per day is
 
@@ -880,8 +1114,11 @@ the original 0.0031, so research points remain harder to earn than at first.)
   determines the birth rate (demographic transition): `birth × max(0.35, 1 − 0.65 × literacy)` —
   births fall by up to 65 % at full literacy. Medical research separately lowers the death rate
   (`death × max(0.12, 1 / (1 + 0.12 × health bonus))`).
-- **Universities** — `1 + 0.35 × (1 − exp(−universities / 5))`: no universities = ×1.0, a handful
-  ≈ ×1.2, a dozen ≈ ×1.3, many ≈ ×1.35. Each university also contributes to literacy coverage.
+- **Universities & colleges** — `1 + 0.35 × (1 − exp(−universities / 5)) + 0.12 × (1 − exp(−colleges / 4))`:
+  no universities/colleges = ×1.0, a handful of universities ≈ ×1.2, plus colleges ≈ ×1.3, many
+  ≈ ×1.47. The whole research output is also multiplied by the fraction of facility upkeep the
+  treasury actually paid (facilities only work when funded), and universities/colleges also
+  contribute to literacy coverage.
 - **Creativity** — `0.55 + 0.80 × creativity` (0.55–1.35): fuels research directly **even where
   literacy is low** — an illiterate but highly creative people still produces RP.
 - **Intelligence** — `0.85 + 0.30 × intelligence` directly on research, and more importantly
@@ -1038,12 +1275,16 @@ selection follows Civilization V's logic:
   border-touching cities from stacking into a line or stretching into a thin arm, so cities and
   territory spread outward as a rounded bubble. (Seafaring colonies are exempt so overseas
   settlement remains possible.)
-- **Site score** — within that border, workable rings 1–3 around the candidate are scored for food
-  (`landFood`) and production (forest, hills, mountain), nearby resource deposits within 3 cells
-  (richer, more concentrated deposits are worth more), fresh water (on or next to a river),
-  coastal access and hills, with penalties for overlapping the workable land of existing cities
-  and a small outward bonus for settling the frontier. The highest-scoring site wins, with a little
-  random jitter.
+- **Site score (weather & river first, no random placement)** — within that border, workable
+  rings 1–3 around the candidate are scored for food (`landFood`), live **growing weather**
+  (`cityGrowingWeather`: a mild temperature band around 22 °C with frost/heat falloff, moist/fertile
+  soil, river water and biome suitability), and production (forest, hills, mountain), plus nearby
+  resource deposits within 3 cells (richer, more concentrated deposits are worth more), coastal
+  access and hills, with penalties for overlapping the workable land of existing cities and a small
+  outward bonus for settling the frontier. **River water dominates suitability:** a river on the
+  site gives the strongest pull, and if no frontier site is on/next to a river the score keeps
+  pulling toward the candidate closest to one (river-distance pull up to 6 cells). The highest
+  scoring site wins deterministically — there is no random jitter.
 **Seafaring and overseas colonies.** Once a nation has **water transport / shipping** (any
 shipping level, 1–6) its city-founding search also looks for coastal colony sites: unowned,
 habitable, food-bearing **coastal** cells (adjacent to ocean) that satisfy the same city spacing
@@ -1062,9 +1303,10 @@ its coastal cities or its port:
 A sea colony has **no border-touching requirement**: it may be founded on another continent, far
 from its nearest settlement and away from the nation's main boundary. It claims its own coastal
 cell on founding and then expands its own bubble normally. When both border and sea sites are
-available, seafaring nations mix both (sea-colony chance 35 % at level 1, 45 % at level 2 and
-55 % at level 3+), with a scoring bonus for coastal sites and extra preference for a different
-landmass; if only one kind of site exists, that kind is used.
+available, seafaring nations compare them by the same growing-weather/river/food score (with a
+coastal bonus and extra preference for a different landmass) and pick the higher-scoring site
+deterministically instead of rolling a random sea chance; if only one kind of site exists, that
+kind is used.
 
 Settlers are not created from nothing: the mother city (the largest city) must hold at least
 `settlers + 260` people (settlers ≈ 85–190 depending on fertility and hard work), and that
@@ -1084,19 +1326,50 @@ brings in taxes and production**; its maintenance stays high while its tax base 
 once its population and production grow enough to pay taxes and cover its upkeep does it stop
 being a drain on the treasury.
 
-On top of that, each city pays daily **infrastructure upkeep** for the technologies the nation
-has researched (scaled by the city's population):
-- **Footpaths** — Trails: `1.5 + 0.004 × population` gold/day.
-- **Roads & transport** — Road Networks (1), Paved Highways (2), Automobiles (3), High-Speed Rail
-  (4), Maglev Networks (5): `level × (2.5 + 0.008 × population)` gold/day.
-- **Water supply** — Aqueducts (1), Public Health (2), Reinforced Concrete (3):
-  `level × (1.5 + 0.010 × population)` gold/day.
-- **Power plants & grid** — Coal Power (1), Power Grids (2), Nuclear Fission (3), Solar Power (4),
-  Fusion Power (5): `level × (3.0 + 0.022 × population)` gold/day.
-- **City walls & defences** — Mudbrick Walls (1), Stone Masonry (2, Stone Walls), Castles (3, Castle
-  Walls), Star Forts (4), Reinforced Concrete (5, Reinforced Concrete Walls):
-  `level × (1.5 + 0.006 × population)` gold/day. Each wall tier adds `+120` city defense strength
-  and slows a siege by `+0.85` pressure steps, so walled cities hold out longer before falling.
+On top of that, each city builds and maintains **public facilities paid from the national
+treasury**. Every facility has a one-off capital cost (deducted from the treasury when the project
+starts; a city starts at most one project per 0.75 simulated days, or closes one excess facility
+per day) and a daily upkeep paid before policy spending. Upkeep for a settlement scales with its
+population and era: `unit = (0.8 + 0.18 × population^0.65) × (1 + 0.015 × era)` gold/day, weighted
+by facility type (footpath 0.70, road level 0.90, water level 0.85, power level 1.10, defences
+level 0.80, school 1.00, college 1.20, university 1.70, hospital 1.15, park 0.60, bank 0.70, civic
+building 0.90, dock level 0.80).
+
+- **Footpaths** — Trails: level 1 (all settlements). **Roads** — Road Networks (1) through Maglev
+  Networks (5), built up to a settlement-size cap (`1 + (cityLevel − 1)/2`, max 5) and only in
+  towns/cities, not villages.
+- **Water supply** — Aqueducts (1), Public Health (2), Reinforced Concrete (3).
+- **Electrical grid** — Coal Power (1), Power Grids (2), Nuclear Fission (3), Solar Power (4),
+  Fusion Power (5). Both water and power levels are capped by settlement size.
+- **Defences** — Mudbrick Walls (1), Stone Masonry (2, Stone Walls), Castles (3), Star Forts (4),
+  Reinforced Concrete (5). Each built wall tier adds `+120` city defense strength and slows a siege
+  by `+0.85` pressure steps, so walled cities hold out longer before falling.
+- **Schools / colleges / universities** — built as above (education funding ratio controls demand).
+- **Hospitals** — from era 4 (Early Medieval): base
+  `round(population / max(450, 1600 / (1 + 0.20·era + 0.10·min(health tech bonus, 2.5)))) × health funding`.
+- **Parks** (population ≥ 600), **banks** (era ≥ 2, towns/cities), **civic buildings/town halls**
+  (every settlement, scaling with population) and **docks** (settlements beside sea/river; village
+  jetty for ≥140 people, town landing, city docks up to level 5 capped by size).
+- **Construction priority:** paths → water → schools → civic → roads → hospitals → power →
+  defences → docks → parks → banks → colleges → universities. A city waits for its construction
+  cooldown and only starts a project if the treasury can pay its capital cost.
+- **Unpaid upkeep and hoarding:** payments are limited by the treasury (no free deficit). City
+  maintenance is paid first, then facility upkeep, then policy spending, then new construction from
+  whatever surplus remains. If facility upkeep cannot be fully paid, facility services are scaled
+  down immediately, disrepair builds up and facilities close one by one. A government that keeps
+  education/health policy low while hoarding gold ends up with fewer schools, colleges,
+  universities and hospitals — slower literacy/research, lower quality of life and shorter life
+  expectancy.
+- **What built facilities provide:**
+  - **Education coverage** (schools, colleges, universities) → literacy, research and part of
+    quality of life.
+  - **Hospitals & clean water** → health coverage: lowers city death rates (`death × max(0.55,
+    1 − 0.32·healthCoverage)`) and adds up to `+8` years for hospitals and `+5` for water to life
+    expectancy; power adds `+2`; neglect of facilities subtracts up to `−2.5`.
+  - **Quality of life** (weighted water/power/hospital/education/park/civic/bank coverage, scaled
+    by upkeep funding) feeds happiness: `clamp((quality − 0.40) × 20, −10, +10)`.
+  - **Productivity** (roads, power, water, docks, banks, civic) gives a modest city-GDP multiplier
+    up to `×1.35`.
 
 **Government spending by era.** The state also pays daily expenses out of the treasury that mirror
 what real governments had to fund in each age, all as shares of daily GDP (`GDP/365.2425`) so
@@ -1125,17 +1398,21 @@ spending by 50 %.
 **AI-directed policy spending and its links.** For AI-led nations the ruler chooses each
 government spending share in `"spending"` (percent of GDP per day, 0–25 % each):
 `military`, `administration`, `education`, `health`, `culture`, `law_order`, `welfare`, `science`.
-The actual expense is `dailyGDP × share`; the AI may run a deficit if the nation needs investment
-(the treasury floor is 0). Missing categories receive the AI's need-based balancing proposal
+The planned expense is `dailyGDP × share`, but only what the treasury can actually pay is spent
+(city maintenance and facility upkeep take priority, so policies may be partially underfunded when
+the treasury is empty; deficits are not free). Missing categories receive the AI's need-based balancing proposal
 (literacy gap → more education; life expectancy lagging the era → more health; war → more
 military; high crime → more law & order; low happiness → more culture and welfare; research
 behind → more science). Spending policy is linked to real outcomes:
-- **Education → schools & literacy:** school count is multiplied by the education funding ratio
-  (clamped 0.25×–4×); more spending opens new schools and raises literacy.
-- **Health / medication → life expectancy, deaths & happiness:** health spending multiplies the
-  mortality factor (`clamp(1.25 − 0.25 × healthFunding, 0.70, 1.20)` beside medical research),
-  raises life expectancy (`28 + 3.8·era + min(20, 1.5·medicalKnowledge) + healthSpendLift + foodLift`,
-  clamped 20–92 years) and adds happiness (`+clamp((healthFunding − 1)·10, −5, +12)`).
+- **Education → schools, colleges, universities & literacy:** facility demand is multiplied by the
+  education funding ratio; more spending builds and maintains more schools/colleges/universities
+  and raises literacy, while starving it closes excess institutions.
+- **Health / medication → hospitals, life expectancy, deaths & happiness:** health funding controls
+  how many hospitals cities want and multiplies the mortality factor
+  (`clamp(1.25 − 0.25 × healthFunding, 0.70, 1.20)` beside medical research), raises life expectancy
+  (`24 + 3.2·era + 0.9·min(20, 1.5·medicalKnowledge) + healthSpendLift + foodLift + hospital/water/power
+  facility lifts − neglect penalty`, clamped 20–96 years) and adds happiness
+  (`+clamp((healthFunding − 1)·10, −5, +12)`), with unpaid policy payments reducing the effect.
 - **Law & order → crime & stability:** crime is multiplied by
   `clamp(1.30 − 0.30 × min(lawFunding, 2.5), 0.50, 1.30)`; stability rises with law and
   administration funding.
@@ -1157,17 +1434,18 @@ percentage beside each expense line and adds a **Life expectancy** tile.
 - **Income** — taxes on GDP (cities and realm production), gold mining, net resource trade and
   net manufactured-goods trade.
 - **Expenses** — city maintenance, footpaths, roads & transport, water supply, power plants &
-  grid, military & defence, administration & courts, education & schools, health & sanitation,
-  religion/culture & arts, law & order, poor relief & welfare (when active) and science &
-  research.
-- **Net balance → Treasury** — income minus expenses is added to the treasury every step (the
-  treasury cannot fall below zero); one-off costs such as farm building and new city expeditions
-  are paid separately.
+  grid, city walls & defences, school/college/university upkeep, hospital upkeep, park/bank/civic
+  building/dock upkeep, military & defence, administration & courts, education & schools, health
+  & sanitation, religion/culture & arts, law & order, poor relief & welfare (when active), science
+  & research and public works/facility construction.
+- **Net balance → Treasury** — income minus actually paid expenses is added to the treasury every
+  step (the treasury cannot fall below zero); one-off costs such as farm building, facility
+  construction and new city expeditions are paid from the treasury.
 
 Clicking a city on the globe opens its city map and details column, which now shows a **Taxes &
 City Expenses** panel immediately: taxes generated by that city's GDP, city maintenance,
-footpaths, roads & transport, water supply, power plants & grid, and the city balance (gold per
-day). The city sheet (when opened) has the same **City Finances** panel.
+footpaths, roads & transport, water supply, power plants & grid, defences, school/college/
+university/hospital/park/bank/civic/dock upkeep, and the city balance (gold per day). The city sheet (when opened) has the same **City Finances** panel.
 The nation sheet's Treasury tile also shows tax rate and total daily upkeep (`upkeep X/day`).
 
 **Absorption is deliberately rare.** A nation's urban reach is
@@ -1274,16 +1552,32 @@ still fighting on each side, how many have fallen, each side's military technolo
 Military-category advances, their latest era and cumulative military bonus), military strength and
 conquests. When a city is captured, it changes owner, loses
 part of its population and keeps a `founderShare` for its original inhabitants that decays over
-time as the conqueror's settlers and assimilation take over; a nation that loses its last city
-collapses and its remaining lands pass to the conqueror. Captured cities can be retaken in later
+time as the conqueror's settlers and assimilation take over. **Research inheritance:** each city
+captured transfers one technology the defeated nation knows and the capturing nation still lacks
+(the defeated nation never loses its research). A technology whose prerequisites the capturer
+already knows takes effect immediately; otherwise it is granted pending and activates once its
+prerequisites are complete. The inherited technology is shown in the city's Conquest History.
+A nation that loses its last city collapses and its remaining lands pass to the conqueror.
+**Foreign-rule unrest and revolts:** a city whose founder was another nation keeps a latent old
+nation; in an overextended empire (many cities, sprawling territory, far from the capital) with
+low stability/happiness and few administration/law controls, its foreign-origin quarters build
+`unrest` (0–1, shown in the city's Conquest History and city map). When unrest passes a low
+threshold a small daily chance (about 1–2 % per year per city at high unrest) lets the city
+**flip back to its old nation**: the city and a small ring of neighbouring non-city land are
+transferred, the old owner keeps the rest (or collapses if it was its last city), and if the old
+nation had previously collapsed it is **revived** with this city as its new capital. The city
+records the revolt year and restored nation in its history. Captured cities can be retaken in later
 wars.**GDP, happiness and government.** **GDP is gross domestic production per year** — the total
 value of everything produced annually: city output (population, hard work, intelligence,
 creativity, Economy technologies, government, happiness, peace, trade links and resource bonus)
 plus the yearly value of all mining, farming, fishing and manufactured goods. City GDP is each
 city's annual contribution and national GDP is their sum plus resource and manufacturing
 production; **GDP per person is GDP / total population**. Taxes flow into the treasury daily at
-`(annual GDP / 365.2425) × tax rate`, the treasury funds armies, expansion, farms and city
-founding, and it also receives every unit of mined gold (and net trade earnings).
+`(annual GDP / 365.2425) × tax rate`, the treasury funds city maintenance, facility upkeep and
+construction (schools, colleges, universities, hospitals, roads, footpaths, water, power, docks,
+defences, parks, banks and civic buildings), policy spending, armies, expansion, farms and city
+founding, and it also receives every unit of mined gold (and net trade earnings). Payments are
+limited by the available treasury; unpaid upkeep closes facilities.
 Happiness is a target toward which each nation relaxes, driven by food security, war weariness,
 taxation, government, attributes, stability and recent conquests; stability is driven by
 government, discipline, cooperation, wars and city count. Happiness and stability both feed
@@ -1367,13 +1661,35 @@ message under the World panel; the last save/load result is also shown there for
 
 The **AI** tab in the lower-right panel connects the simulation to an LLM through Ollama.
 
-- **Engine selector** — **Off** (WorldSim's own automatic rules decide research, war and town
-  founding) or **AI · Ollama** (the model decides). The provider list is an enum so more engines
-  can be added later.
-- **Model picker at the top** — lists every chat-capable model on the configured Ollama server
-  (fetched from `GET /api/tags`; decision-only and embedding-only models are filtered out using
-  the capabilities Ollama reports), with a refresh button; the chosen model is the **default**
-  used for new nations and for nations without their own model. The non-secret settings live in
+- **Engine toggles** — three on/off toggle buttons: **AI Ollama** (Ollama Cloud at
+  `https://ollama.com` or any custom Ollama server), **Ollama Local** (defaults to
+  `http://localhost:11434`, no API key needed; start it with `ollama serve` and
+  `ollama pull <model>`; only on-device models are shown — Ollama cloud stubs reported by
+  `/api/tags` are filtered out), and **MLX** (defaults to `http://127.0.0.1:19500` for oMLX; use
+  `http://127.0.0.1:8080` for `mlx_lm.server`; an MLX OpenAI-compatible server using `/v1/models`
+  for the model list and `/v1/chat/completions` for decisions; only `llm`/`vlm`/chat models are
+  listed, and if the server requires an API key — as oMLX does — enter it in the API key field;
+  MLX keys are stored in a separate Keychain account from the Ollama Cloud key). **Only one
+  engine can be on at a time:** turning one on automatically turns the other two off; clicking the
+  active toggle turns AI off (WorldSim's own automatic rules then decide). The **MODEL — ALL
+  ENGINES** dropdown at the top of the AI tab is one combined list of every chat model from
+  **Ollama Cloud**, **Ollama Local** and **oMLX**, grouped under those three headings; picking a
+  model also switches the active engine to that model's engine (the toggles follow it). Each
+  engine has its own URL and Keychain key (Ollama Cloud: `ollama-api-key`; oMLX: `mlx-api-key`),
+  and the manual model field can still add a model name not listed. Each nation's own model
+  dropdown (Nation Models list and nation sheet header) offers the same combined list, tagged by
+  engine; if a nation has no model selected it falls back to the default model and engine chosen
+  in the AI tab.
+- **Combined model dropdown at the top** — fetches three lists in parallel with a refresh button:
+  Ollama Cloud (`/api/tags` on the cloud/custom URL with its Keychain key), Ollama Local
+  (`/api/tags` on `localhost:11434`, on-device models only, cloud stubs filtered out) and oMLX
+  (`/v1/models` on `127.0.0.1:19500` with its separate Keychain key, `llm`/`vlm` chat models only).
+  All models appear in one dropdown grouped under **Ollama Cloud**, **Ollama Local** and
+  **oMLX**; choosing a model selects its engine automatically and that model becomes the
+  **default** for nations without their own model. The server box and labels change to match the
+  selected engine (Ollama Cloud Server / Ollama Local Server / oMLX Server, with the matching API
+  key label). Each nation's model details dropdown selects from the same combined list and records
+  the engine that serves its chosen model. The non-secret settings live in
   `~/Library/Application Support/WorldSim/ai_settings.json` (provider, server URL, default model,
   decision interval), separate from the game session, so they persist across worlds and launches.
   **The API key is never stored in the repository, the settings JSON, the session file or logs:**
@@ -1394,33 +1710,66 @@ The **AI** tab in the lower-right panel connects the simulation to an LLM throug
   model. Different nations can therefore be led by different models (all using the same key),
   each pursuing its own nation's interests; the decision log tags every entry with the model
   that made it.
-- **Decision cadence** — each living nation is asked for a decision when its research project
-  changes, when it has no project, or once per interval (**Decide every 2 / 4 / 8 / 15 yr**;
-  default 4). **Batched by model:** all due nations that share the same model are packaged into a
-  single request (one prompt with the shared rules once and a clearly delimited brief for each
-  nation; the model returns one `{"decisions":[...]}` JSON object with one decision per nation).
-  Request count therefore equals the number of distinct models in use, not the number of nations —
-  if all nations share a model, all their decisions arrive in one request. A model with a batch in
-  flight is skipped until it returns; **Ask AI now** sends a fresh batched decision for every
-  nation immediately. Requests run asynchronously so the simulation never blocks.
-- **Rules and objectives in the prompt** — before deciding, every nation's ruler is given the
-  rules of the world in the system prompt: how population grows and dies (food security, famine
-  below 30 %, crowding, war), where food comes from (crops by river, rainfall, climate and
-  altitude; herding limited by frost; fishing on coasts), how research points are produced
-  (population × growth × communication, talent, government, contentment, research bonuses), the
-  560-technology tree with its prerequisites and bonuses, when towns may be founded near the
-  mother city and how they are later absorbed, how territory follows population, how trade links
-  raise GDP and happiness and discourage war, and the war rules (borders, truce, standing armies,
-  front line, sieges, battle deaths subtracted from population, automatic peace treaties,
-  collapse when the last city falls). It also states the nation's **objectives**: keep people fed,
-  growing and content; advance knowledge and communication; allow towns and territory to grow;
-  prefer trade and peace and fight only when war is clearly winnable and advantageous, seeking
-  peace when a war turns against the nation. The user prompt then describes the nation
-  (government, era, population, growth, happiness, stability, food security, treasury, GDP,
-  attributes, regions, cities, military strength, technologies known, active wars, land
-  neighbours with their strength and trade relations, current research, and the up-to-12 cheapest
-  available technologies with costs and effects, its cities with population, capacity, crowding,
-  happiness, crime and current city tax, and its government budget) and asks for one JSON object:
+- **Decision cadence (one synchronized clock)** — all nations share ONE decision schedule:
+  the simulation year is taken modulo the selected interval (**Decide every 2 / 4 / 8 / 15 yr**;
+  default 4) and whenever `year % interval == 0` the AI cycle fires for every living nation at
+  once. Research progress, tech changes and different nation founding times never trigger
+  extra or staggered calls. **Outside source vs local models:**
+  - **Outside source (AI Ollama / cloud):** all living nations sharing the same engine + server +
+    model are packaged into **one single batched request** (the shared rules once, then a clearly
+    delimited brief for each nation; the model returns one `{"decisions":[...]}` JSON object with
+    one decision per nation). Request count equals the number of distinct cloud models in use.
+  - **Locally installed models (Ollama Local / oMLX):** the cycle is split into **one separate
+    single-nation request per nation**, queued and sent one at a time so each prompt is small and
+    local RAM use stays low. Each local call uses the full single-nation prompt (rules + that
+    nation's brief + field definitions) and its reply applies only to that nation. The waiting
+    dialog shows the nation currently being asked; the queue continues automatically until every
+    nation in the cycle has its own call. Request count therefore rises by one per nation for
+    local models, while a cloud model gets one call per cycle.
+  A model whose previous batch (or local queue) is still in flight skips that cycle until the next
+  one; **Ask AI now** is the only way to force an extra immediate cycle. **No AI calls happen
+  between cycles:** trade-talk replies and near-war crisis replies are resolved by deterministic
+  local rules instead of additional AI requests, so the waiting dialog and auto-pause appear only
+  on the scheduled 2/4/8/15-year cycle (or when you press Ask AI now). A cloud model therefore
+  makes exactly one request per cycle for all its nations.
+  Requests run asynchronously. **Auto-pause:** while any AI request (decision batch, trade talk
+  or near-war crisis) is waiting for a reply, the simulation pauses automatically and resumes only
+  when the last answer has arrived (a manual pause before the request is preserved). The AI tab
+  shows **Requests sent to models: N**, how many requests are currently waiting for a reply, and
+  whether the simulation is paused for AI. **Waiting dialog:** while a request is in flight, a
+  dialog shows the live counters — prompt **tokens sent**, **output tokens** generated so far,
+  **prefill TPS** and **generation TPS**, elapsed time and the model's output-token cap — updating
+  every 0.8 s for oMLX via its `/admin/api/activity` endpoint (Ollama engines show an estimated
+  prompt-token count and no live output/TPS because Ollama does not expose live counters). The
+  dialog closes by itself when the last reply arrives; closing it with the X, Hide or Esc hides it
+  while the request continues in the background. **Cancel AI** (in the dialog and next to Ask AI
+  now in the AI tab) cancels every waiting request's URLSession task immediately: cancelled replies
+  are ignored (no decisions applied, no error entries or trade/crisis dialogs recorded), the
+  waiting dialog closes, and the simulation returns to its previous pause state so the engine,
+  model or settings can be changed right away.
+- **Rules and objectives in the prompt (kept compact)** — before deciding, every nation's ruler is
+  given a compact set of decision-relevant rules in the system prompt: time and decision cadence,
+  population growth and deaths (food security, famine below 30 %, crowding, literacy, medical
+  knowledge, war), food and farm effects, research points and how the `research` choice works,
+  town founding conditions and upkeep, farm building, national and city taxes, government
+  spending categories and their outcomes (payments limited by the treasury; facility construction
+  and upkeep, hoarding consequences), income sources, trade links and
+  talks, automatic territory growth, and the war rules (one land neighbour, one war at a time,
+  2-year truce, aggression 60+/40−, fronts, sieges, battle deaths, automatic peace, collapse when
+  the last city falls). It also states the nation's **objectives**: keep people fed, growing and
+  content; advance knowledge and communication; allow towns and territory to grow; prefer trade
+  and peace and fight only when war is clearly winnable and advantageous, seeking peace when a
+  war turns against the nation. Implementation details the model cannot act on (city-site scoring
+  and bubble placement formulas, colony degree ranges, the full technology tree layout, the exact
+  farm-cost formula, per-line repetition of the same labels) are omitted. The user prompt then
+  describes the nation compactly: year, government, era, people (population, growth, happiness,
+  stability, food security, treasury, GDP, tax rate), ruler attributes, realm summary, cities
+  (population/capacity, crowding, happiness, crime, city tax), life expectancy and health
+  knowledge, current spending policy, a one-line budget summary, farm availability and next cost,
+  education, wars, land neighbours with strength and trade relations, current research, and the
+  up-to-12 cheapest available technologies with cost and effects. In a multi-nation batch the
+  shared living-nations list appears **once** at the top instead of being repeated in every
+  nation's block. The prompt asks for one JSON object:
   `{"research": "<available technology name>", "attack": "<neighbour name or none>", "peace": true|false, "found_city": true|false, "tax_rate": 15, "city_taxes": {"City name": 18}, "spending": {"military": 2.0, "administration": 1.0, "education": 2.0, "health": 1.5, "culture": 0.5, "law_order": 0.8, "welfare": 0.5, "science": 1.0}, "reason": "<short sentence>"}`.
   - **Taxes** — `tax_rate` sets the national rate; optional `city_taxes` maps exact city names to
     that city's own tax percentage (city rates are clamped to 2–45 %). The prompt explains that
@@ -1430,9 +1779,12 @@ The **AI** tab in the lower-right panel connects the simulation to an LLM throug
     proper tax rate after each decision.
   - **Spending** — `spending` sets the government's daily policy shares of GDP (percent, 0–25)
     for military, administration, education, health, culture, law_order, welfare and science.
-    These are paid from the treasury and may run a deficit; omitted categories get the AI's
-    need-based proposal. Each category is linked to outcomes (schools/literacy, life expectancy
-    and deaths, crime, happiness, research, tax collection, army size).
+    These are paid from the treasury only as far as it can pay (no free deficit); omitted
+    categories get the AI's need-based proposal. Education/health shares also determine how many
+    schools/colleges/universities/hospitals cities want to build and keep; low shares/hoarding
+    reduce literacy, research, life expectancy and quality of life. Each category is linked to
+    outcomes (schools/literacy, health/life expectancy/deaths, crime, happiness, research, tax
+    collection, army size).
   - **Research** redirects the nation's current project to the chosen available technology.
   - **Attack** declares war on that land neighbour (same setup as an automatic war: standing
     armies, front line and crossed-swords marker, broken trade link); invalid targets (not a
@@ -1442,12 +1794,14 @@ The **AI** tab in the lower-right panel connects the simulation to an LLM throug
   - **Near-war crises** — while AI is on, an aggressive ruler (aggression ≥ 34) periodically
     threatens a land neighbour with war over a border dispute, resource deposit, failed trade or
     expansion pressure (at most one crisis at a time, about once a year per aggressor). The
-    target's own AI model is asked for one short line starting with **ARGUE**, **DEAL** or
-    **DEFY**. An argument defuses the crisis when the aggressor's aggression is low, the target
-    is militarily strong, or trade ties are good; a deal creates or strengthens a trade link (or
-    pays 15 % of the target's treasury in tribute if no trade route is possible); defiance
-    usually means war unless the aggressor is weak or backs down. Defused crises and crises that
-    turn into war are both recorded in the **War Like** tab.
+    target's reply (an argument, a deal or defiance) is chosen by deterministic local rules from
+    the target's attributes, military strength and trade ties — **no extra AI request is made**,
+    so the cycle stays one cloud call and never pauses the simulation between cycles. An argument
+    defuses the crisis when the aggressor's aggression is low, the target is militarily strong,
+    or trade ties are good; a deal creates or strengthens a trade link (or pays 15 % of the
+    target's treasury in tribute if no trade route is possible); defiance usually means war
+    unless the aggressor is weak or backs down. Defused crises and crises that turn into war are
+    both recorded in the **War Like** tab (reply model `Automatic`).
   - **Peace** ends all of the nation's current wars immediately as a white peace.
   - **Found city** — `false` pauses town founding for that nation; `true` releases it.
   - While AI is on, automatic random border war declarations skip AI-controlled nations, so their

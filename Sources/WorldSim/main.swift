@@ -1,5 +1,7 @@
 import AppKit
 
+if CityShot.runIfRequested() { exit(0) }
+
 let application = NSApplication.shared
 let appDelegate = AppDelegate()
 application.delegate = appDelegate

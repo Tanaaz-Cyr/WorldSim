@@ -242,8 +242,147 @@ struct NationAttributes: Codable, Equatable {
 
 // MARK: - Nations, cities, wars
 
-/// Daily gold cost of the infrastructure a city maintains (per day), unlocked
-/// by the nation's researched technologies.
+/// The public works and institutions a settlement has actually built and pays
+/// to maintain. Levels (paths/roads/water/power/defences/docks) and counts
+/// (schools, colleges, universities, hospitals, parks, banks, civic buildings)
+/// all require capital from the national treasury and daily upkeep; if a
+/// nation hoards or runs short, nothing here is free and unbuilt/unpaid
+/// facilities do not provide services.
+enum FacilityKind: Int, CaseIterable {
+    case paths = 0, roads, water, power, defenses, schools, colleges, universities, hospitals, parks, banks, civic, docks
+
+    var displayName: String {
+        switch self {
+        case .paths: return "Footpaths"
+        case .roads: return "Roads"
+        case .water: return "Water supply"
+        case .power: return "Electrical grid"
+        case .defenses: return "Defences"
+        case .schools: return "School"
+        case .colleges: return "College"
+        case .universities: return "University"
+        case .hospitals: return "Hospital"
+        case .parks: return "Park"
+        case .banks: return "Bank"
+        case .civic: return "Town hall"
+        case .docks: return "Dock"
+        }
+    }
+
+    /// Construction priority: basic life/education needs first, prestige and
+    /// higher learning later.
+    static let buildOrder: [FacilityKind] = [
+        .paths, .water, .schools, .civic, .roads, .hospitals, .power,
+        .defenses, .docks, .parks, .banks, .colleges, .universities
+    ]
+}
+
+struct CityFacilities: Codable, Equatable {
+    var paths: Int = 0
+    var roads: Int = 0
+    var water: Int = 0
+    var power: Int = 0
+    var defenses: Int = 0
+    var schools: Int = 0
+    var colleges: Int = 0
+    var universities: Int = 0
+    var hospitals: Int = 0
+    var parks: Int = 0
+    var banks: Int = 0
+    var civic: Int = 0
+    var docks: Int = 0
+    /// Fractional unpaid-upkeep backlog; when it reaches 1 a facility closes.
+    var disrepair: Double = 0
+    /// Days until this city can start its next construction project.
+    var buildCooldown: Double = 0
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case paths, roads, water, power, defenses, schools, colleges, universities,
+             hospitals, parks, banks, civic, docks, disrepair, buildCooldown
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        paths = try c.decodeIfPresent(Int.self, forKey: .paths) ?? 0
+        roads = try c.decodeIfPresent(Int.self, forKey: .roads) ?? 0
+        water = try c.decodeIfPresent(Int.self, forKey: .water) ?? 0
+        power = try c.decodeIfPresent(Int.self, forKey: .power) ?? 0
+        defenses = try c.decodeIfPresent(Int.self, forKey: .defenses) ?? 0
+        schools = try c.decodeIfPresent(Int.self, forKey: .schools) ?? 0
+        colleges = try c.decodeIfPresent(Int.self, forKey: .colleges) ?? 0
+        universities = try c.decodeIfPresent(Int.self, forKey: .universities) ?? 0
+        hospitals = try c.decodeIfPresent(Int.self, forKey: .hospitals) ?? 0
+        parks = try c.decodeIfPresent(Int.self, forKey: .parks) ?? 0
+        banks = try c.decodeIfPresent(Int.self, forKey: .banks) ?? 0
+        civic = try c.decodeIfPresent(Int.self, forKey: .civic) ?? 0
+        docks = try c.decodeIfPresent(Int.self, forKey: .docks) ?? 0
+        disrepair = try c.decodeIfPresent(Double.self, forKey: .disrepair) ?? 0
+        buildCooldown = try c.decodeIfPresent(Double.self, forKey: .buildCooldown) ?? 0
+    }
+
+    func value(_ kind: FacilityKind) -> Int {
+        switch kind {
+        case .paths: return paths
+        case .roads: return roads
+        case .water: return water
+        case .power: return power
+        case .defenses: return defenses
+        case .schools: return schools
+        case .colleges: return colleges
+        case .universities: return universities
+        case .hospitals: return hospitals
+        case .parks: return parks
+        case .banks: return banks
+        case .civic: return civic
+        case .docks: return docks
+        }
+    }
+
+    mutating func setValue(_ kind: FacilityKind, _ v: Int) {
+        switch kind {
+        case .paths: paths = v
+        case .roads: roads = v
+        case .water: water = v
+        case .power: power = v
+        case .defenses: defenses = v
+        case .schools: schools = v
+        case .colleges: colleges = v
+        case .universities: universities = v
+        case .hospitals: hospitals = v
+        case .parks: parks = v
+        case .banks: banks = v
+        case .civic: civic = v
+        case .docks: docks = v
+        }
+    }
+
+    mutating func add(_ o: CityFacilities) {
+        paths += o.paths; roads += o.roads; water += o.water; power += o.power
+        defenses += o.defenses; schools += o.schools; colleges += o.colleges
+        universities += o.universities; hospitals += o.hospitals; parks += o.parks
+        banks += o.banks; civic += o.civic; docks += o.docks
+    }
+
+    /// Closes one unit/level in reverse construction priority (used when the
+    /// treasury cannot pay upkeep).
+    mutating func closeOne() -> Bool {
+        for kind in FacilityKind.buildOrder.reversed() {
+            let v = value(kind)
+            if v > 0 { setValue(kind, v - 1); return true }
+        }
+        return false
+    }
+
+    var isEmpty: Bool {
+        FacilityKind.allCases.allSatisfy { value($0) <= 0 }
+    }
+}
+
+/// Daily gold cost of the infrastructure a city maintains (per day): built
+/// footpaths, roads, water works, power grid, defences, schools, colleges,
+/// universities, hospitals, parks, banks, civic buildings and docks.
 struct InfrastructureExpenses: Codable, Equatable {
     var footpaths: Double = 0
     var roads: Double = 0
@@ -251,12 +390,24 @@ struct InfrastructureExpenses: Codable, Equatable {
     var powerPlants: Double = 0
     /// City walls and fortifications upkeep.
     var walls: Double = 0
-    var total: Double { footpaths + roads + waterSupply + powerPlants + walls }
+    var schools: Double = 0
+    var colleges: Double = 0
+    var universities: Double = 0
+    var hospitals: Double = 0
+    var parks: Double = 0
+    var banks: Double = 0
+    var civic: Double = 0
+    var docks: Double = 0
+    var total: Double {
+        footpaths + roads + waterSupply + powerPlants + walls + schools + colleges
+            + universities + hospitals + parks + banks + civic + docks
+    }
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case footpaths, roads, waterSupply, powerPlants, walls
+        case footpaths, roads, waterSupply, powerPlants, walls, schools, colleges,
+             universities, hospitals, parks, banks, civic, docks
     }
 
     /// Tolerant decoding for saves made before a category existed.
@@ -267,14 +418,32 @@ struct InfrastructureExpenses: Codable, Equatable {
         waterSupply = try c.decodeIfPresent(Double.self, forKey: .waterSupply) ?? 0
         powerPlants = try c.decodeIfPresent(Double.self, forKey: .powerPlants) ?? 0
         walls = try c.decodeIfPresent(Double.self, forKey: .walls) ?? 0
+        schools = try c.decodeIfPresent(Double.self, forKey: .schools) ?? 0
+        colleges = try c.decodeIfPresent(Double.self, forKey: .colleges) ?? 0
+        universities = try c.decodeIfPresent(Double.self, forKey: .universities) ?? 0
+        hospitals = try c.decodeIfPresent(Double.self, forKey: .hospitals) ?? 0
+        parks = try c.decodeIfPresent(Double.self, forKey: .parks) ?? 0
+        banks = try c.decodeIfPresent(Double.self, forKey: .banks) ?? 0
+        civic = try c.decodeIfPresent(Double.self, forKey: .civic) ?? 0
+        docks = try c.decodeIfPresent(Double.self, forKey: .docks) ?? 0
     }
 
     mutating func add(_ other: InfrastructureExpenses) {
-        footpaths += other.footpaths
-        roads += other.roads
-        waterSupply += other.waterSupply
-        powerPlants += other.powerPlants
-        walls += other.walls
+        footpaths += other.footpaths; roads += other.roads; waterSupply += other.waterSupply
+        powerPlants += other.powerPlants; walls += other.walls
+        schools += other.schools; colleges += other.colleges; universities += other.universities
+        hospitals += other.hospitals; parks += other.parks; banks += other.banks
+        civic += other.civic; docks += other.docks
+    }
+
+    func scaled(by f: Double) -> InfrastructureExpenses {
+        var e = InfrastructureExpenses()
+        e.footpaths = footpaths * f; e.roads = roads * f; e.waterSupply = waterSupply * f
+        e.powerPlants = powerPlants * f; e.walls = walls * f
+        e.schools = schools * f; e.colleges = colleges * f; e.universities = universities * f
+        e.hospitals = hospitals * f; e.parks = parks * f; e.banks = banks * f
+        e.civic = civic * f; e.docks = docks * f
+        return e
     }
 }
 
@@ -297,11 +466,14 @@ struct GovernmentBudget: Codable, Equatable {
     var lawOrder: Double = 0
     var welfare: Double = 0
     var scienceResearch: Double = 0
+    /// One-off capital spent on building facilities (schools, roads, docks...).
+    var facilityConstruction: Double = 0
     var netBalance: Double = 0
     var totalIncome: Double { taxIncome + goldMining + resourceTrade + manufacturingTrade }
     var totalExpenses: Double {
         cityMaintenance + infrastructure.total + militaryMaintenance + administration
             + education + healthCare + religionCulture + lawOrder + welfare + scienceResearch
+            + facilityConstruction
     }
 
     init(taxIncome: Double = 0, goldMining: Double = 0, resourceTrade: Double = 0,
@@ -310,7 +482,7 @@ struct GovernmentBudget: Codable, Equatable {
          militaryMaintenance: Double = 0, administration: Double = 0,
          education: Double = 0, healthCare: Double = 0, religionCulture: Double = 0,
          lawOrder: Double = 0, welfare: Double = 0, scienceResearch: Double = 0,
-         netBalance: Double = 0) {
+         facilityConstruction: Double = 0, netBalance: Double = 0) {
         self.taxIncome = taxIncome
         self.goldMining = goldMining
         self.resourceTrade = resourceTrade
@@ -325,13 +497,14 @@ struct GovernmentBudget: Codable, Equatable {
         self.lawOrder = lawOrder
         self.welfare = welfare
         self.scienceResearch = scienceResearch
+        self.facilityConstruction = facilityConstruction
         self.netBalance = netBalance
     }
 
     enum CodingKeys: String, CodingKey {
         case taxIncome, goldMining, resourceTrade, manufacturingTrade, cityMaintenance,
              infrastructure, militaryMaintenance, administration, education, healthCare,
-             religionCulture, lawOrder, welfare, scienceResearch, netBalance
+             religionCulture, lawOrder, welfare, scienceResearch, facilityConstruction, netBalance
     }
 
     /// Tolerant decoding: budgets saved before a category existed load with 0
@@ -352,6 +525,7 @@ struct GovernmentBudget: Codable, Equatable {
         lawOrder = try c.decodeIfPresent(Double.self, forKey: .lawOrder) ?? 0
         welfare = try c.decodeIfPresent(Double.self, forKey: .welfare) ?? 0
         scienceResearch = try c.decodeIfPresent(Double.self, forKey: .scienceResearch) ?? 0
+        facilityConstruction = try c.decodeIfPresent(Double.self, forKey: .facilityConstruction) ?? 0
         netBalance = try c.decodeIfPresent(Double.self, forKey: .netBalance) ?? 0
     }
 }
@@ -494,18 +668,33 @@ struct Nation: Codable, Identifiable {
     var resourceBonus: Double? = nil
     /// Technology indices granted for free that are still waiting for their prerequisites.
     var gifted: [Int]? = nil
-    /// Ollama model that decides for this nation while AI mode is on (nil = the default model).
+    /// Ollama/MLX model that decides for this nation while AI mode is on (nil = the default model).
     var aiModel: String? = nil
+    /// Engine that serves `aiModel` (AIProvider raw value); nil = default engine.
+    var aiModelProvider: String? = nil
     var territoryCount: Int = 0
     var population: Double = 0
     /// Annual fractional growth of the population (births minus deaths), as last computed.
     var annualGrowth: Double? = nil
     /// Research points per day, as last computed.
     var researchPerDay: Double? = nil
-    /// Literacy rate (0…1) and the schools / universities the nation has established.
+    /// Literacy rate (0…1) and the schools / colleges / universities the
+    /// nation's cities have actually built and maintained.
     var literacyRate: Double? = nil
     var schools: Int? = nil
+    var colleges: Int? = nil
     var universities: Int? = nil
+    /// Sum of every city's built facilities and the services they deliver.
+    var publicFacilities: CityFacilities? = nil
+    /// Fraction of facility upkeep the treasury actually paid last step (0…1).
+    var facilityFunding: Double? = nil
+    /// Quality-of-life coverage from water, power, hospitals, parks, civic
+    /// buildings and banks (0…1); missing facilities lower happiness and health.
+    var facilityQuality: Double? = nil
+    /// Health/water/power road/dock coverage and productivity multiplier from
+    /// built public facilities, recomputed each step.
+    var facilityHealthCoverage: Double? = nil
+    var facilityProductivity: Double? = nil
     var expansionBudget: Double = 0
     var cityFoundBudget: Double = 0
     var lastWarDay: Double? = nil
@@ -547,6 +736,9 @@ struct City: Codable, Identifiable {
     var taxIncomePerDay: Double? = nil
     var maintenancePerDay: Double? = nil
     var infrastructureExpenses: InfrastructureExpenses? = nil
+    /// Public works/institutions actually built by this settlement (paid for
+    /// from the national treasury).
+    var facilities: CityFacilities? = nil
     /// City walls tier (0 none, 1 mudbrick … 5 reinforced) and name, as
     /// unlocked by the owner's researched technologies, with their upkeep.
     var wallsLevel: Int? = nil
@@ -563,6 +755,16 @@ struct City: Codable, Identifiable {
     var captureCount: Int = 0
     var lastCapturedDay: Double? = nil
     var lastCapturedFromIndex: Int? = nil
+    /// Name of the technology inherited by the capturing nation when this city
+    /// was last captured (nil if none was available to inherit).
+    var lastCapturedTech: String? = nil
+    /// Resentment in the foreign-origin quarters of a captured/foreign-founded
+    /// city (0…1). Large empires with unhappy, unstable rule let it build until
+    /// the city can revolt back to its old nation.
+    var unrest: Double? = nil
+    /// When this city last revolted (and the old nation it returned to/revived).
+    var lastRevoltDay: Double? = nil
+    var lastRevoltNationIndex: Int? = nil
     var happiness: Double = 58
     var foodShare: Double = 0
     /// Pressure steps an attacking army has spent besieging this city.
@@ -1083,6 +1285,9 @@ final class CivilizationSimulation {
             nations[i] = n
         }
         cities = snapshot.cities
+        for ci in cities.indices where cities[ci].facilities == nil {
+            cities[ci].facilities = CityFacilities()
+        }
         wars = snapshot.wars
         warHistory = snapshot.warHistory ?? []
         tradeLinks = snapshot.tradeLinks ?? []
@@ -1099,6 +1304,9 @@ final class CivilizationSimulation {
         // far-flung territory that lies outside every city's reach.
         enforceCityBounds()
         lastCityBoundsDay = elapsedDays
+        for i in nations.indices where nations[i].isFounded {
+            refreshNationFacilities(index: i)
+        }
         if let w = weather { computeFoodSummaries(weather: w, onlyNation: nil) }
         return true
     }
@@ -1374,6 +1582,7 @@ final class CivilizationSimulation {
         if owners[cell] < 0 { owners[cell] = Int16(idx); n.territoryCount += 1 }
         var capital = City(name: cityName, cellIndex: cell, lat: center.lat, lon: center.lon, ownerIndex: idx, founderIndex: idx, isCapital: true, population: pop, foundedDay: day)
         capital.happiness = 60
+        capital.facilities = CityFacilities()
         capital.buildings = buildingsFor(city: &capital, nation: n)
         capital.gdp = cityGDP(pop: pop, nation: n)
         capital.crimeRate = cityCrimeRate(capital, n)
@@ -1381,10 +1590,13 @@ final class CivilizationSimulation {
         n.capitalCityID = capital.id
         n.citiesFounded = 1
         n.population = pop
-        n.schools = Self.schoolsCount(for: n)
-        n.universities = Self.universitiesCount(for: n)
-        n.literacyRate = Self.literacy(for: n, schools: n.schools, universities: n.universities)
+        n.schools = 0
+        n.colleges = 0
+        n.universities = 0
+        n.facilityFunding = 1.0
+        n.literacyRate = Self.literacy(for: n, schools: 0, universities: 0, colleges: 0)
         nations[idx] = n
+        refreshNationFacilities(index: idx)
         recomputeDerived(weather: w)
         computeFoodSummaries(weather: w, onlyNation: idx)
         revision += 1
@@ -1521,9 +1733,10 @@ final class CivilizationSimulation {
 
     /// Base research output (RP/day) of a founding-sized people of 300 with oral
     /// tradition, average talent and no bonuses; everything else scales from here.
-    /// Divided by 10 from the original 0.0031 so research is much slower to earn
-    /// and advances only gradually at first.
-    static let researchBaseRate = 0.00031
+    /// Reduced from the original 0.0031 (and then from 0.00031) so research is
+    /// much slower to earn and advances only gradually; the current value is
+    /// ~26% slower than 0.00031.
+    static let researchBaseRate = 0.00023
 
     // MARK: Schools, universities and literacy
 
@@ -1635,38 +1848,23 @@ final class CivilizationSimulation {
     /// band; thereafter roughly one school per ~1,200 people in the Stone Age,
     /// falling to several hundred per school in later eras as administration,
     /// research and public education grow (floor 120 people per school).
-    static func schoolsCount(for n: Nation) -> Int {
-        let era = Double(min(max(n.era, 0), TechTree.eras.count - 1))
-        let admin = min(max(n.bonuses.administration, 0.0), 10.0)
-        let research = min(max(n.bonuses.research, 0.0), 12.0)
-        let per = 1200.0 / (1.0 + 0.40 * era + 0.18 * admin + 0.12 * research)
-        let base = max(1, Int((max(n.population, 1.0) / max(120.0, per)).rounded()))
-        // Education spending above the baseline funds more schools; spending
-        // less closes schools (down to a quarter of the baseline count).
-        let fund = fundingRatio(n.spendingPolicy?.education, baseline: baselineEducationRate(for: n))
-        return max(1, Int((Double(base) * clampd(fund, 0.25, 4.0)).rounded()))
-    }
+    /// Schools actually built and maintained by the nation's cities. Nothing
+    /// is created for free: if the treasury has not funded schools, this is 0.
+    static func schoolsCount(for n: Nation) -> Int { n.schools ?? 0 }
 
-    /// Universities a nation has established: none before the Iron Age, then a
-    /// handful as population and higher learning grow.
-    static func universitiesCount(for n: Nation) -> Int {
-        let era = Double(min(max(n.era, 0), TechTree.eras.count - 1))
-        guard era >= 2.0 else { return 0 }
-        let admin = min(max(n.bonuses.administration, 0.0), 10.0)
-        let research = min(max(n.bonuses.research, 0.0), 12.0)
-        let per = 9000.0 / (1.0 + 0.35 * era + 0.18 * research + 0.12 * admin)
-        return max(0, Int((max(n.population, 0.0) / max(3000.0, per)).rounded()))
-    }
+    /// Universities actually built and maintained by the nation's cities.
+    static func universitiesCount(for n: Nation) -> Int { n.universities ?? 0 }
 
     /// Literacy rate (0…1). Schools (and universities) directly teach literacy:
     /// a Stone Age school still reaches about 20 pupils, so a nation with many
     /// schools never gets 0 % merely because formal communication bonuses are
     /// still small. Knowledge from writing, printing and media multiplies the
     /// result, the people's intelligence scales it, and universities add students.
-    static func literacy(for n: Nation, schools: Int? = nil, universities: Int? = nil) -> Double {
+    static func literacy(for n: Nation, schools: Int? = nil, universities: Int? = nil, colleges: Int? = nil) -> Double {
         let c = max(0.0, n.bonuses.communication)
-        let sc = Double(schools ?? schoolsCount(for: n))
-        let un = Double(universities ?? universitiesCount(for: n))
+        let sc = Double(schools ?? (n.schools ?? 0))
+        let un = Double(universities ?? (n.universities ?? 0))
+        let col = Double(colleges ?? (n.colleges ?? 0))
         let population = max(n.population, 1.0)
         // Even with almost no formal communication bonus, schooling gives basic
         // literacy; a floor of 1.0 in the knowledge term prevents literacy from
@@ -1676,8 +1874,9 @@ final class CivilizationSimulation {
         // Each school reaches ~20 pupils in the Stone Age, growing as knowledge
         // advances; each university reaches ~80 students early and more later.
         let pupilsPerSchool = 20.0 + 3.0 * min(c, 60.0)
+        let pupilsPerCollege = 60.0 + 3.5 * min(c, 60.0)
         let studentsPerUniversity = 80.0 + 4.0 * min(c, 60.0)
-        let coverage = clampd((sc * pupilsPerSchool + un * studentsPerUniversity) / population, 0.0, 1.0)
+        let coverage = clampd((sc * pupilsPerSchool + col * pupilsPerCollege + un * studentsPerUniversity) / population, 0.0, 1.0)
         let coverageF = 0.45 + 0.55 * coverage
         // Schooling alone contributes literacy even without advanced knowledge;
         // knowledge (writing, printing, media) then amplifies what schools achieve.
@@ -1703,8 +1902,10 @@ final class CivilizationSimulation {
         let communication = pow(max(1.0, 1.0 + n.bonuses.communication), 0.30)
         let lit = n.literacyRate ?? CivilizationSimulation.literacy(for: n)
         let education = 0.85 + 0.55 * lit
-        let unis = Double(n.universities ?? CivilizationSimulation.universitiesCount(for: n))
-        let universityFactor = 1.0 + 0.35 * (1.0 - exp(-unis / 5.0))
+        let unis = Double(n.universities ?? 0)
+        let colleges = Double(n.colleges ?? 0)
+        let universityFactor = 1.0 + 0.35 * (1.0 - exp(-unis / 5.0)) + 0.12 * (1.0 - exp(-colleges / 4.0))
+        let facilityFund = clampd(n.facilityFunding ?? 1.0, 0.25, 1.0)
         let creativity = 0.55 + 0.80 * a.creativity
         let intelligence = 0.85 + 0.30 * a.intelligence
         let happy = 0.70 + 0.35 * clampd(n.happiness / 80.0, 0, 1.3)
@@ -1713,7 +1914,7 @@ final class CivilizationSimulation {
         let sciFund = CivilizationSimulation.fundingRatio(n.spendingPolicy?.science, baseline: CivilizationSimulation.baselineScienceRate(for: n))
         let scienceMult = clampd(0.75 + 0.25 * sciFund, 0.75, 1.75)
         return CivilizationSimulation.researchBaseRate * popFactor * growthFactor * communication
-            * education * universityFactor * creativity * intelligence * n.government.researchMult * happy * tech * warPenalty * scienceMult
+            * education * universityFactor * creativity * intelligence * n.government.researchMult * happy * tech * warPenalty * scienceMult * facilityFund
     }
 
     /// Research points per day for a nation index (used by the UI sheets).
@@ -1761,6 +1962,11 @@ final class CivilizationSimulation {
         h += clampd((welfareFund - 1.0) * 6.0, -3.0, 8.0)
         h += clampd((lawFund - 1.0) * 4.0, -3.0, 5.0)
         h += clampd(((n.lifeExpectancy ?? 50.0) - 50.0) * 0.10, -4.0, 7.0)
+        // Quality of life from real facilities: water, power, hospitals, parks,
+        // civic buildings and banks. A nation that hoards instead of building
+        // them suffers lower contentment.
+        let quality = clampd(n.facilityQuality ?? 0.0, 0.0, 1.0)
+        h += clampd((quality - 0.40) * 20.0, -10.0, 10.0)
         return clampd(h, 4, 98)
     }
 
@@ -1915,8 +2121,9 @@ final class CivilizationSimulation {
         let atWar = activeWarIndices(for: n).count > 0 ? 0.86 : 1.0
         let trade = 1.0 + 0.07 * min(n.tradeStrength ?? 0.0, 2.5)
         let resource = 1.0 + clampd(n.resourceBonus ?? 0.0, 0, 0.45)
+        let facilities = clampd(n.facilityProductivity ?? 1.0, 0.65, 1.35)
         // Annual GDP contribution: gross production per year (365.2425 days).
-        return pop * attr * tech * n.government.economyMult * happy * atWar * trade * resource * 365.2425
+        return pop * attr * tech * n.government.economyMult * happy * atWar * trade * resource * facilities * 365.2425
     }
 
     private func eraName(for n: Nation) -> String {
@@ -2134,6 +2341,261 @@ final class CivilizationSimulation {
         if hasBaseTech("Star Forts", researched: r) { lv.walls = 4; lv.wallsName = "Star Forts" }
         if hasBaseTech("Reinforced Concrete", researched: r) { lv.walls = 5; lv.wallsName = "Reinforced Concrete Walls" }
         return lv
+    }
+
+    // MARK: Public facility construction, upkeep and coverage
+
+    private static func wallsNameForLevel(_ level: Int) -> String? {
+        switch level {
+        case 1: return "Mudbrick Walls"
+        case 2: return "Stone Walls"
+        case 3: return "Castle Walls"
+        case 4: return "Star Forts"
+        case 5: return "Reinforced Concrete Walls"
+        default: return nil
+        }
+    }
+
+    /// Target number/level of each facility for a settlement, given its
+    /// population, the nation's era/research, unlocked technologies and the
+    /// government's education/health funding priorities. Facilities are only
+    /// built when the treasury can pay their capital cost.
+    private func desiredFacilityCount(_ kind: FacilityKind, city c: City, nation n: Nation,
+                                      levels: InfrastructureLevels, eduFund: Double, healthFund: Double) -> Int {
+        let pop = max(c.population, 1.0)
+        let era = Double(min(max(n.era, 0), TechTree.eras.count - 1))
+        let settlement = SettlementClass.classify(pop)
+        let admin = min(max(n.bonuses.administration, 0.0), 10.0)
+        let research = min(max(n.bonuses.research, 0.0), 12.0)
+        // Infrastructure level a settlement of this size can actually use
+        // (tiny villages have footpaths and a simple landing, not maglev/fusion).
+        let devCap = min(5, max(1, 1 + (c.level - 1) / 2))
+        switch kind {
+        case .paths:
+            return levels.footpaths > 0 ? 1 : 0
+        case .roads:
+            return settlement == .village ? 0 : min(levels.roads, devCap)
+        case .water:
+            return min(levels.water, devCap)
+        case .power:
+            return min(levels.power, devCap)
+        case .defenses:
+            return min(levels.walls, devCap)
+        case .schools:
+            let per = max(300.0, 1200.0 / (1.0 + 0.25 * era + 0.12 * admin + 0.08 * research))
+            let base = max(1, Int((pop / per).rounded()))
+            return max(0, Int((Double(base) * clampd(eduFund, 0.0, 4.0)).rounded()))
+        case .colleges:
+            guard era >= 3.0 else { return 0 }
+            let per = max(3500.0, 9000.0 / (1.0 + 0.45 * era + 0.20 * research + 0.12 * admin))
+            let base = Int((pop / per).rounded())
+            return max(0, Int((Double(base) * clampd(eduFund, 0.0, 2.5)).rounded()))
+        case .universities:
+            guard era >= 5.0 else { return 0 }
+            let per = max(6000.0, 14000.0 / (1.0 + 0.40 * era + 0.20 * research + 0.12 * admin))
+            let base = Int((pop / per).rounded())
+            return max(0, Int((Double(base) * clampd(eduFund, 0.0, 2.5)).rounded()))
+        case .hospitals:
+            guard era >= 4.0 else { return 0 }
+            let per = max(450.0, 1600.0 / (1.0 + 0.20 * era + 0.10 * min(max(n.bonuses.health, 0.0), 2.5)))
+            let base = Int((pop / per).rounded())
+            return max(0, Int((Double(base) * clampd(healthFund, 0.0, 2.5)).rounded()))
+        case .parks:
+            guard pop >= 600.0 else { return 0 }
+            return max(1, Int((pop / 2500.0).rounded()))
+        case .banks:
+            guard era >= 2.0, settlement != .village else { return 0 }
+            let per = max(1500.0, 5000.0 / (1.0 + 0.15 * era + 0.10 * min(max(n.bonuses.economy, 0.0), 4.0)))
+            return max(1, Int((pop / per).rounded()))
+        case .civic:
+            let per = max(1500.0, 4000.0 / (1.0 + 0.15 * era))
+            return max(1, Int((pop / per).rounded()))
+        case .docks:
+            let water = cityWaterInfo(cellIndex: c.cellIndex)
+            guard water.kind > 0 else { return 0 }
+            switch settlement {
+            case .village: return pop >= 140.0 ? 1 : 0
+            case .town: return pop >= 500.0 ? min(2, max(1, devCap)) : 0
+            default: return min(5, max(1, devCap + (pop > 20000.0 ? 1 : 0)))
+            }
+        }
+    }
+
+    /// Capital cost of building one more unit/level of a facility, paid from
+    /// the national treasury.
+    private func facilityConstructionCost(_ kind: FacilityKind, city c: City, nation n: Nation,
+                                          targetLevel: Int, existing: Int) -> Double {
+        let pop = max(c.population, 1.0)
+        let dailyGDP = max(c.gdp / 365.2425, 1.0)
+        let era = Double(min(max(n.era, 0), TechTree.eras.count - 1))
+        let eraCost = 1.0 + 0.03 * era
+        let countFactor = 1.0 + 0.10 * Double(max(0, existing))
+        let base: Double
+        switch kind {
+        case .paths: base = 8.0 + 0.015 * pop + 0.05 * dailyGDP
+        case .roads: base = (15.0 + 0.04 * pop + 0.13 * dailyGDP) * Double(max(1, targetLevel))
+        case .water: base = (14.0 + 0.035 * pop + 0.11 * dailyGDP) * Double(max(1, targetLevel))
+        case .power: base = (24.0 + 0.06 * pop + 0.22 * dailyGDP) * Double(max(1, targetLevel))
+        case .defenses: base = (12.0 + 0.03 * pop + 0.09 * dailyGDP) * Double(max(1, targetLevel))
+        case .schools: base = 12.0 + 0.03 * pop + 0.08 * dailyGDP
+        case .colleges: base = 26.0 + 0.06 * pop + 0.20 * dailyGDP
+        case .universities: base = 45.0 + 0.10 * pop + 0.40 * dailyGDP
+        case .hospitals: base = 22.0 + 0.05 * pop + 0.18 * dailyGDP
+        case .parks: base = 9.0 + 0.015 * pop + 0.06 * dailyGDP
+        case .banks: base = 18.0 + 0.025 * pop + 0.11 * dailyGDP
+        case .civic: base = 16.0 + 0.035 * pop + 0.12 * dailyGDP
+        case .docks: base = (16.0 + 0.04 * pop + 0.14 * dailyGDP) * Double(max(1, targetLevel))
+        }
+        return base * eraCost * countFactor
+    }
+
+    /// Daily upkeep of the facilities a city has actually built.
+    private func cityFacilityUpkeep(c: City, nation n: Nation) -> InfrastructureExpenses {
+        let f = c.facilities ?? CityFacilities()
+        let pop = max(c.population, 1.0)
+        let era = Double(min(max(n.era, 0), TechTree.eras.count - 1))
+        // Upkeep scales with settlement size and era rather than raw GDP, so a
+        // small Stone Age village still feels its school/water bills while a
+        // productive modern city can afford a broad network of services.
+        let unit = (0.8 + 0.18 * pow(pop, 0.65)) * (1.0 + 0.015 * era)
+        var e = InfrastructureExpenses()
+        e.footpaths = Double(f.paths) * unit * 0.70
+        e.roads = Double(f.roads) * unit * 0.90
+        e.waterSupply = Double(f.water) * unit * 0.85
+        e.powerPlants = Double(f.power) * unit * 1.10
+        e.walls = Double(f.defenses) * unit * 0.80
+        e.schools = Double(f.schools) * unit * 1.00
+        e.colleges = Double(f.colleges) * unit * 1.20
+        e.universities = Double(f.universities) * unit * 1.70
+        e.hospitals = Double(f.hospitals) * unit * 1.15
+        e.parks = Double(f.parks) * unit * 0.60
+        e.banks = Double(f.banks) * unit * 0.70
+        e.civic = Double(f.civic) * unit * 0.90
+        e.docks = Double(f.docks) * unit * 0.80
+        return e
+    }
+
+    private struct FacilityCoverage {
+        var water: Double
+        var power: Double
+        var roads: Double
+        var docks: Double
+        var hospitals: Double
+        var education: Double
+        var parks: Double
+        var banks: Double
+        var civic: Double
+        var health: Double
+        var quality: Double
+        var productivity: Double
+    }
+
+    /// Services delivered by the built facilities of a nation, scaled by the
+    /// fraction of upkeep the treasury actually paid.
+    private func facilityCoverage(sum: CityFacilities, population: Double, cityCount: Int,
+                                  nation n: Nation, levels: InfrastructureLevels, funding: Double) -> FacilityCoverage {
+        let era = Double(min(max(n.era, 0), TechTree.eras.count - 1))
+        let pop = max(population, 1.0)
+        let cityN = Double(max(1, cityCount))
+        let fund = clampd(funding, 0.15, 1.0)
+        let waterCov = clampd((Double(sum.water) / cityN) / Double(max(1, levels.water)), 0, 1) * fund
+        let powerCov = clampd((Double(sum.power) / cityN) / Double(max(1, levels.power)), 0, 1) * fund
+        let roadCov = clampd((Double(sum.roads) / cityN) / Double(max(1, levels.roads)), 0, 1) * fund
+        let dockCov = clampd(Double(sum.docks) * 1200.0 / pop, 0, 1) * fund
+        let perHosp = max(450.0, 1600.0 / (1.0 + 0.20 * era + 0.10 * min(max(n.bonuses.health, 0.0), 2.5)))
+        let hospCov = clampd(Double(sum.hospitals) * perHosp / pop, 0, 1.25) * fund
+        let perSchool = max(300.0, 1200.0 / (1.0 + 0.25 * era + 0.12 * min(max(n.bonuses.administration, 0.0), 10.0) + 0.08 * min(max(n.bonuses.research, 0.0), 12.0)))
+        let schoolUnits = Double(sum.schools) + 2.0 * Double(sum.colleges) + 4.0 * Double(sum.universities)
+        let educCov = clampd(schoolUnits * perSchool / pop, 0, 1.0) * fund
+        let parkCov = clampd(Double(sum.parks) * 2500.0 / pop, 0, 1.0) * fund
+        let bankCov = clampd(Double(sum.banks) * 5000.0 / pop, 0, 1.0) * fund
+        let civicCov = clampd(Double(sum.civic) * 4000.0 / pop, 0, 1.0) * fund
+        let healthCov = clampd(0.65 * hospCov + 0.35 * waterCov, 0, 1.2)
+        let quality = clampd(0.22 * waterCov + 0.14 * powerCov + 0.20 * hospCov + 0.22 * educCov
+                             + 0.10 * parkCov + 0.07 * civicCov + 0.05 * bankCov, 0, 1)
+        let productivity = 1.0 + 0.05 * roadCov + 0.05 * powerCov + 0.04 * waterCov
+            + 0.05 * dockCov + 0.04 * min(1.0, bankCov) + 0.04 * min(1.0, civicCov)
+        return FacilityCoverage(water: waterCov, power: powerCov, roads: roadCov, docks: dockCov,
+                                hospitals: hospCov, education: educCov, parks: parkCov, banks: bankCov, civic: civicCov,
+                                health: healthCov, quality: quality, productivity: clampd(productivity, 0.8, 1.35))
+    }
+
+    /// Adds built facility names to a city's display list.
+    private func facilityBuildingNames(_ f: CityFacilities) -> [String] {
+        var names: [String] = []
+        if f.paths > 0 { names.append("Footpaths") }
+        if f.roads > 0 {
+            let name: String
+            switch f.roads {
+            case 1: name = "Road Network"
+            case 2: name = "Paved Highways"
+            case 3: name = "Motor Roads"
+            case 4: name = "High-Speed Rail"
+            default: name = "Maglev Network"
+            }
+            names.append(name)
+        }
+        if f.water > 0 { names.append(f.water >= 3 ? "Modern Water Supply" : (f.water == 2 ? "Public Water Works" : "Aqueduct")) }
+        if f.power > 0 { names.append(f.power >= 4 ? "Power Grid" : "Power Plant") }
+        if f.defenses > 0, let wn = Self.wallsNameForLevel(f.defenses) { names.append(wn) }
+        if f.schools > 0 { names.append(f.schools == 1 ? "School" : "\(f.schools) Schools") }
+        if f.colleges > 0 { names.append(f.colleges == 1 ? "College" : "\(f.colleges) Colleges") }
+        if f.universities > 0 { names.append(f.universities == 1 ? "University" : "\(f.universities) Universities") }
+        if f.hospitals > 0 { names.append(f.hospitals == 1 ? "Hospital" : "\(f.hospitals) Hospitals") }
+        if f.parks > 0 { names.append(f.parks == 1 ? "Park" : "\(f.parks) Parks") }
+        if f.banks > 0 { names.append(f.banks == 1 ? "Bank" : "\(f.banks) Banks") }
+        if f.civic > 0 { names.append(f.civic == 1 ? "Town Hall" : "Civic Buildings") }
+        if f.docks > 0 { names.append("Harbour Docks") }
+        return names
+    }
+
+    /// Next facility this city should build (nil if all desired facilities are
+    /// built or none is currently affordable is checked by the caller).
+    private func nextFacilityProject(for c: City, nation n: Nation, levels: InfrastructureLevels,
+                                     eduFund: Double, healthFund: Double) -> (kind: FacilityKind, cost: Double)? {
+        var f = c.facilities ?? CityFacilities()
+        for kind in FacilityKind.buildOrder {
+            let target = desiredFacilityCount(kind, city: c, nation: n, levels: levels, eduFund: eduFund, healthFund: healthFund)
+            let cur = f.value(kind)
+            if cur < target {
+                let cost = facilityConstructionCost(kind, city: c, nation: n, targetLevel: cur + 1, existing: cur)
+                return (kind, cost)
+            }
+        }
+        _ = f
+        return nil
+    }
+
+    /// Recomputes a nation's built-facility totals and the services they
+    /// provide (schools/colleges/universities, literacy, health coverage,
+    /// quality of life and productivity). Facilities only work to the extent
+    /// their upkeep was actually paid from the treasury.
+    @discardableResult
+    private func refreshNationFacilities(index i: Int) -> CityFacilities {
+        var n = nations[i]
+        let levels = Self.infrastructureLevels(for: n)
+        var sum = CityFacilities()
+        var cityCount = 0
+        for c in cities where c.ownerIndex == i {
+            cityCount += 1
+            if let f = c.facilities { sum.add(f) }
+        }
+        let fund = clampd(n.facilityFunding ?? 1.0, 0.15, 1.0)
+        n.publicFacilities = sum
+        n.schools = sum.schools
+        n.colleges = sum.colleges
+        n.universities = sum.universities
+        let effS = Int((Double(sum.schools) * fund).rounded())
+        let effC = Int((Double(sum.colleges) * fund).rounded())
+        let effU = Int((Double(sum.universities) * fund).rounded())
+        n.literacyRate = Self.literacy(for: n, schools: effS, universities: effU, colleges: effC)
+        let cov = facilityCoverage(sum: sum, population: n.population, cityCount: cityCount,
+                                   nation: n, levels: levels, funding: fund)
+        n.facilityQuality = cov.quality
+        n.facilityProductivity = cov.productivity
+        n.facilityHealthCoverage = cov.health
+        nations[i] = n
+        return sum
     }
 
     /// Standing army size for a nation: professional soldiers maintained even in
@@ -2621,6 +3083,9 @@ final class CivilizationSimulation {
         if let wn = city.wallsName, !wn.isEmpty { b.append(wn) }
         if city.level >= 5 { b.append("Grand Plaza") }
         if city.level >= 7 { b.append("Academy") }
+        for name in facilityBuildingNames(city.facilities ?? CityFacilities()) where !b.contains(name) {
+            b.append(name)
+        }
         if b.isEmpty { b.append("Huts") }
         return b
     }
@@ -3307,6 +3772,33 @@ final class CivilizationSimulation {
             infraLevels[i] = Self.infrastructureLevels(for: nations[i])
         }
 
+        // Number of cities each living nation currently owns, used for the
+        // imperial-overextension factor in city unrest below.
+        var ownerCityCount = [Int](repeating: 0, count: count)
+        for c in cities where c.ownerIndex >= 0 && c.ownerIndex < count && alive[c.ownerIndex] {
+            ownerCityCount[c.ownerIndex] += 1
+        }
+        var pendingRevolts: [(cityIndex: Int, oldNation: Int, hazard: Double)] = []
+
+        // Services from facilities built by each city (paid for from the
+        // treasury); used for mortality in the city growth loop.
+        var citiesByOwner = [[Int]](repeating: [], count: count)
+        var natFacilitySum = [CityFacilities](repeating: CityFacilities(), count: count)
+        for ci in cities.indices {
+            let o = cities[ci].ownerIndex
+            guard o >= 0, o < count, alive[o] else { continue }
+            citiesByOwner[o].append(ci)
+            if let f = cities[ci].facilities { natFacilitySum[o].add(f) }
+        }
+        var priorHealthCoverage = [Double](repeating: 0, count: count)
+        for i in 0..<count where alive[i] {
+            let fund = clampd(nations[i].facilityFunding ?? 1.0, 0.15, 1.0)
+            let cov = facilityCoverage(sum: natFacilitySum[i], population: nations[i].population,
+                                       cityCount: citiesByOwner[i].count,
+                                       nation: nations[i], levels: infraLevels[i], funding: fund)
+            priorHealthCoverage[i] = cov.health
+        }
+
         // City growth, population replacement, GDP.
         for ci in cities.indices {
             let owner = cities[ci].ownerIndex
@@ -3350,7 +3842,11 @@ final class CivilizationSimulation {
             // Health/medication spending raises or lowers mortality around baseline.
             let healthFund = clampd(n.spendingEffects?.health ?? 1.0, 0.2, 5.0)
             let healthSpendF = clampd(1.25 - 0.25 * healthFund, 0.70, 1.20)
-            let healthF = max(0.08, (1.0 / (1.0 + 0.12 * medicalResearch)) * healthSpendF)
+            let baseHealthF = max(0.08, (1.0 / (1.0 + 0.12 * medicalResearch)) * healthSpendF)
+            // Hospitals and clean water built and maintained by the cities cut
+            // mortality; without them people die younger.
+            let facilityHealthF = max(0.55, 1.0 - 0.32 * clampd(priorHealthCoverage[owner], 0, 1.2))
+            let healthF = baseHealthF * facilityHealthF
             let famineF = 1.0 + 1.4 * max(0.0, 0.30 - food)                     // famine below 30 % food security
             let crowdDeathF = 1.0 + 0.18 * crowding
             let warF = atWar ? 1.12 : 1.0
@@ -3377,7 +3873,66 @@ final class CivilizationSimulation {
                 revision += 1
             }
             c.crimeRate = cityCrimeRate(c, n)
+            // Foreign-origin quarters in an overextended empire: resentment builds
+            // when the city was founded by (or taken from) another nation, the
+            // realm is large/stretched, rule is unhappy/unstable and the old
+            // nation is still remembered. Original-population share fades with
+            // assimilation, which softens unrest but never removes the old
+            // nation's claim while the city was founded by another people.
+            var unrest = clampd(c.unrest ?? 0.0, 0.0, 1.0)
+            if c.founderIndex != owner,
+               let oldIdx = oldNationIndex(for: c, owner: owner, count: count) {
+                let imperial = clampd((Double(ownerCityCount[owner]) - 4.0) / 14.0, 0.0, 1.0)
+                let sprawl = clampd(Double(n.territoryCount) / 80.0, 0.0, 1.0) * 0.25
+                var far: Double = 0
+                if let cap = n.capitalCityID.flatMap({ city(id: $0) }), cap.id != c.id {
+                    let dLat = c.lat - cap.lat
+                    var dLon = c.lon - cap.lon
+                    if dLon > 180 { dLon -= 360 }
+                    if dLon < -180 { dLon += 360 }
+                    let cosLat = cos(c.lat * .pi / 180.0)
+                    let distDeg = sqrt(dLat * dLat + dLon * cosLat * dLon * cosLat)
+                    far = clampd((distDeg - 12.0) / 55.0, 0.0, 1.0) * 0.35
+                }
+                let overextension = min(1.0, imperial + sprawl + far)
+                let foreignPressure = clampd(0.30 + 0.70 * c.founderShare, 0.0, 1.0)
+                let misrule = clampd(1.0 - (n.stability * 0.55 + n.happiness * 0.45) / 100.0, 0.0, 1.0)
+                let strain = 0.30 + 0.70 * misrule
+                let admin = clampd(n.spendingEffects?.administration ?? 1.0, 0.2, 5.0)
+                let law = clampd(n.spendingEffects?.lawOrder ?? 1.0, 0.2, 5.0)
+                let control = clampd(1.18 - 0.12 * admin - 0.16 * law - 0.45 * n.government.assimilationBonus, 0.38, 1.15)
+                let desired = clampd(overextension * foreignPressure * strain * control, 0.0, 1.0)
+                let k = 1.0 - exp(-dtDays / 520.0)
+                unrest = clampd(unrest + (desired - unrest) * k, 0.0, 1.0)
+                if desired > 0.08, unrest > 0.22 {
+                    // Small daily hazard, rising with resentment; at unrest 0.8
+                    // this is roughly 1–2 % per year for that city.
+                    let hazard = 0.00012 * pow(unrest - 0.22, 1.7)
+                    if hazard > 0 {
+                        pendingRevolts.append((cityIndex: ci, oldNation: oldIdx, hazard: hazard))
+                    }
+                }
+            } else {
+                let k = 1.0 - exp(-dtDays / 160.0)
+                unrest = clampd(unrest * (1.0 - k), 0.0, 1.0)
+            }
+            if abs(unrest - (c.unrest ?? 0.0)) > 0.0005 { revision += 1 }
+            c.unrest = unrest
             cities[ci] = c
+        }
+
+        // Resolve revolts after the city loop so all city figures above are up to
+        // date. Each candidate gets a tiny chance scaled by its unrest hazard.
+        for cand in pendingRevolts {
+            let ci = cand.cityIndex
+            guard ci >= 0, ci < cities.count else { continue }
+            let owner = cities[ci].ownerIndex
+            guard owner >= 0, owner < count, alive[owner], nations[owner].isAlive else { continue }
+            guard cities[ci].founderIndex != owner else { continue }
+            let prob = 1.0 - exp(-cand.hazard * dtDays)
+            if rng.nextDouble() < prob {
+                revoltCity(cityIndex: ci, oldNation: cand.oldNation, from: owner)
+            }
         }
 
         // Aggregate city figures into nations.
@@ -3385,13 +3940,16 @@ final class CivilizationSimulation {
         var gdp = [Double](repeating: 0, count: count)
         var cityCount = [Int](repeating: 0, count: count)
         var growthWeighted = [Double](repeating: 0, count: count)
-        for c in cities {
+        for o in 0..<count { citiesByOwner[o].removeAll(keepingCapacity: true); natFacilitySum[o] = CityFacilities() }
+        for (ci, c) in cities.enumerated() {
             let o = c.ownerIndex
             if o >= 0 && o < count && alive[o] {
                 pop[o] += c.population
                 gdp[o] += c.gdp
                 cityCount[o] += 1
                 growthWeighted[o] += c.population * ((c.birthRate ?? 0) - (c.deathRate ?? 0))
+                citiesByOwner[o].append(ci)
+                if let f = c.facilities { natFacilitySum[o].add(f) }
             }
         }
 
@@ -3406,7 +3964,7 @@ final class CivilizationSimulation {
             let o = c.ownerIndex
             guard o >= 0, o < count, alive[o] else { continue }
             let m = cityMaintenancePerDay(c, nation: nations[o], cityCount: cityCount[o])
-            let inf = cityInfrastructureExpenses(c: c, levels: infraLevels[o])
+            let inf = cityFacilityUpkeep(c: c, nation: nations[o])
             maintenance[o] += m
             infraTotal[o].add(inf)
             cities[ci].maintenancePerDay = m
@@ -3415,9 +3973,10 @@ final class CivilizationSimulation {
             let cityTax = (c.gdp / 365.2425) * cityRate
             cities[ci].taxIncomePerDay = cityTax
             cityTaxTotal[o] += cityTax
-            let lv = infraLevels[o]
-            cities[ci].wallsLevel = lv.walls
-            cities[ci].wallsName = lv.walls > 0 ? lv.wallsName : nil
+            let fac = c.facilities ?? CityFacilities()
+            let builtDef = fac.defenses
+            cities[ci].wallsLevel = builtDef
+            cities[ci].wallsName = builtDef > 0 ? Self.wallsNameForLevel(builtDef) : nil
             cities[ci].wallsMaintenancePerDay = inf.walls
             cities[ci].defense = Self.cityDefense(for: cities[ci], nation: nations[o])
         }
@@ -3432,12 +3991,18 @@ final class CivilizationSimulation {
             // yearly value of all mining, farming, fishing and manufacturing.
             n.gdp = gdp[i] + (resDay + manDay) * 365.2425
             n.annualGrowth = pop[i] > 1.0 ? growthWeighted[i] / pop[i] : 0.0
-            // Education: schools, universities and the literacy they create.
-            let sc = Self.schoolsCount(for: n)
-            let un = Self.universitiesCount(for: n)
-            n.schools = sc
-            n.universities = un
-            n.literacyRate = Self.literacy(for: n, schools: sc, universities: un)
+            // Education comes only from schools/colleges/universities the
+            // cities have actually built and kept funded.
+            let preFac = natFacilitySum[i]
+            let preFund = clampd(n.facilityFunding ?? 1.0, 0.15, 1.0)
+            let preSchools = Int((Double(preFac.schools) * preFund).rounded())
+            let preColleges = Int((Double(preFac.colleges) * preFund).rounded())
+            let preUnis = Int((Double(preFac.universities) * preFund).rounded())
+            n.publicFacilities = preFac
+            n.schools = preFac.schools
+            n.colleges = preFac.colleges
+            n.universities = preFac.universities
+            n.literacyRate = Self.literacy(for: n, schools: preSchools, universities: preUnis, colleges: preColleges)
 
             // Research. Points earned over a long step carry through as many
             // projects as they can pay for (year speed delivers many days per frame);
@@ -3525,38 +4090,153 @@ final class CivilizationSimulation {
             let law = dailyGDP * clampd(policy.lawOrder, 0.0, 0.25)
             let welfare = dailyGDP * clampd(policy.welfare, 0.0, 0.25)
             let science = dailyGDP * clampd(policy.science, 0.0, 0.25)
-            let otherExpenses = military + admin + education + healthCare + culture + law + welfare + science
-            let totalExpenses = maintenance[i] + infra.total + otherExpenses
-            let netBalance = taxIncome + goldIncome + resourceTrade + manufacturingTrade - totalExpenses
+            let policyPlanned = military + admin + education + healthCare + culture + law + welfare + science
+
+            // Every payment must actually come from the treasury. Income arrives
+            // over this step; only what is in the treasury can be spent. Priority:
+            // city maintenance, then facility upkeep, then policy spending, then
+            // new construction from whatever surplus remains.
             let tradeBalance = (resourceTrade + manufacturingTrade + goldIncome) * dtDays
-            n.treasury = max(0.0, n.treasury + taxIncome * dtDays + tradeBalance - totalExpenses * dtDays)
-            n.cityMaintenance = maintenance[i]
-            n.spendingEffects = SpendingEffects(education: eduFund, health: healthFund,
-                                                lawOrder: lawFund, science: scienceFund,
-                                                administration: adminFund, culture: cultureFund,
-                                                welfare: welfareFund)
+            var availableGold = max(0.0, n.treasury + taxIncome * dtDays + tradeBalance)
+
+            let maintAsked = maintenance[i] * dtDays
+            let maintPaid = min(availableGold, maintAsked)
+            availableGold -= maintPaid
+
+            let infraAsked = infra.total * dtDays
+            let infraPaid = min(availableGold, infraAsked)
+            availableGold -= infraPaid
+            let infraPayRatio = infra.total > 0.000001 ? clampd(infraPaid / infraAsked, 0, 1) : 1.0
+
+            let policyAsked = policyPlanned * dtDays
+            let policyPaid = min(availableGold, policyAsked)
+            availableGold -= policyPaid
+            let policyPayRatio = policyPlanned > 0.000001 ? clampd(policyPaid / policyAsked, 0, 1) : 1.0
+
+            // Unpaid upkeep closes facilities and slows services; paid upkeep
+            // clears disrepair. Surplus treasury is invested in new facilities
+            // one project at a time per settlement.
+            n.facilityFunding = infra.total > 0.000001 ? infraPayRatio : 1.0
+            var constructionSpent = 0.0
+            for ci in citiesByOwner[i] {
+                var c = cities[ci]
+                var fac = c.facilities ?? CityFacilities()
+                var cooldown = max(0.0, fac.buildCooldown - dtDays)
+                if infraPayRatio < 0.99 {
+                    fac.disrepair += (1.0 - infraPayRatio) * dtDays * 2.5
+                    if fac.disrepair >= 1.0 {
+                        if fac.closeOne() { revision += 1 }
+                        fac.disrepair = 0
+                    }
+                } else if fac.disrepair > 0 {
+                    fac.disrepair = max(0.0, fac.disrepair - dtDays * 0.5)
+                }
+                fac.buildCooldown = cooldown
+                c.facilities = fac
+                if cooldown <= 0.0001 {
+                    // Facilities above current need (e.g. because education or
+                    // health funding was cut) close or are decommissioned.
+                    var closedExcess = false
+                    for kind in FacilityKind.buildOrder.reversed() {
+                        let target = desiredFacilityCount(kind, city: c, nation: n, levels: infraLevels[i],
+                                                           eduFund: eduFund, healthFund: healthFund)
+                        if fac.value(kind) > target {
+                            fac.setValue(kind, fac.value(kind) - 1)
+                            fac.buildCooldown = 1.0
+                            c.facilities = fac
+                            closedExcess = true
+                            revision += 1
+                            break
+                        }
+                    }
+                    if !closedExcess,
+                       let proj = nextFacilityProject(for: c, nation: n, levels: infraLevels[i],
+                                                      eduFund: eduFund, healthFund: healthFund),
+                       proj.cost <= availableGold + 1e-9 {
+                        availableGold -= proj.cost
+                        constructionSpent += proj.cost
+                        fac.setValue(proj.kind, fac.value(proj.kind) + 1)
+                        fac.buildCooldown = 0.75
+                        c.facilities = fac
+                        revision += 1
+                    }
+                }
+                cities[ci] = c
+            }
+            n.treasury = max(0.0, availableGold)
+
+            // Actual paid expenses per day for the budget display and net balance.
+            let maintActual = dtDays > 0 ? maintPaid / dtDays : 0
+            let infraActualScale = infra.total > 0.000001 && dtDays > 0 ? infraPaid / (infra.total * dtDays) : 1.0
+            let infraActual = infra.scaled(by: clampd(infraActualScale, 0, 1))
+            let policyActualScale = policyPlanned > 0.000001 && dtDays > 0 ? policyPaid / (policyPlanned * dtDays) : 1.0
+            let pScale = clampd(policyActualScale, 0, 1)
+            let facilityConstructionPerDay = dtDays > 0 ? constructionSpent / dtDays : 0
+            let paidPerDay = dtDays > 0 ? (maintPaid + infraPaid + policyPaid + constructionSpent) / dtDays : 0
+            let netBalance = taxIncome + goldIncome + resourceTrade + manufacturingTrade - paidPerDay
+            n.cityMaintenance = maintActual
+            // Policy outcomes only work to the extent the treasury actually paid;
+            // hoarded money buys no schools, hospitals or services.
+            let payEffect = clampd(policyPlanned > 0.000001 ? policyPayRatio : 1.0, 0.10, 1.0)
+            let effEduFund = eduFund * (0.25 + 0.75 * payEffect)
+            let effHealthFund = healthFund * (0.25 + 0.75 * payEffect)
+            n.spendingEffects = SpendingEffects(education: effEduFund, health: effHealthFund,
+                                                lawOrder: lawFund * payEffect, science: scienceFund * payEffect,
+                                                administration: adminFund * payEffect,
+                                                culture: cultureFund * payEffect,
+                                                welfare: welfareFund * payEffect)
+
+            // Refresh built-facility totals after this step's construction and
+            // closures; these drive literacy, health, life expectancy and QoL.
+            var builtNow = CityFacilities()
+            for ci in citiesByOwner[i] {
+                if let f = cities[ci].facilities { builtNow.add(f) }
+            }
+            let fundNow = clampd(n.facilityFunding ?? 1.0, 0.15, 1.0)
+            let cov = facilityCoverage(sum: builtNow, population: n.population,
+                                       cityCount: citiesByOwner[i].count,
+                                       nation: n, levels: infraLevels[i], funding: fundNow)
+            n.publicFacilities = builtNow
+            n.schools = builtNow.schools
+            n.colleges = builtNow.colleges
+            n.universities = builtNow.universities
+            let effS = Int((Double(builtNow.schools) * fundNow).rounded())
+            let effC = Int((Double(builtNow.colleges) * fundNow).rounded())
+            let effU = Int((Double(builtNow.universities) * fundNow).rounded())
+            n.literacyRate = Self.literacy(for: n, schools: effS, universities: effU, colleges: effC)
+            n.facilityQuality = cov.quality
+            n.facilityProductivity = cov.productivity
+            n.facilityHealthCoverage = cov.health
+
             // Life expectancy: era and medical research set the base; health
-            // spending/medication, food and prosperity lift it further.
+            // spending/medication, food, hospitals, clean water and power lift
+            // it further. Without those facilities people live shorter lives.
             let medicalLift = min(20.0, max(n.bonuses.health, 0.0) * 1.5)
-            let healthSpendLift = clampd((healthFund - 1.0) * 7.0, -6.0, 10.0)
+            let healthSpendLift = clampd((healthFund - 1.0) * 7.0, -6.0, 10.0) * (0.35 + 0.65 * payEffect)
             let foodLift = (clampd(n.foodSecurity, 0.3, 1.3) - 0.8) * 8.0
-            let life = clampd(28.0 + 3.8 * eraD + medicalLift + healthSpendLift + foodLift, 20.0, 92.0)
+            let hospitalLift = 8.0 * clampd(cov.hospitals, 0, 1.2)
+            let waterLift = 5.0 * cov.water
+            let powerLift = 2.0 * cov.power
+            let neglectPenalty = -2.5 * (1.0 - clampd(cov.quality, 0, 1))
+            let life = clampd(24.0 + 3.2 * eraD + medicalLift * 0.9 + healthSpendLift + foodLift
+                              + hospitalLift + waterLift + powerLift + neglectPenalty, 20.0, 96.0)
             n.lifeExpectancy = life
             n.budget = GovernmentBudget(
                 taxIncome: taxIncome,
                 goldMining: goldIncome,
                 resourceTrade: resourceTrade,
                 manufacturingTrade: manufacturingTrade,
-                cityMaintenance: maintenance[i],
-                infrastructure: infra,
-                militaryMaintenance: military,
-                administration: admin,
-                education: education,
-                healthCare: healthCare,
-                religionCulture: culture,
-                lawOrder: law,
-                welfare: welfare,
-                scienceResearch: science,
+                cityMaintenance: maintActual,
+                infrastructure: infraActual,
+                militaryMaintenance: military * pScale,
+                administration: admin * pScale,
+                education: education * pScale,
+                healthCare: healthCare * pScale,
+                religionCulture: culture * pScale,
+                lawOrder: law * pScale,
+                welfare: welfare * pScale,
+                scienceResearch: science * pScale,
+                facilityConstruction: facilityConstructionPerDay,
                 netBalance: netBalance
             )
             n.military = Self.militaryDetails(for: n)
@@ -4143,6 +4823,31 @@ final class CivilizationSimulation {
         return p
     }
 
+    /// How favourable the live weather and ground are for growing food at a
+    /// cell: mild warmth (not frost or scorching heat), moist/fertile soil and
+    /// river water. Used by the AI when choosing where to found a new village:
+    /// it prefers good growing weather and moves toward rivers rather than
+    /// dropping a settlement at random.
+    private func cityGrowingWeather(cell: Int, weather w: WeatherSimulation) -> Double {
+        let t = Double(w.temp[cell])
+        let soil = Double(w.soil[cell])
+        let moist = Double(w.moisture[cell])
+        let river = Double(w.river[cell])
+        let bio = Biome(rawValue: w.biome[cell]) ?? .grassland
+        // Crops do best around 22 °C; growth falls off in frost or extreme heat.
+        let tempF = exp(-pow((t - 22.0) / 15.0, 2.0))
+        let coldF = t < 3.0 ? (0.55 + 0.15 * max(0.0, t + 3.0)) : 1.0
+        let waterF = clampd(0.22 + 0.58 * soil + 0.38 * moist + 0.55 * river, 0.0, 1.25)
+        let bioF: Double
+        switch bio {
+        case .desert: bioF = 0.55
+        case .tundra, .iceCap, .alpine: bioF = 0.55
+        case .rainforest: bioF = 0.85
+        default: bioF = 1.0
+        }
+        return clampd(tempF * coldF * waterF * bioF, 0.0, 1.25)
+    }
+
     /// Civ V-style site evaluator: scores a candidate city site by the food and
     /// production of the workable rings around it, nearby resource deposits,
     /// fresh water (river), coastal access, hills, and the overlap/penalty of
@@ -4150,22 +4855,39 @@ final class CivilizationSimulation {
     private func citySiteScore(cell j: Int, nationIndex idx: Int, weather w: WeatherSimulation,
                                deposits: [DepositPoint], capital: City, bubbleSpread: Bool = true) -> Double {
         let sr = j / W, sc = j % W
-        var fresh = 0.0
-        if w.river[j] > 0.25 {
-            fresh = 1.0
-        } else {
-            for (dr, dc) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                let rr = sr + dr
-                if rr < 0 || rr >= H { continue }
+        // Water availability: river on the site or close by. The AI prefers a
+        // site on/next to a river, and if none is adjacent prefers the candidate
+        // that moves closest toward one.
+        var riverDist = 99
+        for dr in -6...6 {
+            let rr = sr + dr
+            if rr < 0 || rr >= H { continue }
+            for dc in -6...6 {
                 let cc = ((sc + dc) % W + W) % W
-                if w.river[rr * W + cc] > 0.25 { fresh = 0.8; break }
+                if w.river[rr * W + cc] > 0.25 {
+                    riverDist = min(riverDist, max(abs(dr), abs(dc)))
+                }
             }
+        }
+        let fresh = riverDist == 0 ? 1.0 : (riverDist == 1 ? 0.85 : 0.0)
+        let riverPull: Double
+        switch riverDist {
+        case 0: riverPull = 1.0
+        case 1: riverPull = 0.85
+        case 2: riverPull = 0.55
+        case 3: riverPull = 0.32
+        case 4: riverPull = 0.15
+        case 5: riverPull = 0.08
+        default: riverPull = riverDist <= 6 ? 0.04 : 0.0
         }
         let coastal = isCoastalCell(j, w: w) ? 1.0 : 0.0
         let hill = w.elevation[j] > 0.45 ? 1.0 : 0.0
 
         var food = Double(landFood[j])
         var prod = Self.cityProductionPotential(cell: j, weather: w)
+        let weatherCenter = cityGrowingWeather(cell: j, weather: w)
+        var weatherRing = 0.0
+        var weatherWeight = 0.0
         let radius = Self.cityWorkableRadius
         for dr in -radius...radius {
             let rr = sr + dr
@@ -4184,8 +4906,11 @@ final class CivilizationSimulation {
                 if w.ocean[k] > 0.5 { continue }
                 food += Double(landFood[k]) * weight
                 prod += Self.cityProductionPotential(cell: k, weather: w) * weight
+                weatherRing += cityGrowingWeather(cell: k, weather: w) * weight
+                weatherWeight += weight
             }
         }
+        let weatherAvg = weatherWeight > 0.0001 ? weatherRing / weatherWeight : weatherCenter
         var resource = 0.0
         for p in deposits {
             if p.index >= 0, p.index < resourceDeposits.count, resourceDeposits[p.index].isDepleted { continue }
@@ -4285,11 +5010,15 @@ final class CivilizationSimulation {
         let borderSupport = Double(ownSupport) * 0.40
         let foreignPenalty = nearestForeign < 99 ? max(0.0, 5.0 - Double(nearestForeign)) * 0.45 : 0.0
         let outward = min(Double(nearestOwn), 8.0) * 0.05 + min(capitalDist, 12.0) * 0.005
+        // A site is chosen for good growing weather and river water first, then
+        // food/production/resources, border integration and spreading. There is
+        // no random bonus: the AI evaluates candidates and takes the best.
         let score = food * 6.0 + prod * 1.8 + resource * 2.2
-            + fresh * 2.0 + coastal * 0.9 + hill * 0.35
+            + weatherCenter * 10.0 + weatherAvg * 8.0
+            + riverPull * 14.0 + fresh * 2.0
+            + coastal * 0.9 + hill * 0.35
             + borderSupport + outward - ownPenalty - crowdPenalty - foreignPenalty
             - anglePenalty - radialPenalty
-            + Double(rng.nextFloat()) * 0.05
         return score
     }
 
@@ -4387,6 +5116,7 @@ final class CivilizationSimulation {
         for j in frontierSet where spacingOK(j) {
             landCandidates.append(j)
         }
+        landCandidates.sort()
 
         let shippingLvl = shippingLevel(ofNation: index)
         let colonyRange = Self.cityColonyRange(forLevel: shippingLvl)
@@ -4458,15 +5188,10 @@ final class CivilizationSimulation {
         let seaBest = bestSite(seaCandidates, sea: true)
         var bestCell = -1
         if landBest.cell >= 0 && seaBest.cell >= 0 {
-            // Seafaring peoples mix border towns with overseas/coastal colonies;
-            // the chance rises with shipping capability.
-            let seaChance: Float
-            switch shippingLvl {
-            case 1: seaChance = 0.35
-            case 2: seaChance = 0.45
-            default: seaChance = 0.55
-            }
-            bestCell = rng.nextFloat() < seaChance ? seaBest.cell : landBest.cell
+            // Seafaring peoples may sail to a coastal/overseas colony, but only
+            // when that site is genuinely better (good weather/river/coast);
+            // never a blind random pick.
+            bestCell = seaBest.score > landBest.score ? seaBest.cell : landBest.cell
         } else if seaBest.cell >= 0 {
             bestCell = seaBest.cell
         } else if landBest.cell >= 0 {
@@ -5673,11 +6398,18 @@ final class CivilizationSimulation {
         return false
     }
 
-    /// Sets (or clears, with an empty string) the Ollama model that decides for a nation.
-    func setAIModel(forNationID id: UUID, model: String) {
+    /// Sets (or clears, with an empty string) the model that decides for a
+    /// nation. When clearing, the provider is cleared too; otherwise `provider`
+    /// records which engine (Ollama Cloud, Ollama Local or oMLX) serves it.
+    func setAIModel(forNationID id: UUID, model: String, provider: AIProvider? = nil) {
         guard let idx = nations.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         nations[idx].aiModel = trimmed.isEmpty ? nil : trimmed
+        if trimmed.isEmpty {
+            nations[idx].aiModelProvider = nil
+        } else if let p = provider {
+            nations[idx].aiModelProvider = p.rawValue
+        }
         revision += 1
     }
 
@@ -5786,6 +6518,35 @@ final class CivilizationSimulation {
         return .cell
     }
 
+    /// Inherits one technology from the defeated nation when a city is
+    /// captured: the capturing nation gains one technology the defeated nation
+    /// knows and it lacks (the defeated nation never loses research). Prefers a
+    /// technology whose prerequisites the capturer already knows so it takes
+    /// effect immediately; otherwise it is granted pending until its
+    /// prerequisites are known. Returns the inherited technology index.
+    private func inheritResearchFromCapturedCity(capturing newOwner: Int, from oldOwner: Int) -> Int? {
+        guard newOwner != oldOwner,
+              newOwner >= 0, newOwner < nations.count, oldOwner >= 0, oldOwner < nations.count,
+              nations[newOwner].isFounded, nations[newOwner].isAlive,
+              nations[oldOwner].isFounded else { return nil }
+        let mine = nations[newOwner].researched
+        let theirs = nations[oldOwner].researched
+        let pending = Set(nations[newOwner].gifted ?? [])
+        let missing = TechTree.technologies.filter { t in
+            t.index < theirs.count && theirs[t.index]
+                && !(t.index < mine.count && mine[t.index])
+                && !pending.contains(t.index)
+        }
+        guard !missing.isEmpty else { return nil }
+        let ready = missing.filter { t in
+            t.prereqs.allSatisfy { p in p < mine.count && mine[p] }
+        }
+        let pool = ready.isEmpty ? missing : ready
+        guard let tech = pool.sorted(by: { $0.cost == $1.cost ? $0.index < $1.index : $0.cost < $1.cost }).first else { return nil }
+        _ = grantTechnology(nationID: nations[newOwner].id, techIndex: tech.index)
+        return tech.index
+    }
+
     private func captureCity(cityIndex ci: Int, newOwner: Int, oldOwner: Int, day: Double, warIndex: Int?) {
         guard ci >= 0, ci < cities.count else { return }
         var c = cities[ci]
@@ -5801,6 +6562,11 @@ final class CivilizationSimulation {
         c.captureCount += 1
         c.lastCapturedDay = day
         c.lastCapturedFromIndex = oldOwner
+        // Each captured city transfers one of the defeated nation's
+        // technologies that the capturer still lacks; the defeated nation
+        // keeps all of its own research.
+        let inheritedTech = inheritResearchFromCapturedCity(capturing: newOwner, from: oldOwner)
+        c.lastCapturedTech = inheritedTech.flatMap { TechTree.tech($0)?.name }
         c.happiness = max(22.0, c.happiness - 16.0)
         c.gdp = cityGDP(pop: c.population, nation: nations[newOwner])
         cities[ci] = c
@@ -5825,6 +6591,113 @@ final class CivilizationSimulation {
                 nations[oldOwner].capitalCityID = bid
             } else {
                 collapseNation(oldOwner, conqueror: newOwner)
+            }
+        }
+        revision += 1
+    }
+
+    /// The old nation a foreign-origin city may return to: its original founder
+    /// if different from the owner, otherwise the last nation that held it.
+    private func oldNationIndex(for c: City, owner: Int, count: Int) -> Int? {
+        if c.founderIndex >= 0, c.founderIndex < count, c.founderIndex != owner,
+           nations[c.founderIndex].isFounded {
+            return c.founderIndex
+        }
+        if let li = c.lastCapturedFromIndex, li >= 0, li < count, li != owner,
+           nations[li].isFounded {
+            return li
+        }
+        return nil
+    }
+
+    /// Flips a restless foreign-origin city back to its old nation. If that
+    /// nation had collapsed, it is revived around this city as its new capital;
+    /// a small ring of neighbouring land is transferred so the restored nation
+    /// has a territory to stand on. The old owner keeps the rest of its realm,
+    /// and if this was its last city it collapses.
+    private func revoltCity(cityIndex ci: Int, oldNation target: Int, from oldOwner: Int) {
+        guard ci >= 0, ci < cities.count, target >= 0, target < nations.count, oldOwner >= 0, oldOwner < nations.count,
+              target != oldOwner, nations[target].isFounded, nations[oldOwner].isAlive else { return }
+        var c = cities[ci]
+        let day = civDay()
+        let wasOldCapital = c.isCapital || nations[oldOwner].capitalCityID == c.id
+        let oldCapitalID = nations[oldOwner].capitalCityID
+        let revived = !nations[target].isAlive
+        let targetCapitalBefore = nations[target].capitalCityID
+
+        c.ownerIndex = target
+        c.isCapital = false
+        c.wasCapital = c.wasCapital || wasOldCapital
+        c.unrest = 0
+        c.lastRevoltDay = day
+        c.lastRevoltNationIndex = target
+        c.happiness = min(98.0, c.happiness + 12.0)
+        if target == c.founderIndex { c.founderShare = max(c.founderShare, 0.82) }
+        c.gdp = cityGDP(pop: c.population, nation: nations[target])
+        cities[ci] = c
+
+        if revived {
+            nations[target].isAlive = true
+            nations[target].isFounded = true
+            nations[target].capitalCityID = c.id
+            nations[target].stability = max(nations[target].stability, 50.0)
+            nations[target].happiness = max(nations[target].happiness, 50.0)
+            nations[target].treasury = max(nations[target].treasury, 40.0)
+            nations[target].territoryCount = 0
+            cities[ci].isCapital = true
+        } else if targetCapitalBefore == nil || nations[target].capitalCityID == nil {
+            nations[target].capitalCityID = c.id
+            cities[ci].isCapital = true
+        }
+
+        // Transfer the city cell and its immediate ring of land (not other cities)
+        // from the old owner to the old/revived nation.
+        let W = self.W, H = self.H
+        let cell = cities[ci].cellIndex
+        if cell >= 0, cell < N {
+            var otherCityCells = Set<Int>()
+            for (oi, oc) in cities.enumerated() where oi != ci { otherCityCells.insert(oc.cellIndex) }
+            let r0 = cell / W, c0 = cell % W
+            for dr in -1...1 {
+                let rr = r0 + dr
+                if rr < 0 || rr >= H { continue }
+                for dc in -1...1 {
+                    let cc = ((c0 + dc) % W + W) % W
+                    let idx = rr * W + cc
+                    if idx != cell && otherCityCells.contains(idx) { continue }
+                    if Int(owners[idx]) == oldOwner {
+                        owners[idx] = Int16(target)
+                        nations[oldOwner].territoryCount = max(0, nations[oldOwner].territoryCount - 1)
+                        nations[target].territoryCount += 1
+                    }
+                }
+            }
+            if Int(owners[cell]) != target {
+                // Ensure the city cell itself belongs to the restored nation.
+                owners[cell] = Int16(target)
+                nations[target].territoryCount += 1
+                nations[oldOwner].territoryCount = max(0, nations[oldOwner].territoryCount - 1)
+            }
+        }
+
+        // If the old owner lost its capital and has other cities, move the capital
+        // to its largest remaining city; if it has none left, it collapses.
+        if wasOldCapital || oldCapitalID == c.id {
+            nations[oldOwner].capitalCityID = nil
+            var bestPop = -1.0
+            var bestID: UUID? = nil
+            for (i, oc) in cities.enumerated() where oc.ownerIndex == oldOwner {
+                cities[i].isCapital = false
+                if oc.population > bestPop {
+                    bestPop = oc.population
+                    bestID = oc.id
+                }
+            }
+            if let bid = bestID {
+                nations[oldOwner].capitalCityID = bid
+                if let bi = cities.firstIndex(where: { $0.id == bid }) { cities[bi].isCapital = true }
+            } else {
+                collapseNation(oldOwner, conqueror: target)
             }
         }
         revision += 1

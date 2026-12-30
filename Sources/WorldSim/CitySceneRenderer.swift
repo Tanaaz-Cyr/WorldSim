@@ -19,127 +19,74 @@ func cityOrtho(left: Float, right: Float, bottom: Float, top: Float, near: Float
     ))
 }
 
-/// Lighting derived from the city's latitude, local solar time, season and weather.
+/// Mirrors `U` in City.metal.
+struct CityUniforms {
+    var viewProj = matrix_identity_float4x4, invViewProj = matrix_identity_float4x4
+    var shadow0 = matrix_identity_float4x4, shadow1 = matrix_identity_float4x4, shadow2 = matrix_identity_float4x4
+    var camPos = SIMD4<Float>.zero, sunDir = SIMD4<Float>(0, 1, 0, 1), sunColor = SIMD4<Float>.zero, skyAmb = SIMD4<Float>.zero, gndAmb = SIMD4<Float>.zero
+    var skyTop = SIMD4<Float>.zero, skyHorizon = SIMD4<Float>.zero, params = SIMD4<Float>.zero, light = SIMD4<Float>.zero, shadowP = SIMD4<Float>.zero
+    var water = SIMD4<Float>.zero, water2 = SIMD4<Float>.zero, gmap = SIMD4<Float>.zero, screen = SIMD4<Float>.zero, grassTint = SIMD4<Float>(1, 1, 1, 0), leafTint = SIMD4<Float>(1, 1, 1, 1)
+}
+
+/// Physically scaled light from the city's latitude, local solar time, season and weather.
 private struct CityLighting {
-    var sunDir = SIMD3<Float>(0, 1, 0)
-    var sunStrength: Float = 1
-    var sunColor = SIMD3<Float>(1, 0.96, 0.88)
-    var ambient = SIMD3<Float>(0.45, 0.50, 0.58)
-    var groundAmb = SIMD3<Float>(0.25, 0.22, 0.18)
-    var skyTop = SIMD3<Float>(0.16, 0.34, 0.66)
-    var skyHorizon = SIMD3<Float>(0.62, 0.74, 0.86)
-    var fogColor = SIMD3<Float>(0.62, 0.74, 0.86)
-    var lampOn: Float = 0
-    var cloud: Float = 0
-    var wet: Float = 0
-    var snow: Float = 0
-    var stars: Float = 0
-    var sunVisible: Float = 0
-    var fogStart: Float = 10
-    var fogEnd: Float = 40
+    var sunDir = SIMD3<Float>(0, 1, 0), sun = SIMD3<Float>(repeating: 0), strength: Float = 1, skyAmb = SIMD3<Float>(repeating: 0), gndAmb = SIMD3<Float>(repeating: 0)
+    var top = SIMD3<Float>(repeating: 0), horizon = SIMD3<Float>(repeating: 0), disc: Float = 0, stars: Float = 0, lamps: Float = 0, cloud: Float = 0, wet: Float = 0, snow: Float = 0, exposure: Float = 1, fog: Float = 0.006
+    var grass = SIMD3<Float>(1, 1, 1), leaf = SIMD4<Float>(1, 1, 1, 1)
 
-    static func compute(snap: CityMapSnapshot, viewSpan: Float, biome: Biome = .grassland) -> CityLighting {
+    static func compute(snap: CityMapSnapshot, biome: Biome) -> CityLighting {
         var L = CityLighting()
+        func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a + (b - a) * t }
+        // Sun position: latitude + local solar time + season declination.
+        let latR = Float(snap.latitude) * Float.pi / 180, doy = Float(((snap.localDay - 1) % 365 + 365) % 365)
+        let decl = Float(23.44) * Float.pi / 180 * sinf(2 * Float.pi * (doy - 80) / 365), ha = Float(snap.localSeconds / 86400.0 - 0.5) * 2 * Float.pi
+        let e = sinf(latR) * sinf(decl) + cosf(latR) * cosf(decl) * cosf(ha)
+        let dir = simd_normalize(SIMD3(-cosf(decl) * sinf(ha), e, -(cosf(latR) * sinf(decl) - sinf(latR) * cosf(decl) * cosf(ha))))
 
-        // ---- Sun position: latitude + local solar time + season declination ----
-        let latR = Float(snap.latitude) * Float.pi / 180
-        let doy = Float(((snap.localDay - 1) % 365 + 365) % 365)
-        let decl = Float(23.44) * Float.pi / 180 * sinf(2 * Float.pi * (doy - 80) / 365)
-        let ha = Float(snap.localSeconds / 86400.0 - 0.5) * 2 * Float.pi
-        let sinElev = sinf(latR) * sinf(decl) + cosf(latR) * cosf(decl) * cosf(ha)
-        let sunE = -cosf(decl) * sinf(ha)                          // east component (+X)
-        let sunN = cosf(latR) * sinf(decl) - sinf(latR) * cosf(decl) * cosf(ha)   // north component (-Z)
-        let dirRaw = SIMD3<Float>(sunE, sinElev, -sunN)
-        let dl = max(simd_length(dirRaw), 0.0001)
-        L.sunDir = dirRaw / dl
-
-        // ---- Weather ----
-        let cloud = clampf(Float(snap.cloudPct) / 100, 0, 1)
-        L.cloud = cloud
-        var wet: Float = 0
+        let cloud = clampf(Float(snap.cloudPct) / 100, 0, 1); L.cloud = cloud
         switch snap.condition {
-        case .lightRain: wet = 0.35
-        case .rain: wet = 0.70
-        case .heavyRain, .thunderstorm, .cyclone: wet = 1.0
-        case .snow, .blizzard: wet = 0.50
-        default: wet = 0
+        case .lightRain: L.wet = 0.35
+        case .rain: L.wet = 0.70
+        case .heavyRain, .thunderstorm, .cyclone: L.wet = 1.0
+        case .snow, .blizzard: L.wet = 0.10
+        default: L.wet = 0
         }
-        L.wet = wet
-        let stormy: Float = (snap.condition == .thunderstorm || snap.condition == .cyclone) ? 1 : 0
+        let stormy: Float = snap.condition == .thunderstorm || snap.condition == .cyclone ? 1 : 0
         var snowy: Float = (snap.condition == .snow || snap.condition == .blizzard) ? 1.0 : (snap.temperatureC < 0.5 && cloud > 0.72 ? 0.4 : 0)
-        // Permanent snow and ice of the biome itself (ice sheets, tundra and high alpine ground).
-        let biomeSnow: Float
-        switch biome {
-        case .iceCap, .seaIce: biomeSnow = 1.0
-        case .tundra: biomeSnow = 0.55
-        case .alpine: biomeSnow = 0.30
-        default: biomeSnow = 0
-        }
-        snowy = max(snowy, biomeSnow)
+        switch biome { case .iceCap, .seaIce: snowy = max(snowy, 1); case .tundra: snowy = max(snowy, snap.temperatureC < 4 ? 0.55 : 0.15); case .alpine: snowy = max(snowy, snap.temperatureC < 4 ? 0.45 : 0.1); default: break }
+        if snap.season == .winter { let w = snap.seasonStrength * clampf((5.0 - Float(snap.temperatureC)) / 8.0, 0, 1) * 0.95; if w > 0.05 { snowy = max(snowy, w) } }
         L.snow = snowy
 
-        // ---- Sunlight (the single direct light source) ----
-        let day = citySS(-0.10, 0.16, sinElev)
-        let sunVis = citySS(-0.02, 0.10, sinElev)
-        let cloudAtten = clampf(1.0 - 0.80 * powf(cloud, 1.25) - 0.10 * wet, 0.04, 1.0)
-        let strength = sunVis * cloudAtten * (1.0 - 0.25 * stormy)
-        L.sunStrength = strength
-
-        let warm = clampf(sinElev / 0.38, 0, 1)
-        let sunLow = SIMD3<Float>(1.08, 0.48, 0.20)
-        let sunHigh = SIMD3<Float>(1.06, 1.00, 0.90)
-        var sunCol = sunLow + (sunHigh - sunLow) * warm
-        sunCol = sunCol + (SIMD3<Float>(0.80, 0.85, 0.92) - sunCol) * (cloud * 0.72)
-        L.sunColor = sunCol
-
-        // ---- Sky ambient and ground bounce ----
-        let nightAmb = SIMD3<Float>(0.090, 0.110, 0.180)
-        let dayAmb = SIMD3<Float>(0.55, 0.63, 0.78)
-        var amb = nightAmb + (dayAmb - nightAmb) * day
-        let twilight = clampf(1.0 - abs(sinElev - 0.02) / 0.26, 0, 1)
-        amb += SIMD3<Float>(0.40, 0.20, 0.08) * (twilight * 0.5)
-        let greyAmb = SIMD3<Float>(0.30, 0.33, 0.38) * (0.22 + 0.78 * day)
-        amb = amb + (greyAmb - amb) * (cloud * 0.72)
-        amb *= (1.0 - 0.15 * wet * day)
-        L.ambient = amb
-
-        let nightGround = SIMD3<Float>(0.038, 0.044, 0.060)
-        let dayGround = SIMD3<Float>(0.30, 0.26, 0.20)
-        var gnd = nightGround + (dayGround - nightGround) * day
-        let greyGnd = SIMD3<Float>(0.22, 0.23, 0.25) * (0.20 + 0.80 * day)
-        gnd = gnd + (greyGnd - gnd) * (cloud * 0.70)
-        L.groundAmb = gnd
-
-        // ---- Sky gradient ----
-        let nightTop = SIMD3<Float>(0.018, 0.030, 0.080)
-        let nightHor = SIMD3<Float>(0.060, 0.090, 0.160)
-        let dayTop = SIMD3<Float>(0.16, 0.34, 0.66)
-        let dayHor = SIMD3<Float>(0.62, 0.74, 0.86)
-        var top = nightTop + (dayTop - nightTop) * day
-        var hor = nightHor + (dayHor - nightHor) * day
-        hor += SIMD3<Float>(0.55, 0.28, 0.10) * (twilight * 0.85)
-        top += SIMD3<Float>(0.16, 0.10, 0.18) * (twilight * 0.5)
-        let greyTop = SIMD3<Float>(0.30, 0.34, 0.40) * (0.20 + 0.80 * day)
-        let greyHor = SIMD3<Float>(0.46, 0.50, 0.55) * (0.22 + 0.78 * day)
-        top = top + (greyTop - top) * (cloud * 0.82)
-        hor = hor + (greyHor - hor) * (cloud * 0.82)
-        if stormy > 0 {
-            top *= 0.70
-            hor *= 0.78
+        // Direct light, reddened by the length of air it crosses.
+        let day = citySS(-0.12, 0.14, e), elevDeg = max(asinf(min(max(dir.y, -1), 1)) * 180 / .pi, 0), air = 1 / (max(e, 0) + 0.15 * powf(elevDeg + 3.885, -1.253))
+        let through = SIMD3(expf(-0.050 * air), expf(-0.115 * air), expf(-0.235 * air)), open = clampf(1.0 - 0.90 * powf(cloud, 1.6) - 0.08 * L.wet, 0.03, 1)
+        let lowSun = clampf(1 - e / 0.30, 0, 1) * day
+        L.sunDir = dir; L.sun = through * 3.9; L.strength = citySS(-0.02, 0.06, e) * open * (1 - 0.3 * stormy); L.disc = citySS(-0.05, 0.03, e) * powf(1 - cloud, 1.2) * (1 - 0.6 * L.wet)
+        // Sky dome.
+        var top = mix(SIMD3(0.0016, 0.0032, 0.0095), SIMD3(0.070, 0.190, 0.52), day), hor = mix(SIMD3(0.007, 0.011, 0.024), SIMD3(0.50, 0.68, 0.90), day)
+        hor = mix(hor, SIMD3(0.98, 0.52, 0.24) * (0.25 + 0.6 * day), lowSun * 0.62); top = mix(top, SIMD3(0.10, 0.12, 0.30), lowSun * 0.45)
+        let grey = cloud * cloud * 0.92, dim = 1 - 0.45 * stormy
+        top = mix(top, SIMD3(0.40, 0.44, 0.50) * (0.006 + 0.95 * day), grey) * dim; hor = mix(hor, SIMD3(0.62, 0.66, 0.71) * (0.010 + 0.95 * day), grey) * dim
+        L.top = top; L.horizon = hor
+        L.skyAmb = mix(SIMD3(0.012, 0.017, 0.034), mix(SIMD3(0.48, 0.64, 0.92), SIMD3(0.74, 0.77, 0.82), cloud), day) * (1 - 0.25 * stormy)
+        L.skyAmb = mix(L.skyAmb, SIMD3(0.42, 0.33, 0.34) * day, lowSun * 0.45)
+        L.gndAmb = L.skyAmb * SIMD3(0.40, 0.36, 0.31) + SIMD3(0.010, 0.007, 0.004) + L.sun * SIMD3(0.060, 0.050, 0.038) * L.strength * max(e, 0)
+        if snowy > 0.3 { L.gndAmb += L.skyAmb * 0.3 * snowy }
+        L.stars = clampf((1 - day) * (1 - 0.95 * cloud), 0, 1); L.lamps = clampf(1 - citySS(-0.02, 0.16, e) * (1 - 0.35 * cloud * cloud), 0, 1)
+        if e < -0.03 {   // moonlight
+            let k = citySS(-0.03, -0.14, e); L.sunDir = simd_normalize(SIMD3(0.45, 0.62, 0.40)); L.sun = SIMD3(0.055, 0.075, 0.125); L.strength = k * (1 - 0.85 * cloud); L.disc = 0
         }
-        L.skyTop = top
-        L.skyHorizon = hor
-        L.fogColor = hor
+        L.exposure = 0.76 + (1 - day) * 1.05 + lowSun * 0.22 + cloud * cloud * 0.12 * day
+        L.fog = 0.0062 + 0.020 * L.wet + 0.008 * cloud * cloud + (snap.condition == .snow || snap.condition == .blizzard ? 0.05 : 0)
 
-        // ---- Electric lighting / fires come on when the sun is weak ----
-        L.lampOn = clampf(1.0 - citySS(0.02, 0.18, sinElev) * (1.0 - 0.45 * cloud), 0, 1)
-        L.stars = clampf((1.0 - day) * (1.0 - 0.88 * cloud) * (1.0 - 0.5 * wet), 0, 1)
-        L.sunVisible = citySS(-0.08, 0.04, sinElev) * (1.0 - 0.86 * cloud) * (1.0 - 0.45 * wet)
-
-        // ---- Distance haze thickens in rain, snow and heavy cloud ----
-        let murk = max(wet, cloud * 0.55)
-        L.fogStart = viewSpan * (1.05 - 0.35 * murk)
-        L.fogEnd = max(L.fogStart + viewSpan * 0.9, viewSpan * (3.6 - 1.6 * murk))
+        // Vegetation through the year.
+        let s = clampf(snap.seasonStrength, 0, 1), leafy = [Biome.temperateForest, .grassland, .borealForest, .alpine, .tundra].contains(biome)
+        if leafy { switch snap.season {
+        case .winter: L.grass = mix(SIMD3(1, 1, 1), SIMD3(1.35, 1.0, 0.95), s); L.leaf = SIMD4(1.3, 0.95, 0.6, 1 - 0.92 * citySS(0.3, 0.7, s))
+        case .spring: L.grass = SIMD3(1.0, 1.12, 0.9); L.leaf = SIMD4(1.05, 1.12, 0.8, 0.9)
+        case .summer: L.grass = SIMD3(1, 1, 1)
+        case .autumn: L.grass = mix(SIMD3(1, 1, 1), SIMD3(1.40, 1.05, 0.85), s); L.leaf = SIMD4(mix(SIMD3(1, 1, 1), SIMD3(2.6, 1.05, 0.35), s), 1 - 0.3 * s)
+        } } else if biome == .rainforest { L.leaf = SIMD4(0.75, 0.95, 0.7, 1) } else if biome == .savanna { L.leaf = SIMD4(1.25, 1.0, 0.7, 1) }
         return L
     }
 }
@@ -149,440 +96,379 @@ private struct CityLighting {
 final class CitySceneRenderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
     let queue: MTLCommandQueue
+    private let mats: CityMaterials
 
-    private var scenePipeline: MTLRenderPipelineState!
-    private var skyPipeline: MTLRenderPipelineState!
-    private var shadowPipeline: MTLRenderPipelineState!
-    private var depthWrite: MTLDepthStencilState!
-    private var depthNone: MTLDepthStencilState!
-    private var shadowTexture: MTLTexture!
-    private var shadowSampler: MTLSamplerState!
-    private let shadowSize = 1024
+    private var pipes: [String: MTLRenderPipelineState] = [:]
+    private var groundPipe: MTLComputePipelineState!
+    private var depthReversed, depthSky, depthShadow, depthOff: MTLDepthStencilState!
+    private let shadowSize = 2048
+    private var shadowMap: MTLTexture!
 
     private(set) var layout: CityMapLayout?
     private(set) var snapshot: CityMapSnapshot?
+    /// Off-screen shots wait for everything to load instead of streaming it in.
+    var synchronous = false
+    private var debug: [String: String] = [:]
 
-    private var staticBuffer: MTLBuffer?
-    private var staticCount = 0
-    private var agentRing = AgentRing()
+    // One built city on the GPU.
+    private final class Scene {
+        let world: CityWorld, crowd: CityCrowd, verts: MTLBuffer?, terrain: MTLBuffer, index: MTLBuffer, map: MTLTexture
+        init?(_ w: CityWorld, _ c: CityCrowd, device: MTLDevice, queue: MTLCommandQueue, pipe: MTLComputePipelineState) {
+            world = w; crowd = c
+            verts = w.vertices.isEmpty ? nil : device.makeBuffer(bytes: w.vertices, length: w.vertices.count * 64)
+            let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 2048, height: 2048, mipmapped: false); td.usage = [.shaderRead, .shaderWrite]; td.storageMode = .private
+            guard let t = device.makeBuffer(bytes: w.terrain, length: w.terrain.count * 64), let i = device.makeBuffer(bytes: w.terrainIndex, length: w.terrainIndex.count * 4), let m = device.makeTexture(descriptor: td) else { return nil }
+            terrain = t; index = i; map = m
+            // Streets, plots and lamp light are baked into one ground map.
+            struct GP { var o: SIMD4<Float>; var n: SIMD4<UInt32> }
+            let pad = [SIMD4<Float>(1e4, 1e4, 0, 0), .zero]
+            var gp = GP(o: SIMD4(-w.mapHalf, -w.mapHalf, w.mapHalf * 2 / 2048, 0), n: SIMD4(UInt32(w.segs.count / 2), UInt32(w.rects.count / 2), UInt32(w.lamps.count), 0))
+            func buf(_ a: [SIMD4<Float>]) -> MTLBuffer { let b = a.isEmpty ? pad : a; return device.makeBuffer(bytes: b, length: b.count * 16)! }
+            let bs = [buf(w.segs), buf(w.rects), buf(w.lamps)]
+            // In strips, so a big city never holds the GPU for long.
+            for y in stride(from: 0, to: 2048, by: 256) {
+                guard let cmd = queue.makeCommandBuffer(), let e = cmd.makeComputeCommandEncoder() else { return nil }
+                e.setComputePipelineState(pipe); e.setTexture(m, index: 0); gp.n.w = UInt32(y); e.setBytes(&gp, length: 32, index: 0); for (k, b) in bs.enumerated() { e.setBuffer(b, offset: 0, index: k + 1) }
+                e.dispatchThreads(MTLSize(width: 2048, height: 256, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)); e.endEncoding(); cmd.commit(); cmd.waitUntilCompleted()
+            }
+        }
+    }
+    private var scene: Scene?
+    private var building = false, wantedKey = 0, builtKey = 0, growStart: CFTimeInterval = -100
+    private let buildQueue = DispatchQueue(label: "worldsim.city.build", qos: .userInitiated)
 
-    private var blockBuckets: [UInt8] = []
-    private var oldBuckets: [UInt8] = []
-    private var changeTimes: [Double] = []
-    private var lastRoadSig = 0
-    private var lastWaterBucket = -1
-    private var lastLayoutKey: UInt64 = 0
-    private var forceStatic = true
-    private var startTime: CFTimeInterval
-    private var lastTime: CFTimeInterval
+    // Meshes shared by every city.
+    private var treeMesh: [[(MTLBuffer, MTLBuffer, Int)]] = []
+    private var propMesh: [(MTLBuffer, Int)] = []
 
-    // Orbit camera.
-    private var yaw: Float = 0.62
-    private var pitch: Float = 0.72
-    private var distance: Float = 12
-    private var target = SIMD3<Float>(0, 0.05, 0)
-    private var minDistance: Float = 4
-    private var maxDistance: Float = 40
-    private var viewSpan: Float = 14
+    // Frame resources.
+    private struct Targets { var w = 0, h = 0; var msaa, depth, hdr, half, ao, aoBlur: MTLTexture?; var bloom: [MTLTexture] = [] }
+    private var targets = Targets()
+    private var ring: [[MTLBuffer?]] = Array(repeating: Array(repeating: nil, count: 3), count: 3)
+    private var frame = 0
+    private let inflight = DispatchSemaphore(value: 3)
+    private var peopleScratch: [CityPersonInstance] = [], treeScratch: [CityTreeInstance] = [], propScratch: [CityPropInstance] = []
+    private(set) var lastGPUTime: Double = 0
+    var liveState: String { "frames \(drawn) distance \(distance) follow \(follow.map(String.init) ?? "none")" }
+    private var drawn = 0
+    var stats: String { let w = scene?.world; return "verts \(w?.vertices.count ?? 0) chunks \(w?.chunks.count ?? 0) trees \(w?.trees.map(\.count) ?? []) people \(scene?.crowd.count ?? 0) lamps \(w?.lamps.count ?? 0) gpu \(String(format: "%.1f", lastGPUTime * 1000)) ms" }
+
+    private let startTime = CACurrentMediaTime()
+    private var lastTime = CACurrentMediaTime()
+
+    // Orbit camera; close up it can lock on to a person.
+    private var yaw: Float = 0.62, pitch: Float = 0.5, distance: Float = 12, target = SIMD3<Float>(0, 0.05, 0)
+    private var goalDistance: Float = 12, goalTarget = SIMD3<Float>(0, 0.05, 0), follow: Int?
+    private var fieldOfView: Float = 34
+    private var minDistance: Float = 0.014, maxDistance: Float = 40
+    private var cameraReach: Float = 1
+    private var viewRay: (eye: SIMD3<Float>, inv: simd_float4x4) = (.zero, matrix_identity_float4x4)
 
     override init() { fatalError("Use init(device:view:)") }
 
     init(device: MTLDevice, view: MTKView) {
         self.device = device
         guard let q = device.makeCommandQueue() else { fatalError("WorldSim: unable to create a Metal command queue") }
-        self.queue = q
-        startTime = CACurrentMediaTime()
-        lastTime = CACurrentMediaTime()
+        queue = q; mats = CityMaterials.shared(device)
         super.init()
-        buildPipelines(view: view)
-        buildShadowResources()
+        buildPipelines(output: view.colorPixelFormat); buildMeshes()
     }
 
-    private func buildPipelines(view: MTKView) {
-        let library: MTLLibrary
-        do {
-            let opts = MTLCompileOptions()
-            library = try device.makeLibrary(source: CitySceneShaderSource.metal, options: opts)
-        } catch {
-            fatalError("WorldSim: city shader compilation failed:\n\(error)")
+    private func buildPipelines(output: MTLPixelFormat) {
+        func make(_ name: String, _ vs: String, _ fs: String?, color: MTLPixelFormat, depth: MTLPixelFormat = .invalid, samples: Int = 1, cover: Bool = false, additive: Bool = false) {
+            let d = MTLRenderPipelineDescriptor(); d.label = name; d.vertexFunction = mats.library.makeFunction(name: vs); if let f = fs { d.fragmentFunction = mats.library.makeFunction(name: f) }
+            d.colorAttachments[0].pixelFormat = color; d.depthAttachmentPixelFormat = depth; d.rasterSampleCount = samples; d.isAlphaToCoverageEnabled = cover
+            if additive { let c = d.colorAttachments[0]!; c.isBlendingEnabled = true; c.destinationRGBBlendFactor = .one; c.sourceRGBBlendFactor = .one }
+            do { pipes[name] = try device.makeRenderPipelineState(descriptor: d) } catch { fatalError("WorldSim: city pipeline \(name): \(error)") }
         }
-        func makePipeline(vertex: String, fragment: String?, label: String, depthOnly: Bool) -> MTLRenderPipelineState {
-            let desc = MTLRenderPipelineDescriptor()
-            desc.label = label
-            desc.vertexFunction = library.makeFunction(name: vertex)
-            if let f = fragment { desc.fragmentFunction = library.makeFunction(name: f) }
-            desc.rasterSampleCount = view.sampleCount
-            if depthOnly {
-                desc.colorAttachments[0].pixelFormat = .invalid
-            } else {
-                desc.colorAttachments[0].pixelFormat = view.colorPixelFormat
-            }
-            desc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
-            do {
-                return try device.makeRenderPipelineState(descriptor: desc)
-            } catch {
-                fatalError("WorldSim: failed to create city pipeline \(label): \(error)")
-            }
-        }
-        scenePipeline = makePipeline(vertex: "citySceneVertex", fragment: "citySceneFragment", label: "CityScene", depthOnly: false)
-        skyPipeline = makePipeline(vertex: "citySkyVertex", fragment: "citySkyFragment", label: "CitySky", depthOnly: false)
-        shadowPipeline = makePipeline(vertex: "cityShadowVertex", fragment: nil, label: "CityShadow", depthOnly: true)
-
-        let dw = MTLDepthStencilDescriptor()
-        dw.depthCompareFunction = .less
-        dw.isDepthWriteEnabled = true
-        depthWrite = device.makeDepthStencilState(descriptor: dw)!
-        let dn = MTLDepthStencilDescriptor()
-        dn.depthCompareFunction = .always
-        dn.isDepthWriteEnabled = false
-        depthNone = device.makeDepthStencilState(descriptor: dn)!
+        let hdr = MTLPixelFormat.rgba16Float, z = MTLPixelFormat.depth32Float
+        make("scene", "sceneVS", "sceneFS", color: hdr, depth: z, samples: 4); make("prop", "propVS", "sceneFS", color: hdr, depth: z, samples: 4)
+        make("person", "personVS", "personFS", color: hdr, depth: z, samples: 4); make("hair", "personVS", "personFS", color: hdr, depth: z, samples: 4, cover: true)
+        make("tree", "treeVS", "treeFS", color: hdr, depth: z, samples: 4, cover: true); make("sky", "fullVS", "skyFS", color: hdr, depth: z, samples: 4)
+        make("sceneZ", "sceneDepthVS", nil, color: .invalid, depth: z); make("propZ", "propDepthVS", nil, color: .invalid, depth: z); make("personZ", "personDepthVS", nil, color: .invalid, depth: z); make("treeZ", "treeDepthVS", "treeDepthFS", color: .invalid, depth: z)
+        make("ao", "fullVS", "aoFS", color: .r8Unorm); make("aoBlur", "fullVS", "aoBlurFS", color: .r8Unorm)
+        make("down", "fullVS", "bloomDownFS", color: .rg11b10Float); make("up", "fullVS", "bloomUpFS", color: .rg11b10Float, additive: true); make("final", "fullVS", "finalFS", color: output)
+        groundPipe = try! device.makeComputePipelineState(function: mats.library.makeFunction(name: "groundMapCS")!)
+        func depth(_ f: MTLCompareFunction, _ w: Bool) -> MTLDepthStencilState { let d = MTLDepthStencilDescriptor(); d.depthCompareFunction = f; d.isDepthWriteEnabled = w; return device.makeDepthStencilState(descriptor: d)! }
+        depthReversed = depth(.greater, true); depthSky = depth(.greaterEqual, false); depthShadow = depth(.less, true); depthOff = depth(.always, false)
+        let sd = MTLTextureDescriptor(); sd.textureType = .type2DArray; sd.pixelFormat = z; sd.width = shadowSize; sd.height = shadowSize; sd.arrayLength = 3; sd.usage = [.renderTarget, .shaderRead]; sd.storageMode = .private
+        shadowMap = device.makeTexture(descriptor: sd)
     }
-
-    private func buildShadowResources() {
-        let td = MTLTextureDescriptor()
-        td.textureType = .type2D
-        td.pixelFormat = .depth32Float
-        td.width = shadowSize
-        td.height = shadowSize
-        td.usage = [.renderTarget, .shaderRead]
-        shadowTexture = device.makeTexture(descriptor: td)
-
-        let sd = MTLSamplerDescriptor()
-        sd.minFilter = .linear
-        sd.magFilter = .linear
-        sd.sAddressMode = .clampToEdge
-        sd.tAddressMode = .clampToEdge
-        sd.compareFunction = .lessEqual
-        shadowSampler = device.makeSamplerState(descriptor: sd)
-    }
-
-    private func layoutKey(_ l: CityMapLayout) -> UInt64 {
-        var h = l.seed &* 0x9E37_79B9_7F4A_7C15
-        h ^= UInt64(l.sizeClass & 0xF) << 1
-        h ^= UInt64(l.foundingEra & 0xF) << 5
-        h ^= UInt64(l.waterKind & 0x3) << 9
-        h ^= UInt64(l.waterSide & 0x3) << 11
-        return h
+    private static var meshCache: ([[(MTLBuffer, MTLBuffer, Int)]], [(MTLBuffer, Int)])?
+    private func buildMeshes() {
+        if let c = Self.meshCache { (treeMesh, propMesh) = c; return }
+        treeMesh = CityTreeKind.allCases.map { k in (0..<3).map { l in let m = CityTreeBuilder.make(k, lod: l); return (device.makeBuffer(bytes: m.vertices, length: m.vertices.count * MemoryLayout<CityTreeVertex>.stride)!, device.makeBuffer(bytes: m.indices, length: m.indices.count * 4)!, m.indices.count) } }
+        propMesh = CityProp.allCases.map { k in var v = CityPropBuilder.make(k); for i in v.indices { v[i].pos *= SIMD4(40, 40, 40, 1) }; return (device.makeBuffer(bytes: v, length: v.count * 64)!, v.count) }
+        Self.meshCache = (treeMesh, propMesh)
     }
 
     /// Called from SwiftUI whenever the city's live state refreshes.
-    func update(layout newLayout: CityMapLayout, snapshot newSnap: CityMapSnapshot) {
-        let key = layoutKey(newLayout)
-        if layout == nil || key != lastLayoutKey {
-            layout = newLayout
-            lastLayoutKey = key
-            blockBuckets.removeAll()
-            oldBuckets.removeAll()
-            changeTimes.removeAll()
-            staticBuffer = nil
-            staticCount = 0
-            forceStatic = true
-            lastRoadSig = 0
-            lastWaterBucket = -1
-            resetForLayout(newLayout)
-        } else {
-            layout = newLayout
-        }
-        snapshot = newSnap
+    func update(layout new: CityMapLayout, snapshot snap: CityMapSnapshot) {
+        let fresh = layout == nil || layout!.seed != new.seed || layout!.sizeClass != new.sizeClass || layout!.foundingEra != new.foundingEra || layout!.waterKind != new.waterKind || layout!.waterSide != new.waterSide
+        layout = new; snapshot = snap
+        if fresh { scene = nil; builtKey = 0; resetForLayout(new) }
     }
+
+    /// Changes whenever the built city would look different.
+    private func sceneKey(_ l: CityMapLayout, _ s: CityMapSnapshot) -> Int {
+        var h = Hasher(); h.combine(l.seed); h.combine(l.sizeClass); h.combine(l.dwellingTarget); h.combine(l.farmTarget); h.combine(l.settlementClass.rawValue)
+        h.combine(Int(s.development * 8)); h.combine(Int(log10(max(s.population, 50)) * 6)); h.combine(Int(clampd(s.tradeLevel, 0, 1) * 5)); h.combine(s.season); h.combine(Int((s.temperatureC + 60) / 9)); return h.finalize() | 1
+    }
+    private func rebuildIfNeeded(_ l: CityMapLayout, _ s: CityMapSnapshot, now: CFTimeInterval) {
+        let key = sceneKey(l, s); guard key != builtKey, !building else { return }
+        building = true
+        let prev = scene.flatMap { $0.world.input.layout.seed == l.seed ? $0.world.input.development : nil }
+        let input = CityWorld.Input(layout: l, development: s.development, previousDevelopment: prev, population: s.population, trade: Float(clampd(s.tradeLevel, 0, 1)), season: s.season, seasonStrength: s.seasonStrength)
+        let climate = CityWardrobe.Climate(latitude: Float(s.latitude), longitude: Float(s.longitude), biome: l.biome, temperature: Float(s.temperatureC), era: min(13, max(l.foundingEra, Int(s.development))), lineup: debug["lineup"] != nil)
+        let (dev, q, pipe) = (device, queue, groundPipe!)
+        let work = { [weak self] in
+            let world = CityWorld(input), crowd = CityCrowd(world: world, climate: climate); let made = Scene(world, crowd, device: dev, queue: q, pipe: pipe)
+            let finish = { guard let self else { return }; self.building = false; self.builtKey = key; guard let made, self.layout?.seed == l.seed else { return }
+                self.scene = made; self.follow = nil; if world.growing { self.growStart = CACurrentMediaTime() }
+                CityAvatarStore.shared.keep(only: Set(crowd.cast)) }
+            if self?.synchronous == true { finish() } else { DispatchQueue.main.async(execute: finish) }
+        }
+        if synchronous { work() } else { buildQueue.async(execute: work) }
+    }
+
+    // MARK: Camera
 
     private func resetForLayout(_ l: CityMapLayout) {
-        viewSpan = l.radius * 2.0
-        minDistance = max(0.32, l.radius * 0.06)
-        maxDistance = l.radius * 5.6
-        distance = l.radius * 2.55
-        pitch = 0.72
-        yaw = 0.62
-        target = SIMD3<Float>(0, 0.05, 0)
-        if l.waterKind > 0 {
-            // Start with the fishing waterfront facing the camera.
-            switch l.waterSide {
-            case 0: yaw = 0
-            case 1: yaw = Float.pi * 0.5
-            case 2: yaw = Float.pi
-            default: yaw = -Float.pi * 0.5
-            }
-            let out: SIMD3<Float>
-            switch l.waterSide {
-            case 0: out = SIMD3<Float>(0, 0, 1)
-            case 1: out = SIMD3<Float>(1, 0, 0)
-            case 2: out = SIMD3<Float>(0, 0, -1)
-            default: out = SIMD3<Float>(-1, 0, 0)
-            }
-            target = SIMD3<Float>(out.x * l.radius * 0.08, 0.05, out.z * l.radius * 0.08)
+        let built = l.radius * l.builtExtentFraction
+        maxDistance = l.radius * 5.6; distance = max(built * 1.75, 1.2); pitch = 0.46; yaw = 0.62; target = SIMD3(0, 0.1, 0); follow = nil
+        if l.waterKind > 0 {   // start with the waterfront facing the camera
+            yaw = [0, Float.pi * 0.5, Float.pi, -Float.pi * 0.5][((l.waterSide % 4) + 4) % 4]
+            let out = [SIMD3<Float>(0, 0, 1), SIMD3(1, 0, 0), SIMD3(0, 0, -1), SIMD3(-1, 0, 0)][((l.waterSide % 4) + 4) % 4]; target = out * l.radius * 0.2 + SIMD3(0, 0.1, 0)
         }
+        goalDistance = distance; goalTarget = target
+    }
+    func resetCamera() { if let l = layout { resetForLayout(l) } }
+
+    /// Places the camera for off-screen shots.
+    func debugCamera(_ o: [String: String]) {
+        debug = o; func f(_ k: String) -> Float? { o[k].flatMap(Float.init) }
+        if let v = f("yaw") { yaw = v }; if let v = f("pitch") { pitch = v }; if let v = f("dist") { distance = v }
+        if let v = f("tx") { target.x = v }; if let v = f("ty") { target.y = v }; if let v = f("tz") { target.z = v }
+        goalDistance = distance; goalTarget = target
+    }
+    func orbit(dx: Float, dy: Float) { yaw -= dx * 0.0052; pitch = min(max(pitch + dy * 0.0045, 0.02), 1.45) }
+
+    /// How far from the centre the camera may look: past the edge of town, out to the airfield.
+    private func keepNearTown(_ p: SIMD3<Float>) -> SIMD3<Float> {
+        guard let l = layout else { return p }
+        let r = simd_length(SIMD2(p.x, p.z)), m = max(l.radius * 1.3, l.radius + 4); return r > m ? SIMD3(p.x * m / r, p.y, p.z * m / r) : p
+    }
+    /// Slides the view over the city as if the ground were held under the cursor (movement in points, up is positive).
+    func pan(dx: Float, dy: Float, viewHeight: Float) {
+        follow = nil
+        let perPoint = 2 * distance * cameraReach * tanf(fieldOfView * .pi / 360) / max(viewHeight, 1), away = dy / max(sinf(pitch), 0.30)
+        let move = SIMD3(-cosf(yaw) * dx + sinf(yaw) * away, 0, sinf(yaw) * dx + cosf(yaw) * away) * perPoint
+        func slide(_ p: SIMD3<Float>) -> SIMD3<Float> {
+            var q = keepNearTown(p + move); if let g = scene?.world.ground { q.y += g.height(SIMD2(q.x, q.z)) - g.height(SIMD2(p.x, p.z)) }; return q
+        }
+        target = slide(target); goalTarget = slide(goalTarget)
     }
 
-    func resetCamera() {
-        guard let l = layout else { return }
-        resetForLayout(l)
-    }
-
-    func orbit(dx: Float, dy: Float) {
-        yaw -= dx * 0.0052
-        pitch = min(max(pitch + dy * 0.0045, 0.14), 1.42)
-    }
-
-    func zoom(by factor: Float) {
-        distance = min(max(distance * factor, minDistance), maxDistance)
+    /// Zooms towards the point under the cursor (normalised device coordinates); over a person it locks on to them.
+    func zoom(by factor: Float, at ndc: SIMD2<Float>? = nil) {
+        let old = goalDistance; goalDistance = min(max(goalDistance * factor, minDistance), maxDistance)
+        guard let s = scene else { return }
+        if factor > 1 { if goalDistance > 0.6 { follow = nil }; if let l = layout, goalDistance > l.radius { goalTarget += (SIMD3(0, 0.1, 0) - goalTarget) * min(1, (goalDistance / old - 1) * 1.5) }; return }
+        guard follow == nil, let n = ndc else { return }
+        let p = viewRay.inv * SIMD4(n.x, n.y, 0.5, 1), dir = simd_normalize(SIMD3(p.x, p.y, p.z) / p.w - viewRay.eye), time = Float(CACurrentMediaTime() - startTime)
+        if goalDistance < 1.6, let hit = s.crowd.pick(origin: viewRay.eye, dir: dir, time: time, slack: 0.03) { follow = hit.0; return }
+        // March the ray to the ground.
+        var t: Float = 0, hit: SIMD3<Float>?; for _ in 0..<200 { let q = viewRay.eye + dir * t, h = q.y - s.world.ground.height(SIMD2(q.x, q.z)); if h < 0.002 { hit = q; break }; t += max(h * 0.6, 0.003); if t > 80 { break } }
+        if let h = hit { goalTarget += (h + SIMD3(0, 0.02, 0) - goalTarget) * (1 - goalDistance / old) }
+        goalTarget = keepNearTown(goalTarget)
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
+    // MARK: Frame
+
+    private func resize(_ w: Int, _ h: Int) {
+        if targets.w == w, targets.h == h { return }
+        func tex(_ f: MTLPixelFormat, _ w: Int, _ h: Int, samples: Int = 1, transient: Bool = false) -> MTLTexture? {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: max(w, 1), height: max(h, 1), mipmapped: false); d.usage = transient ? .renderTarget : [.renderTarget, .shaderRead]; d.storageMode = transient ? .memoryless : .private
+            if samples > 1 { d.textureType = .type2DMultisample; d.sampleCount = samples }; return device.makeTexture(descriptor: d)
+        }
+        targets = Targets(w: w, h: h, msaa: tex(.rgba16Float, w, h, samples: 4, transient: true), depth: tex(.depth32Float, w, h, samples: 4, transient: true), hdr: tex(.rgba16Float, w, h), half: tex(.depth32Float, w / 2, h / 2), ao: tex(.r8Unorm, w / 2, h / 2), aoBlur: tex(.r8Unorm, w / 2, h / 2))
+        targets.bloom = (1...6).compactMap { tex(.rg11b10Float, w >> $0, h >> $0) }
+    }
+    private func upload<T>(_ slot: Int, _ a: [T]) -> MTLBuffer? {
+        let len = max(a.count, 1) * MemoryLayout<T>.stride; if (ring[slot][frame]?.length ?? 0) < len { ring[slot][frame] = device.makeBuffer(length: len * 3 / 2 + 1024, options: .storageModeShared) }
+        a.withUnsafeBytes { if let p = $0.baseAddress, $0.count > 0 { memcpy(ring[slot][frame]!.contents(), p, $0.count) } }; return ring[slot][frame]
+    }
+
+    private struct Batch { var mesh: Int; var lod: Int; var first: Int; var count: Int }
+    private struct DrawList { var chunks: [CityWorld.Chunk] = []; var trees: [Batch] = [], props: [Batch] = [] }
+
+    private static func planes(_ m: simd_float4x4) -> [SIMD4<Float>] {
+        let t = m.transpose, r0 = t.columns.0, r1 = t.columns.1, r3 = t.columns.3
+        return [r3 + r0, r3 - r0, r3 + r1, r3 - r1].map { $0 / simd_length(SIMD3($0.x, $0.y, $0.z)) }
+    }
+
     func draw(in view: MTKView) {
-        let now = CACurrentMediaTime()
-        var dt = Float(now - lastTime)
-        if dt < 0 { dt = 0 }
-        if dt > 0.1 { dt = 0.1 }
-        lastTime = now
-        let time = Float(now - startTime)
+        let now = CACurrentMediaTime(), dt = Float(min(max(now - lastTime, 0), 0.1)); lastTime = now
+        let time = debug["time"].flatMap(Float.init) ?? Float(now - startTime)
+        let size = view.drawableSize, W = Int(size.width), H = Int(size.height); guard W > 8, H > 8 else { return }
+        if let l = layout, let s = snapshot { rebuildIfNeeded(l, s, now: now) }
+        resize(W, H)
+        guard let hdr = targets.hdr, let msaa = targets.msaa, let msaaZ = targets.depth, let half = targets.half, let ao = targets.ao, let aoB = targets.aoBlur else { return }
+        let light = snapshot.map { CityLighting.compute(snap: $0, biome: layout?.biome ?? .grassland) } ?? CityLighting.compute(snap: .sample(population: 1, development: 1), biome: .grassland)
 
-        guard let layout = layout, let snap = snapshot else {
-            drawSkyOnly(view)
-            return
+        // Camera eases towards its goal and keeps clear of the ground.
+        let ease = synchronous ? 1 : 1 - expf(-dt * 9)
+        if synchronous, let k = debug["person"].flatMap(Int.init) { follow = k }
+        if synchronous, debug["ty"] == nil, let g = scene?.world.ground { target.y = g.height(SIMD2(target.x, target.z)) + 0.03; goalTarget = target }
+        var headYaw: Float = 0
+        if let f = follow, let (h, y) = scene?.crowd.head(f, time: time) { let low = min(1, goalDistance / 0.11); goalTarget = h - SIMD3(0, 0.016 * low, 0); headYaw = y; if !synchronous || debug["dist"] == nil { goalDistance = min(goalDistance, 0.9) } } else if follow != nil { follow = nil }
+        distance *= powf(goalDistance / distance, ease); target += (goalTarget - target) * (follow != nil && distance < 0.3 ? max(ease, 0.35) : ease)
+        let vy = debug["face"] != nil ? headYaw + yaw : yaw, cp = cosf(pitch)
+        let back = SIMD3(cp * sinf(vy), sinf(pitch), cp * cosf(vy)); var reach = distance
+        if let w = scene?.world, distance < 3 { reach = w.clearance(from: target, along: back, upTo: distance) }
+        cameraReach += (min(reach, distance) / distance - cameraReach) * (synchronous ? 1 : min(1, dt * 7))
+        var eye = target + back * distance * cameraReach
+        if let g = scene?.world.ground { eye.y = max(eye.y, g.height(SIMD2(eye.x, eye.z)) + min(0.03, distance * 0.35)) }
+        let viewM = OrbitCamera.lookAt(eye: eye, target: target, up: SIMD3(0, 1, 0)), aspect = Float(W) / Float(H), fov: Float = distance < 0.4 ? 34 : 34 + 12 * citySS(0.4, 4, distance), near = min(max(distance * 0.03, 0.0008), 0.04), ys = 1 / tanf(fov * .pi / 360)
+        let proj = simd_float4x4(columns: (SIMD4(ys / aspect, 0, 0, 0), SIMD4(0, ys, 0, 0), SIMD4(0, 0, 0, -1), SIMD4(0, 0, near, 0)))
+        fieldOfView = fov
+        var u = CityUniforms(); u.viewProj = proj * viewM; u.invViewProj = u.viewProj.inverse; viewRay = (eye, u.invViewProj)
+
+        // Shadow cascades: spheres round what the camera looks at, growing to the whole city.
+        let R = (layout?.radius ?? 4), shadows = light.strength > 0.01 && scene != nil, fwd = simd_normalize(target - eye), sd = simd_normalize(SIMD3(light.sunDir.x, max(light.sunDir.y, 0.10), light.sunDir.z))
+        let r0 = min(max(distance * 0.62, 0.05), R * 0.8), r2 = max(R * 1.35, r0 * 1.2), radii = [r0, min(max(sqrtf(r0 * r2), r0 * 1.6), r2), r2], centers = [eye + fwd * min(distance, r0 * 1.6), eye + fwd * min(max(distance, radii[1] * 0.75), radii[1] * 1.6), SIMD3<Float>(0, 0, 0) + (SIMD3(target.x, 0, target.z) * 0.35)]
+        var svp: [simd_float4x4] = []
+        for k in 0..<3 {
+            let up: SIMD3<Float> = abs(sd.y) > 0.97 ? SIMD3(0, 0, 1) : SIMD3(0, 1, 0), rot = OrbitCamera.lookAt(eye: .zero, target: -sd, up: up), r = radii[k], tx = 2 * r / Float(shadowSize)
+            var c = rot * SIMD4(centers[k], 1); c.x = (c.x / tx).rounded() * tx; c.y = (c.y / tx).rounded() * tx
+            let depth = max(r * 2, 14) as Float
+            svp.append(cityOrtho(left: c.x - r, right: c.x + r, bottom: c.y - r, top: c.y + r, near: -c.z - depth, far: -c.z + depth) * rot)
         }
+        u.shadow0 = svp[0]; u.shadow1 = svp[1]; u.shadow2 = svp[2]
+        u.camPos = SIMD4(eye, 1); u.sunDir = SIMD4(light.sunDir, light.strength); u.sunColor = SIMD4(light.sun, 1); u.skyAmb = SIMD4(light.skyAmb, 1); u.gndAmb = SIMD4(light.gndAmb, 1); u.skyTop = SIMD4(light.top, light.stars); u.skyHorizon = SIMD4(light.horizon, light.disc)
+        u.params = SIMD4(time, light.exposure * (debug["ev"].flatMap(Float.init) ?? 1), light.fog, 1 + light.wet); u.light = SIMD4(light.lamps, light.cloud, light.wet, light.snow)
+        let mh = scene?.world.mapHalf ?? 1; u.shadowP = SIMD4(shadows ? 1 : 0, 1 / Float(shadowSize), -mh, -mh); u.gmap = SIMD4(0.5 / mh, (scene?.world.sidewalk ?? 0) * 40, 0, Float(layout?.biome.rawValue ?? 6))
+        if let l = layout { let o = [SIMD2<Float>(0, 1), SIMD2(1, 0), SIMD2(0, -1), SIMD2(-1, 0)][((l.waterSide % 4) + 4) % 4], b = CitySceneBuilder.bucket(for: Int(snapshot?.development ?? 0)), ice = l.biome == .iceCap || l.biome == .seaIce
+            u.water = SIMD4(o.x, o.y, CitySceneBuilder.waterStart(l, bucket: b), Float(l.waterKind)); u.water2 = SIMD4(abs(o.y), abs(o.x), l.riverWidth * 0.5, ice ? 1 : 0) }
+        let grow = Float(min(1, max(0, (now - growStart) / 3.2))), g3 = 1 - powf(1 - grow, 3); u.screen = SIMD4(Float(W), Float(H), near, synchronous ? 1 : 0.05 + 0.95 * g3); u.grassTint = SIMD4(light.grass, 0); u.leafTint = light.leaf
 
-        // Per-block style buckets, staggered around era changes.
-        let blocks = layout.blocks
-        if blockBuckets.count != blocks.count {
-            blockBuckets = blocks.map { UInt8(CitySceneBuilder.bucket(for: CityMapLayout.styleEra(for: $0, development: snap.development, foundingEra: layout.foundingEra))) }
-            oldBuckets = blockBuckets
-            changeTimes = [Double](repeating: 0, count: blocks.count)
-            forceStatic = true
-        } else {
-            var changed = false
-            for i in 0..<blocks.count {
-                let nb = UInt8(CitySceneBuilder.bucket(for: CityMapLayout.styleEra(for: blocks[i], development: snap.development, foundingEra: layout.foundingEra)))
-                if nb != blockBuckets[i] {
-                    oldBuckets[i] = blockBuckets[i]
-                    blockBuckets[i] = nb
-                    changeTimes[i] = now
-                    changed = true
+        inflight.wait(); drawn += 1; frame = (frame + 1) % 3
+        guard let cmd = queue.makeCommandBuffer() else { inflight.signal(); return }
+        let gate = inflight      // held by the frame itself: the view may be closed before the GPU is done
+        cmd.addCompletedHandler { [weak self] c in gate.signal(); self?.lastGPUTime = c.gpuEndTime - c.gpuStartTime; if let e = c.error { print("WorldSim: city frame failed: \(e)") } }
+
+        // ---- What is visible, for the camera and for each shadow cascade ----
+        let cam = Self.planes(u.viewProj), sharp = tanf(fov * .pi / 360) / 0.42 * (900 / Float(H) * 1.0 + 0.2); var lists: [DrawList] = []; var draws: [CityCrowd.Draw] = []
+        treeScratch.removeAll(keepingCapacity: true); propScratch.removeAll(keepingCapacity: true)
+        if let s = scene {
+            if debug["view"] == "farm", let q = s.world.input.layout.farms.dropFirst(Int(debug["n"] ?? "0") ?? 0).first { target = SIMD3(q.x, s.world.ground.height(SIMD2(q.x, q.z)) + 0.03, q.z); goalTarget = target }
+            var moving = movingCars(s, time); movers(s, time, &moving)
+            for pass in 0..<4 {
+                let pl = pass == 0 ? cam : Self.planes(svp[pass - 1]); var dl = DrawList(); if pass > 0, !shadows { lists.append(dl); continue }
+                func seen(_ p: SIMD3<Float>, _ r: Float) -> Bool { for q in pl where q.x * p.x + q.y * p.y + q.z * p.z + q.w < -r { return false }; return true }
+                dl.chunks = s.world.chunks.filter { seen($0.center, $0.radius) }
+                let smallest: Float = pass == 0 ? 0 : radii[pass - 1] / 700     // skip what is thinner than a shadow texel
+                for (k, all) in s.world.trees.enumerated() where !all.isEmpty {
+                    let height: Float = [0.27, 0.3, 0.33, 0.38, 0.28, 0.25, 0.17, 0.03, 0.014, 0.03, 0.03][k]; if height < smallest * 4 { continue }; var by: [[CityTreeInstance]] = [[], [], []]; let small = k >= 7
+                    for t in all { let c = SIMD3(t.posScale.x, t.posScale.y + height * 0.5, t.posScale.z); if !seen(c, height * 0.75) { continue }; let d = simd_distance(c, eye) * sharp; if small, d > (k == 8 ? 1.6 : k > 8 ? 13 : 7) { continue }; let l = d < (small ? 0.35 : 1.1) ? 0 : d < (small ? 1.4 : 4.2) ? 1 : 2; by[pass == 0 ? l : min(2, max(l, pass - 1) + (l == 0 && pass == 1 ? 0 : 1))].append(t) }
+                    for l in 0..<3 where !by[l].isEmpty { dl.trees.append(Batch(mesh: k, lod: l, first: treeScratch.count, count: by[l].count)); treeScratch += by[l] }
                 }
+                for k in s.world.props.indices { let first = propScratch.count, tall = CityProp(rawValue: k)!.tall; if tall < smallest * 3 { continue }
+                    for list in [s.world.props[k], moving[k]] { for p in list { let c = SIMD3(p.posScale.x, p.posScale.y + tall * 0.5, p.posScale.z); if !seen(c, max(tall, 0.15)) { continue }; if tall < 0.12, simd_distance(c, eye) * sharp > 9 { continue }; propScratch.append(p) } }
+                    if propScratch.count > first { dl.props.append(Batch(mesh: k, lod: 0, first: first, count: propScratch.count - first)) } }
+                lists.append(dl)
             }
-            if changed { forceStatic = true }
+            if debug["lineup"] != nil { s.crowd.lineup(at: SIMD2(target.x, target.z)) }
+            draws = s.crowd.collect(time: time, eye: eye, planes: cam, materials: mats, wait: synchronous, sharpness: sharp, into: &peopleScratch)
         }
-        // Street surfaces (mud / cobbles / asphalt) and street lamps.
-        let lampFlag = snap.development >= 9.6 ? 137 : 0
-        var roadSig = 17
-        for s in layout.streets {
-            roadSig = roadSig &* 31 &+ s.surfaceLevel(development: snap.development)
+        let tb = upload(0, treeScratch), pb = upload(1, propScratch), hb = upload(2, peopleScratch)
+
+        func geometry(_ e: MTLRenderCommandEncoder, _ dl: DrawList, cascade: Int32, z: Bool) {
+            guard let s = scene else { return }; var c = cascade; e.setVertexBytes(&u, length: MemoryLayout<CityUniforms>.stride, index: 1); if z { e.setVertexBytes(&c, length: 4, index: 4) }
+            e.setRenderPipelineState(pipes[z ? "sceneZ" : "scene"]!)
+            if let v = s.verts { e.setVertexBuffer(v, offset: 0, index: 0); for ch in dl.chunks { e.drawPrimitives(type: .triangle, vertexStart: ch.start, vertexCount: ch.count) } }
+            if cascade != 0 || distance > 1 { e.setVertexBuffer(s.terrain, offset: 0, index: 0); e.drawIndexedPrimitives(type: .triangle, indexCount: s.world.terrainIndex.count, indexType: .uint32, indexBuffer: s.index, indexBufferOffset: 0) }
+            e.setRenderPipelineState(pipes[z ? "propZ" : "prop"]!); e.setVertexBuffer(pb, offset: 0, index: 3)
+            for b in dl.props { e.setVertexBuffer(propMesh[b.mesh].0, offset: 0, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: propMesh[b.mesh].1, instanceCount: b.count, baseInstance: b.first) }
+            if cascade < 2 { e.setRenderPipelineState(pipes[z ? "personZ" : "person"]!); e.setVertexBuffer(hb, offset: 0, index: 3)
+                for d in draws { let a = d.avatar, l = z ? min(2, d.lod + (cascade == 1 ? 1 : 0)) : d.lod; var nb = UInt32(a.bones); e.setVertexBuffer(a.vertices, offset: 0, index: 0); e.setVertexBuffer(a.palette, offset: 0, index: 2); e.setVertexBytes(&nb, length: 4, index: 5)
+                    if !z { for (i, t) in [a.body, a.bodyN, a.head, a.headN, a.hair].enumerated() { e.setFragmentTexture(t, index: 5 + i) }; e.setFragmentBuffer(hb, offset: 0, index: 3) }
+                    for part in 0..<3 { let r = a.lods[l][part]; if r[1] == 0 { continue }; if !z { e.setRenderPipelineState(pipes[part == 2 ? "hair" : "person"]!) }; e.drawIndexedPrimitives(type: .triangle, indexCount: r[1], indexType: .uint32, indexBuffer: a.indices, indexBufferOffset: r[0] * 4, instanceCount: d.count, baseVertex: 0, baseInstance: d.first) } } }
+            e.setRenderPipelineState(pipes[z ? "treeZ" : "tree"]!); e.setVertexBuffer(tb, offset: 0, index: 3); if z { e.setFragmentTexture(mats.leaves, index: 10); e.setFragmentSamplerState(mats.sampler, index: 0) }
+            for b in dl.trees { let m = treeMesh[b.mesh][b.lod]; e.setVertexBuffer(m.0, offset: 0, index: 0); e.drawIndexedPrimitives(type: .triangle, indexCount: m.2, indexType: .uint32, indexBuffer: m.1, indexBufferOffset: 0, instanceCount: b.count, baseVertex: 0, baseInstance: b.first) }
         }
-        roadSig = roadSig &* 31 &+ lampFlag
-        let wb = CitySceneBuilder.bucket(for: Int(floor(snap.development)))
-        var transitioning = false
-        for t in changeTimes where t > 0 {
-            if now - t < CitySceneBuilder.transitionDur { transitioning = true; break }
+        func pass(_ t: MTLTexture, load: MTLLoadAction = .dontCare) -> MTLRenderPassDescriptor { let p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = t; p.colorAttachments[0].loadAction = load; p.colorAttachments[0].storeAction = .store; return p }
+        func full(_ name: String, _ p: MTLRenderPassDescriptor, _ tex: [MTLTexture], _ extra: SIMD4<Float>? = nil) {
+            guard let e = cmd.makeRenderCommandEncoder(descriptor: p) else { return }; e.setRenderPipelineState(pipes[name]!); if var x = extra { e.setFragmentBytes(&x, length: 16, index: 0) } else { e.setFragmentBytes(&u, length: MemoryLayout<CityUniforms>.stride, index: 0) }
+            for (i, t) in tex.enumerated() { e.setFragmentTexture(t, index: i) }; e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
         }
-        if roadSig != lastRoadSig || wb != lastWaterBucket {
-            lastRoadSig = roadSig
-            lastWaterBucket = wb
-            forceStatic = true
+
+        if shadows { for k in 0..<3 {
+            let p = MTLRenderPassDescriptor(); p.depthAttachment.texture = shadowMap; p.depthAttachment.slice = k; p.depthAttachment.loadAction = .clear; p.depthAttachment.clearDepth = 1; p.depthAttachment.storeAction = .store
+            if let e = cmd.makeRenderCommandEncoder(descriptor: p) { e.setDepthStencilState(depthShadow); e.setDepthClipMode(.clamp); e.setDepthBias(0, slopeScale: 1.2, clamp: 0.01); geometry(e, lists[k + 1], cascade: Int32(k), z: true); e.endEncoding() }
+        } }
+        if scene != nil {
+            let p = MTLRenderPassDescriptor(); p.depthAttachment.texture = half; p.depthAttachment.loadAction = .clear; p.depthAttachment.clearDepth = 0; p.depthAttachment.storeAction = .store
+            if let e = cmd.makeRenderCommandEncoder(descriptor: p) { e.setDepthStencilState(depthReversed); geometry(e, lists[0], cascade: -1, z: true); e.endEncoding() }
+            full("ao", pass(ao), [half]); full("aoBlur", pass(aoB), [ao, half])
         }
-        if forceStatic || transitioning || staticBuffer == nil {
-            let verts = CitySceneBuilder.buildStatic(layout: layout, development: snap.development, buckets: blockBuckets, oldBuckets: oldBuckets, changeTimes: changeTimes, now: now)
-            staticCount = verts.count
-            if verts.isEmpty {
-                staticBuffer = nil
-            } else {
-                staticBuffer = device.makeBuffer(bytes: verts, length: verts.count * MemoryLayout<CitySceneVertex>.stride, options: .storageModeShared)
+        let mp = MTLRenderPassDescriptor(); mp.colorAttachments[0].texture = msaa; mp.colorAttachments[0].resolveTexture = hdr; mp.colorAttachments[0].loadAction = .clear; mp.colorAttachments[0].storeAction = .multisampleResolve
+        mp.depthAttachment.texture = msaaZ; mp.depthAttachment.loadAction = .clear; mp.depthAttachment.clearDepth = 0; mp.depthAttachment.storeAction = .dontCare
+        if let e = cmd.makeRenderCommandEncoder(descriptor: mp) {
+            e.setFrontFacing(.counterClockwise); e.setFragmentBytes(&u, length: MemoryLayout<CityUniforms>.stride, index: 0)
+            if let s = scene {
+                e.setDepthStencilState(depthReversed); e.setFragmentBuffer(mats.layers, offset: 0, index: 1); for (i, t) in [mats.albedo, mats.normal, shadowMap!, s.map, aoB].enumerated() { e.setFragmentTexture(t, index: i) }
+                e.setFragmentTexture(mats.leaves, index: 10); e.setFragmentSamplerState(mats.sampler, index: 0); e.setFragmentSamplerState(mats.shadowSampler, index: 1); geometry(e, lists[0], cascade: -1, z: false)
             }
-            forceStatic = transitioning
+            e.setRenderPipelineState(pipes["sky"]!); e.setDepthStencilState(depthSky); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
         }
-
-        // Moving people, cars, boats, trains and aircraft.
-        let agents = CitySceneBuilder.buildAgents(layout: layout, development: snap.development, foundingEra: layout.foundingEra,
-                                                  population: snap.population, crime: snap.crime, orderliness: snap.orderliness,
-                                                  carsAllowed: snap.carsAllowed, time: time)
-        let agentBuffer = agentRing.upload(agents, device: device)
-
-        // ---- Lighting from sun position, time of day and weather ----
-        let light = CityLighting.compute(snap: snap, viewSpan: viewSpan, biome: layout.biome)
-        let size = view.bounds.size
-        let aspect = Float(max(size.width, 1) / max(size.height, 1))
-        let cp = cosf(pitch)
-        let eye = target + SIMD3<Float>(distance * cp * sinf(yaw), distance * sinf(pitch), distance * cp * cosf(yaw))
-        let viewM = OrbitCamera.lookAt(eye: eye, target: target, up: SIMD3<Float>(0, 1, 0))
-        let proj = OrbitCamera.perspective(fovY: 48.0 * Float.pi / 180.0, aspect: aspect, near: 0.05, far: 700.0)
-
-        // Shadow map matrix: orthographic sun view over the whole city.
-        let cx = (layout.minX + layout.maxX) * 0.5, cz = (layout.minZ + layout.maxZ) * 0.5
-        let halfExtent = max(layout.maxX - layout.minX, layout.maxZ - layout.minZ) * 0.55 + 1.6
-        let sceneCenter = SIMD3<Float>(cx, 0.15, cz)
-        let shadowsOn = light.sunStrength > 0.02
-        var shadowVP = matrix_identity_float4x4
-        if shadowsOn {
-            let sDir = simd_normalize(SIMD3<Float>(light.sunDir.x, max(light.sunDir.y, 0.16), light.sunDir.z))
-            let lightDist = halfExtent * 1.7 + 6.0
-            let lightEye = sceneCenter + sDir * lightDist
-            let up: SIMD3<Float> = abs(sDir.y) > 0.97 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0)
-            let lv = OrbitCamera.lookAt(eye: lightEye, target: sceneCenter, up: up)
-            let lo = cityOrtho(left: -halfExtent, right: halfExtent, bottom: -halfExtent, top: halfExtent, near: 0.2, far: lightDist * 2 + halfExtent * 2)
-            shadowVP = lo * lv
-        }
-
-        // Water orientation & parameters for the water shader.
-        let wbNow = wb
-        let waterStartD = CitySceneBuilder.waterStart(layout, bucket: wbNow)
-        var wOut = SIMD2<Float>(0, 1), wAlong = SIMD2<Float>(1, 0)
-        switch layout.waterSide {
-        case 0: wOut = SIMD2<Float>(0, 1); wAlong = SIMD2<Float>(1, 0)
-        case 1: wOut = SIMD2<Float>(1, 0); wAlong = SIMD2<Float>(0, 1)
-        case 2: wOut = SIMD2<Float>(0, -1); wAlong = SIMD2<Float>(1, 0)
-        default: wOut = SIMD2<Float>(-1, 0); wAlong = SIMD2<Float>(0, 1)
-        }
-        let waterMode: Float = layout.waterKind > 0 ? Float(layout.waterKind) : 0
-        let waterHalfW: Float = layout.waterKind == 1 ? layout.riverWidth * 0.5 : 1.6
-        let waterFrozen: Float = (layout.biome == .iceCap || layout.biome == .seaIce) ? 1 : 0
-
-        // Distance haze: the city stays clear, while the countryside melts into the
-        // horizon colour (which matches the sky at the horizon) well before the far plane.
-        let murk = max(light.wet, light.cloud * 0.55)
-        let fogStartDyn = max(viewSpan * (1.55 - 0.35 * murk), distance * 0.95)
-        let fogEndDyn = fogStartDyn + viewSpan * (3.8 - 1.7 * murk)
-
-        var uniforms = CitySceneUniforms(
-            viewProj: proj * viewM,
-            shadowVP: shadowVP,
-            camPos: SIMD4<Float>(eye.x, eye.y, eye.z, 1),
-            sunDir: SIMD4<Float>(light.sunDir.x, light.sunDir.y, light.sunDir.z, light.sunStrength),
-            sunColor: SIMD4<Float>(light.sunColor.x, light.sunColor.y, light.sunColor.z, 1),
-            ambient: SIMD4<Float>(light.ambient.x, light.ambient.y, light.ambient.z, 1),
-            groundAmbient: SIMD4<Float>(light.groundAmb.x, light.groundAmb.y, light.groundAmb.z, 1),
-            skyTop: SIMD4<Float>(light.skyTop.x, light.skyTop.y, light.skyTop.z, 1),
-            skyHorizon: SIMD4<Float>(light.skyHorizon.x, light.skyHorizon.y, light.skyHorizon.z, pitch),
-            fogColor: SIMD4<Float>(light.fogColor.x, light.fogColor.y, light.fogColor.z, 1),
-            params: SIMD4<Float>(time, aspect, fogStartDyn, fogEndDyn),
-            params2: SIMD4<Float>(0, 0, 0, light.stars),
-            lightParams: SIMD4<Float>(light.lampOn, light.cloud, light.wet, light.snow),
-            shadowParams: SIMD4<Float>(shadowsOn ? 1 : 0, 1.0 / Float(shadowSize), 0.0022, 0),
-            waterParams: SIMD4<Float>(wOut.x, wOut.y, layout.waterKind > 0 ? waterStartD : 0, waterMode),
-            waterParams2: SIMD4<Float>(wAlong.x, wAlong.y, waterHalfW, waterFrozen)
-        )
-        // Sun position on screen for the sky glow / disc.
-        let sunPoint = eye + light.sunDir * 1000
-        let clip = uniforms.viewProj * SIMD4<Float>(sunPoint.x, sunPoint.y, sunPoint.z, 1)
-        if clip.w > 0.001 {
-            uniforms.params2.x = clip.x / clip.w
-            uniforms.params2.y = clip.y / clip.w
-        }
-        uniforms.params2.z = light.sunVisible
-        let uLen = MemoryLayout<CitySceneUniforms>.stride
-
-        guard let cmd = queue.makeCommandBuffer() else { return }
-
-        // Pass 1: depth from the sun (static city + moving agents cast shadows).
-        if shadowsOn, let shadowTex = shadowTexture {
-            let sp = MTLRenderPassDescriptor()
-            sp.depthAttachment.texture = shadowTex
-            sp.depthAttachment.loadAction = .clear
-            sp.depthAttachment.clearDepth = 1.0
-            sp.depthAttachment.storeAction = .store
-            if let senc = cmd.makeRenderCommandEncoder(descriptor: sp) {
-                senc.setRenderPipelineState(shadowPipeline)
-                senc.setDepthStencilState(depthWrite)
-                senc.setCullMode(.none)
-                senc.setVertexBytes(&uniforms, length: uLen, index: 1)
-                if let sb = staticBuffer, staticCount > 0 {
-                    senc.setVertexBuffer(sb, offset: 0, index: 0)
-                    senc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: staticCount)
-                }
-                if let ab = agentBuffer, !agents.isEmpty {
-                    senc.setVertexBuffer(ab, offset: 0, index: 0)
-                    senc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: agents.count)
-                }
-                senc.endEncoding()
-            }
-        }
-
-        // Pass 2: visible scene.
-        guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
-              let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
-
-        // Sky.
-        enc.setRenderPipelineState(skyPipeline)
-        enc.setDepthStencilState(depthNone)
-        enc.setFragmentBytes(&uniforms, length: uLen, index: 0)
-        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-
-        // City and its inhabitants.
-        enc.setRenderPipelineState(scenePipeline)
-        enc.setDepthStencilState(depthWrite)
-        enc.setCullMode(.none)
-        enc.setVertexBytes(&uniforms, length: uLen, index: 1)
-        enc.setFragmentBytes(&uniforms, length: uLen, index: 0)
-        if let st = shadowTexture, let ss = shadowSampler {
-            enc.setFragmentTexture(st, index: 0)
-            enc.setFragmentSamplerState(ss, index: 0)
-        }
-        if let sb = staticBuffer, staticCount > 0 {
-            enc.setVertexBuffer(sb, offset: 0, index: 0)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: staticCount)
-        }
-        if let ab = agentBuffer, !agents.isEmpty {
-            enc.setVertexBuffer(ab, offset: 0, index: 0)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: agents.count)
-        }
-
-        enc.endEncoding()
-        cmd.present(drawable)
-        cmd.commit()
+        var src = hdr; for (i, b) in targets.bloom.enumerated() { full("down", pass(b), [src], SIMD4(i == 0 ? 1 : 0, u.params.y, 0, 0)); src = b }
+        for i in stride(from: targets.bloom.count - 1, to: 0, by: -1) { full("up", pass(targets.bloom[i - 1], load: .load), [targets.bloom[i]], .zero) }
+        guard let drawable = view.currentDrawable else { cmd.commit(); return }
+        full("final", pass(drawable.texture), [hdr, targets.bloom[0]]); cmd.present(drawable); cmd.commit()
     }
 
-    private func drawSkyOnly(_ view: MTKView) {
-        guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
-              let cmd = queue.makeCommandBuffer(), let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
-        let aspect = Float(max(view.bounds.width, 1) / max(view.bounds.height, 1))
-        var uniforms = CitySceneUniforms(
-            viewProj: matrix_identity_float4x4,
-            shadowVP: matrix_identity_float4x4,
-            camPos: SIMD4<Float>(0, 10, 20, 1),
-            sunDir: SIMD4<Float>(-0.4, 0.75, 0.5, 1),
-            sunColor: SIMD4<Float>(1.0, 0.94, 0.82, 1),
-            ambient: SIMD4<Float>(0.45, 0.52, 0.64, 1),
-            groundAmbient: SIMD4<Float>(0.25, 0.22, 0.18, 1),
-            skyTop: SIMD4<Float>(0.16, 0.34, 0.66, 1),
-            skyHorizon: SIMD4<Float>(0.62, 0.74, 0.86, 0.35),
-            fogColor: SIMD4<Float>(0.62, 0.74, 0.86, 1),
-            params: SIMD4<Float>(0, aspect, 10, 40),
-            params2: SIMD4<Float>(0.25, 0.55, 1, 0),
-            lightParams: SIMD4<Float>(0, 0, 0, 0),
-            shadowParams: SIMD4<Float>(0, 1.0 / Float(shadowSize), 0.0022, 0),
-            waterParams: SIMD4<Float>(0, 1, 0, 0),
-            waterParams2: SIMD4<Float>(1, 0, 1.6, 0)
-        )
-        let uLen = MemoryLayout<CitySceneUniforms>.stride
-        enc.setRenderPipelineState(skyPipeline)
-        enc.setDepthStencilState(depthNone)
-        enc.setFragmentBytes(&uniforms, length: uLen, index: 0)
-        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        enc.endEncoding()
-        cmd.present(drawable)
-        cmd.commit()
-    }
-
-    /// Three-slot ring of shared-storage vertex buffers for the moving agents.
-    private struct AgentRing {
-        private var buffers: [MTLBuffer?] = [nil, nil, nil]
-        private var capacities: [Int] = [0, 0, 0]
-        private var slot = 0
-
-        mutating func upload(_ scratch: [CitySceneVertex], device: MTLDevice) -> MTLBuffer? {
-            guard !scratch.isEmpty else { return nil }
-            slot = (slot + 1) % buffers.count
-            let stride = MemoryLayout<CitySceneVertex>.stride
-            if buffers[slot] == nil || capacities[slot] < scratch.count {
-                let newCap = max(4096, max(scratch.count, capacities[slot] * 2))
-                guard let fresh = device.makeBuffer(length: newCap * stride, options: .storageModeShared) else { return nil }
-                buffers[slot] = fresh
-                capacities[slot] = newCap
-            }
-            guard let buf = buffers[slot] else { return nil }
-            scratch.withUnsafeBytes { raw in
-                if let src = raw.baseAddress { memcpy(buf.contents(), src, scratch.count * stride) }
-            }
-            return buf
+    /// Traffic, as instances of the vehicle models.
+    private func movingCars(_ s: Scene, _ time: Float) -> [[CityPropInstance]] {
+        var out: [[CityPropInstance]] = Array(repeating: [], count: CityProp.allCases.count); let i = s.world.input, l = i.layout; guard snapshot?.carsAllowed ?? false, i.population >= 500 else { return out }
+        for (k, c) in l.cars.prefix(max(4, Int(powf(Float(i.population), 0.36)))).enumerated() where l.streets.indices.contains(c.streetIndex) {
+            let st = l.streets[c.streetIndex]; if st.surfaceLevel(development: i.development) < 2 || st.length < 0.5 { continue }
+            let L = st.length, h = st.width * s.world.roadScale * 0.5, v = 0.13 + 0.07 * c.lane; var t = (time * v + c.phase * 2 * L).truncatingRemainder(dividingBy: st.closed ? L : 2 * L), d: Float = c.dir >= 0 ? 1 : -1; if !st.closed, t >= L { t -= L; d = -d }
+            let f = d > 0 ? t / L : 1 - t / L, e = 0.03 / L; func at(_ f: Float) -> SIMD2<Float> { let q = st.sample(st.closed ? f : min(max(f, 0.001), 0.999)); return q.pos + SIMD2(-q.tangent.y, q.tangent.x) * d * h * 0.42 }
+            let a = at(f - e * d), b = at(f + e * d), p = (a + b) * 0.5, y = atan2f(b.x - a.x, b.y - a.y), old = i.development < 10.9, bus = !old && st.kind >= 2 && k % 9 == 4, kinds: [CityProp] = old ? [.oldCar] : [.sedan, .hatch, .suv, .van, .sedan]
+            out[(bus ? CityProp.bus : kinds[k % kinds.count]).rawValue].append(CityPropInstance(posScale: SIMD4(p.x, s.world.ground.height(p) + 0.0003, p.y, cityMetre), rot: SIMD4(cosf(y), sinf(y), 0, 0), color: SIMD4(bus ? rgb(0.45, 0.05, 0.03) : CityWorld.paints[(k * 5 + 2) % CityWorld.paints.count], 1)))
         }
+        return out
+    }
+    /// Boats, trains and aircraft: the simulation's positions, drawn with the vehicle models.
+    private func movers(_ s: Scene, _ time: Float, _ out: inout [[CityPropInstance]]) {
+        let i = s.world.input, l = i.layout; guard let n = snapshot, l.waterKind > 0 || i.development >= 8.7 else { return }
+        func add(_ k: CityProp, _ p: SIMD3<Float>, _ yaw: Float, _ pitch: Float, _ scale: Float, _ c: SIMD3<Float>) { out[k.rawValue].append(CityPropInstance(posScale: SIMD4(p, scale * cityMetre), rot: SIMD4(cosf(yaw), sinf(yaw), sinf(pitch), 0), color: SIMD4(c, 1))) }
+        var boats = 0, list: [CityMover] = []; let hulls = [rgb(0.03, 0.10, 0.24), rgb(0.34, 0.035, 0.03), rgb(0.03, 0.20, 0.17), rgb(0.55, 0.56, 0.54), rgb(0.02, 0.02, 0.025)]
+        _ = CitySceneBuilder.buildAgents(layout: l, development: i.development, foundingEra: l.foundingEra, population: i.population, crime: n.crime, orderliness: n.orderliness, carsAllowed: n.carsAllowed, time: time, trade: i.trade) { list.append($0) }
+        for m in list {
+            switch m {
+            case let .boat(base, yaw, size, modern, era, river, moored, _, _):
+                if let r = s.world.railway, abs(simd_dot(SIMD2(base.x, base.z) - r.origin, SIMD2(r.dir.y, -r.dir.x))) < 0.13 + 0.05 * size, abs(r.along(SIMD2(base.x, base.z))) < 1.0 { boats += 1; continue }      // the platform is there
+                let k: CityProp = modern ? (!moored && !river && boats % 2 == 0 ? .yacht : .trawler) : era <= 1 ? .canoe : .sailOld
+                add(k, base, yaw, 0.018 * sinf(time * 1.1 + Float(boats) * 1.9), size, hulls[(boats + Int(l.seed % 5)) % hulls.count]); boats += 1
+            case let .train(base, _, modern, livery):
+                guard let r = s.world.railway else { break }; let s0 = r.along(SIMD2(base.x, base.z)), yaw = atan2f(r.dir.x, r.dir.y)
+                func car(_ k: CityProp, _ back: Float, _ half: Float, reversed: Bool = false) {
+                    let c = s0 - back * cityMetre, h = half * cityMetre; if abs(c) > r.half - 0.3 { return }
+                    let ya = r.height(c + h), yb = r.height(c - h), p = asinf(max(-0.3, min(0.3, (ya - yb) / (2 * h)))), q = r.origin + r.dir * c
+                    add(k, SIMD3(q.x, (ya + yb) * 0.5, q.y), reversed ? yaw + .pi : yaw, reversed ? -p : p, 1, livery * livery * 1.2)
+                }
+                if modern { for k in 0..<5 { car(k == 0 || k == 4 ? .railExpress : .railCoach, Float(k) * CityPropBuilder.railLength, 5.4, reversed: k == 4) } }
+                else { car(.railSteam, 0, 4); for k in 0..<4 { car(.railWagon, 14.9 + Float(k) * 11.7, 3.4) } }
+            case let .plane(base, yaw, pitch, scale, livery): let b = l.blocks[l.airportBlocks[0]]; add(.jet, SIMD3(base.x, base.y - CitySceneBuilder.terrainHeight(x: b.x, z: b.z, layout: l) - 0.038 + s.world.airfield, base.z), yaw, pitch, scale, livery * livery)
+            }
+        }
+        if debug["models"] != nil { var x: Float = -0.4 * (1 + (Float(debug["models"]!) ?? 5)); for k in CityProp.trawler.rawValue...CityProp.jet.rawValue { let c = CityProp(rawValue: k)!; x += 0.4; add(c, target + SIMD3(x, c == .jet ? 0.034 * 1.9 : 0, 0), 0.5, 0, c == .jet ? 1.9 : 1, hulls[k % 5]) } }
+        if let v = debug["view"], v == "station", let r = s.world.railway { target = SIMD3(r.origin.x, r.height(0) + 0.05, r.origin.y); goalTarget = target }
+        if let t = debug["track"]?.split(separator: ":"), let k = CityProp.allCases.first(where: { "\($0)" == t[0] }), let p = out[k.rawValue].dropFirst(t.count > 1 ? Int(t[1]) ?? 0 : 0).first { target = SIMD3(p.posScale.x, p.posScale.y + 0.05, p.posScale.z); goalTarget = target }
     }
 }
 
@@ -596,9 +482,8 @@ final class CityMTKView: MTKView {
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    // Cap the city framebuffer at ~2.2 M pixels (native Retina at the default
-    // window size would be ~3 M) to keep the frame light on the GPU.
-    private let maxDrawablePixels: CGFloat = 2_000_000
+    // Cap the city framebuffer to keep the frame light on the GPU.
+    private let maxDrawablePixels: CGFloat = 2_800_000
 
     override func layout() {
         super.layout()
@@ -637,7 +522,7 @@ final class CityMTKView: MTKView {
         let dx = Float(p.x - lastPoint.x)
         let dy = Float(p.y - lastPoint.y)
         lastPoint = p
-        renderer?.orbit(dx: dx, dy: dy)
+        renderer?.pan(dx: dx, dy: dy, viewHeight: Float(bounds.height))
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -656,11 +541,16 @@ final class CityMTKView: MTKView {
         let raw = Float(event.scrollingDeltaY)
         if raw == 0 { return }
         let scale: Float = event.hasPreciseScrollingDeltas ? 0.0045 : 0.045
-        renderer?.zoom(by: expf(-raw * scale))
+        renderer?.zoom(by: expf(-raw * scale), at: ndc(event))
+    }
+
+    private func ndc(_ event: NSEvent) -> SIMD2<Float> {
+        let p = convert(event.locationInWindow, from: nil)
+        return SIMD2(Float(p.x / max(bounds.width, 1)) * 2 - 1, Float(p.y / max(bounds.height, 1)) * 2 - 1)
     }
 
     override func magnify(with event: NSEvent) {
-        renderer?.zoom(by: 1.0 / max(0.4, 1.0 + Float(event.magnification)))
+        renderer?.zoom(by: 1.0 / max(0.4, 1.0 + Float(event.magnification)), at: ndc(event))
     }
 
     override func viewDidMoveToWindow() {
@@ -693,7 +583,6 @@ struct CitySceneView: NSViewRepresentable {
     func makeNSView(context: Context) -> CityMTKView {
         let view = CityMTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         view.colorPixelFormat = .bgra8Unorm
-        view.depthStencilPixelFormat = .depth32Float
         view.clearColor = MTLClearColorMake(0.02, 0.04, 0.09, 1)
         view.preferredFramesPerSecond = 60
         view.framebufferOnly = true
