@@ -345,6 +345,42 @@ vertex PlanetOut planetVertex(const device float3* normals [[buffer(0)]],
     return o;
 }
 
+// Sunlit ground as a camera in orbit would show it: soft highlights and the
+// display's brightness curve, so dark forest stays green instead of going black.
+float3 daylightFilm(float3 x) {
+    x = 1.0 - exp(-max(x, 0.0) * 1.25);
+    x = pow(x, float3(1.0 / 2.2));
+    return mix(x, x * x * (3.0 - 2.0 * x), 0.30);
+}
+
+// True colours of the land by biome, seen from orbit: two tones each, mixed in patches.
+constant float3 coverA[11] = {
+    float3(0.0452, 0.0802, 0.0319),   // sea, unused
+    float3(0.7529, 0.8070, 0.8550),   // sea ice
+    float3(0.7758, 0.8228, 0.8714),   // ice cap
+    float3(0.1620, 0.1683, 0.0887),   // tundra: moss and lichen, bare stony ground
+    float3(0.0144, 0.0423, 0.0232),   // boreal forest: blue-green conifers
+    float3(0.0194, 0.0648, 0.0144),   // temperate forest: deep green broadleaf
+    float3(0.2232, 0.3325, 0.0976),   // grassland: light green
+    float3(0.3419, 0.3231, 0.0887),   // savanna: yellow-green grass and scattered trees
+    float3(0.7305, 0.5520, 0.3140),   // desert: sand, red earth, pale dunes
+    float3(0.0052, 0.0369, 0.0080),   // rainforest: the darkest green
+    float3(0.1620, 0.1441, 0.1022),   // alpine: scree and thin turf
+};
+constant float3 coverB[11] = {
+    float3(0.0452, 0.0802, 0.0319),
+    float3(0.8308, 0.8714, 0.9047),
+    float3(0.8714, 0.9047, 0.9301),
+    float3(0.2542, 0.2232, 0.1384),
+    float3(0.0296, 0.0723, 0.0343),
+    float3(0.0452, 0.1119, 0.0252),
+    float3(0.3231, 0.4233, 0.1500),
+    float3(0.4793, 0.4233, 0.1384),
+    float3(0.6038, 0.3813, 0.1946),
+    float3(0.0144, 0.0685, 0.0130),
+    float3(0.2462, 0.2159, 0.1559),
+};
+
 fragment float4 globeFragment(PlanetOut in [[stage_in]],
                               constant FrameUniforms& U [[buffer(0)]],
                               texture2d<float> surfaceTex [[texture(0)]],
@@ -353,7 +389,9 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
                               texture2d<float> fieldsTex [[texture(3)]],
                               texture2d<float> politicalTex [[texture(4)]],
                               texture3d<float> noiseLattice [[texture(5)]],
-                              texture2d<float> ecologyTex [[texture(6)]]) {
+                              texture2d<float> ecologyTex [[texture(6)]],
+                              texture2d<uint> coverTex [[texture(7)]],
+                              texture2d<float> groundTex [[texture(8)]]) {
     constexpr sampler texSampler(coord::normalized, filter::linear, mip_filter::none, address::repeat);
     float3 n = normalize(in.normal);
     float3 V = normalize(U.camPos.xyz - in.worldPos);
@@ -407,31 +445,45 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
         micro2 = fbm3T(n * 210.0 + float3(4.7, 1.3, 8.9), 2, noiseLattice) - 0.5;
         micro3 = noise3T(n * 470.0 + float3(9.1, 3.7, 2.3), noiseLattice) - 0.5;
     }
-    albedo *= 1.0 + land * (0.38 * micro + 0.22 * macro + closeUp * (0.42 * patch + 0.30 * micro2 + 0.16 * micro3))
+    // The land wears the colours of its living biomes. The 256x128 biome map is
+    // read through a noise warp, so borders wander and interlock like real
+    // vegetation, and they move when the climate turns forest to steppe or sand.
+    if (land > 0.001) {
+        float4 eco = ecologyTex.sample(texSampler, uv);
+        float2 ground = groundTex.sample(texSampler, surfUV).rg;
+        float2 grid = float2(coverTex.get_width(), coverTex.get_height());
+        float3 wq = n * 34.0;
+        float2 wob = float2(fbm3T(wq + float3(5.2, 1.3, 8.4), 4, noiseLattice), fbm3T(wq + float3(2.8, 9.1, 3.7), 4, noiseLattice)) - 0.5;
+        wob.x /= cosLat;
+        float2 gp = uv * grid - 0.5 + wob * 3.2;
+        float2 g0 = floor(gp), gf = smoothstep(0.12, 0.88, gp - g0);
+        float tone = clamp(0.5 + macro * 1.5 + micro * 1.1, 0.0, 1.0);
+        float damp = clamp(eco.g + macro * 0.25, 0.0, 1.0);
+        float3 cover = float3(0.0);
+        for (int k = 0; k < 4; k++) {
+            int2 o = int2(k & 1, k >> 1);
+            int cx = (int(g0.x) + o.x + int(grid.x) * 2) % int(grid.x), cy = clamp(int(g0.y) + o.y, 0, int(grid.y) - 1);
+            uint id = min(coverTex.read(uint2(cx, cy)).r, 10u);
+            float3 c = mix(coverA[id], coverB[id], tone);
+            // Rain shows inside a biome too: damp grass is greener, dry grass is straw.
+            if (id == 6u) c = mix(c * float3(1.12, 1.00, 0.96), c * float3(0.84, 0.98, 0.84), smoothstep(0.28, 0.60, damp));
+            else if (id == 7u) {
+                c = mix(c * float3(1.08, 0.99, 0.94), c * float3(0.84, 0.97, 0.86), smoothstep(0.32, 0.60, damp));
+                c = mix(c, float3(0.055, 0.085, 0.026), 0.55 * smoothstep(0.06, 0.24, micro));      // groves of trees
+            }
+            cover += c * (o.x == 1 ? gf.x : 1.0 - gf.x) * (o.y == 1 ? gf.y : 1.0 - gf.y);
+        }
+        albedo = mix(albedo, mix(cover * (ground.g * 2.0), surf.rgb, ground.r), land);
+    }
+    albedo *= 1.0 + land * (0.26 * micro + 0.20 * macro + closeUp * (0.30 * patch + 0.18 * micro2 + 0.12 * micro3))
               + (1.0 - land) * (0.16 * macro + closeUp * (0.16 * micro2 + 0.07 * micro3));
     // Close-up hue variation: lush green growth on damp patches, drier ground on others.
     float lush = clamp(patch * 1.8 + 0.45, 0.0, 1.0) * land * closeUp;
     albedo = mix(albedo, albedo * float3(0.84, 1.06, 0.82), 0.38 * lush);
     albedo = mix(albedo, albedo * float3(1.08, 0.98, 0.84), 0.22 * land * closeUp * (1.0 - lush));
-    // Real-time ecology patches: the simulation slowly greens land after rain
-    // and turns drought-stressed land toward desert sand. Noise breaks the
-    // 256x128 state map into organic patches that evolve with the weather.
-    float4 eco = ecologyTex.sample(texSampler, uv);
-    float ecoLand = land * eco.a;
-    float ecoPatch = macro * 1.5 + micro * 0.8 + closeUp * patch * 1.2;
-    float greenAmt = clamp(eco.r + ecoPatch * 0.26, 0.0, 1.0);
-    float lushMask = smoothstep(0.10, 0.68, greenAmt) * ecoLand;
-    float3 lushCol = albedo * float3(0.62, 1.14, 0.52) + float3(0.012, 0.038, 0.006);
-    albedo = mix(albedo, lushCol, lushMask * 0.58);
-    float dryAmt = clamp(eco.b + ecoPatch * 0.22, 0.0, 1.0);
-    float sandMask = smoothstep(0.35, 0.82, dryAmt) * ecoLand * (1.0 - 0.35 * lushMask);
-    float sandLum = dot(albedo, float3(0.2126, 0.7152, 0.0722));
-    float3 sandCol = mix(float3(0.56, 0.43, 0.24), float3(0.78, 0.64, 0.40),
-                         clamp(sandLum * 1.6 + 0.20 + ecoPatch * 0.55, 0.0, 1.0));
-    albedo = mix(albedo, sandCol, sandMask * 0.80);
-    // A touch of vibrance so forests, deserts and reefs read clearly from orbit.
+    // A touch of vibrance so the sea and its reefs read clearly from orbit.
     float albLuma = dot(albedo, float3(0.2126, 0.7152, 0.0722));
-    albedo = max(mix(float3(albLuma), albedo, 1.16) * 1.06, 0.0);
+    albedo = max(mix(float3(albLuma), albedo, 1.16) * 1.06, 0.0) + (1.0 - land) * float3(0.003, 0.012, 0.036);
 
     // Bump mapping from the high resolution height field. Open water has no
     // relief, so the four height taps are skipped for ocean pixels.
@@ -444,7 +496,7 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
         float hS = heightTex.sample(texSampler, surfUV + float2(0.0, texel.y)).r;
         float dU = (hE - hW) * 20.0;
         float dV = (hN - hS) * 20.0;
-        nb = normalize(n - (east * (dU / cosLat) + north * dV) * (0.82 * land));
+        nb = normalize(n - (east * (dU / cosLat) + north * dV) * (0.46 * land));
         if (closeUp > 0.01) {
             // Sub-texel relief at town scale: slope of a fine 3D noise along the
             // tangent plane adds crags, dunes and rolling ground to the shading.
@@ -455,7 +507,7 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
             float hN2 = fbm3T((n + north * eps) * 210.0 + float3(4.7, 1.3, 8.9), 2, noiseLattice);
             float dU2 = (hE2 - h0) / eps;
             float dV2 = (hN2 - h0) / eps;
-            nb = normalize(nb - (east * (dU2 / cosLat) + north * dV2) * (0.0045 * land * closeUp));
+            nb = normalize(nb - (east * (dU2 / cosLat) + north * dV2) * (0.0011 * land * closeUp));
         }
     }
 
@@ -500,7 +552,7 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
 
     if (mode < 3.5) {
         // Subtle territorial tint in weather, temperature, rain and wind views.
-        albedo = mix(albedo, albedo * 0.72 + pol.rgb * 0.46, 0.42 * pol.a);
+        albedo = mix(albedo, albedo * 0.72 + pol.rgb * 0.46, (mode < 0.5 ? 0.05 : 0.42) * pol.a);   // the natural view keeps the land's true colours
     }
 
     if (mode > 0.5 && mode < 1.5) {
@@ -577,7 +629,7 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
     float3 H = normalize(sunW + V);
     float nh = max(dot(nb, H), 0.0);
     float oceanSpec = smoothstep(0.38, 0.86, water) * (1.0 - overlayAmount);
-    float spec = (pow(nh, 150.0) * 2.4 + pow(nh, 24.0) * 0.14) * oceanSpec * dayF * (1.0 - cloudShadow * 0.85);
+    float spec = (pow(nh, 220.0) * 0.42 + pow(nh, 26.0) * 0.022) * oceanSpec * dayF * (1.0 - cloudShadow * 0.85);
     float3 specCol = sunTint * spec;
 
     // Soft glow of air on the sunlit limb.
@@ -601,10 +653,14 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
         lightsCol = float3(1.0, 0.66, 0.30) * cityMask * night * (1.0 - 0.72 * cloudHere) * 0.95 * (1.0 - overlayAmount * 0.7);
     }
 
-    float3 col = lit + ambient * (1.0 - 0.25 * cloudShadow * dayF) + specCol + rim + lightsCol + emission;
+    // The heat map is a chart, not a photograph: its scale colours stay as designed.
+    if (mode > 0.5 && mode < 1.5) return float4(aces(lit + ambient * (1.0 - 0.25 * cloudShadow * dayF) + specCol + rim + lightsCol + emission), 1.0);
+    // The ground goes through the film curve; air glow, city lights and overlay
+    // light are laid over it like light in front of the lens.
+    float3 ground = daylightFilm(lit + ambient * mix(0.12, 0.60, dayF) * (1.0 - 0.25 * cloudShadow * dayF) + specCol);
+    float3 glow = aces(rim + lightsCol + emission);
 
-    // Subtle highlight of city lights even under thin cloud.
-    return float4(aces(col), 1.0);
+    return float4(ground + glow * (1.0 - ground), 1.0);
 }
 
 fragment float4 cloudFragment(PlanetOut in [[stage_in]],

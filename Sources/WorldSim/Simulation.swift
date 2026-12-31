@@ -1626,6 +1626,21 @@ final class WeatherSimulation {
     /// RGBA texture for the globe shader:
     /// R = lush/greenness, G = effective moisture, B = aridity/desert patches,
     /// A = active dynamic land mask (0 for ocean, ice and alpine).
+    /// Biome of every cell for the globe's land colours. Sea cells next to land
+    /// borrow a neighbour's biome so that the shore is coloured like its hinterland.
+    func buildLandCover(_ out: inout [UInt8]) {
+        out = biome
+        for i in 0..<N where ocean[i] > 0.5 || out[i] == Biome.seaIce.rawValue { out[i] = 0 }
+        for _ in 0..<2 {
+            let src = out
+            for r in 0..<H { for c in 0..<W where src[r * W + c] == 0 {
+                search: for (dr, dc) in [(0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)] where r + dr >= 0 && r + dr < H {
+                    let b = src[(r + dr) * W + (c + dc + W) % W]; if b != 0 { out[r * W + c] = b; break search }
+                }
+            } }
+        }
+    }
+
     func buildEcologyTexture(_ out: inout [UInt8]) {
         if out.count != N * 4 { out = [UInt8](repeating: 0, count: N * 4) }
         for i in 0..<N {

@@ -76,6 +76,8 @@ struct TerrainData {
     var surface: [UInt8]
     /// R16Float land height map (0 = sea level, 1 = highest peaks).
     var height: [UInt16]
+    /// Two bytes per texel: how much of the ground is bare (rock, snow, sand, river), and its fine light-dark grain.
+    var ground: [UInt8]
     /// Simulation-grid static fields.
     var gridElevation: [Float]
     var gridOcean: [Float]
@@ -125,23 +127,6 @@ final class TerrainGenerator {
     private let seaIceColor = SIMD3<Float>(0.820, 0.885, 0.935)
     private let rockDark = SIMD3<Float>(0.280, 0.255, 0.235)
     private let rockLight = SIMD3<Float>(0.560, 0.500, 0.430)
-    private let tundraColor = SIMD3<Float>(0.450, 0.425, 0.335)
-    private let tundraMoss = SIMD3<Float>(0.370, 0.415, 0.280)
-    private let borealDark = SIMD3<Float>(0.080, 0.220, 0.130)
-    private let borealLight = SIMD3<Float>(0.180, 0.330, 0.175)
-    private let forestDark = SIMD3<Float>(0.100, 0.280, 0.120)
-    private let forestLight = SIMD3<Float>(0.270, 0.430, 0.175)
-    private let meadow = SIMD3<Float>(0.430, 0.490, 0.240)
-    private let steppe = SIMD3<Float>(0.580, 0.530, 0.330)
-    private let grassColor = SIMD3<Float>(0.390, 0.460, 0.220)
-    private let grassDry = SIMD3<Float>(0.560, 0.520, 0.300)
-    private let savannaGold = SIMD3<Float>(0.620, 0.520, 0.260)
-    private let savannaGreen = SIMD3<Float>(0.400, 0.450, 0.200)
-    private let desertSand = SIMD3<Float>(0.780, 0.630, 0.400)
-    private let desertRed = SIMD3<Float>(0.660, 0.450, 0.280)
-    private let desertPale = SIMD3<Float>(0.840, 0.740, 0.550)
-    private let rainforestDark = SIMD3<Float>(0.035, 0.220, 0.095)
-    private let rainforestLight = SIMD3<Float>(0.110, 0.360, 0.130)
     private let beachColor = SIMD3<Float>(0.700, 0.620, 0.450)
     private let riverColor = SIMD3<Float>(0.035, 0.210, 0.280)
 
@@ -767,7 +752,7 @@ final class TerrainGenerator {
                     x1 = x0 + dc * cellW
                     y1 = (Float(rr) + 0.5) * cellH
                 }
-                let rad = (0.62 + 1.55 * st) * (Float(tw) / 2048.0)   // same physical width in texels at any texture resolution
+                let rad = (0.30 + 0.85 * st) * (Float(tw) / 2048.0)   // same physical width in texels at any texture resolution
                 let pad = Int(ceilf(rad + 1.5))
                 let minX = Int(floorf(min(x0, x1))) - pad, maxX = Int(ceilf(max(x0, x1))) + pad
                 let minY = Int(floorf(min(y0, y1))) - pad, maxY = Int(ceilf(max(y0, y1))) + pad
@@ -799,7 +784,7 @@ final class TerrainGenerator {
 
     // MARK: - Albedo
 
-    private func pixelColor(x: Float, y: Float, z: Float, latDeg: Float, s: Sample) -> (SIMD3<Float>, Float, Float) {
+    private func pixelColor(x: Float, y: Float, z: Float, latDeg: Float, s: Sample) -> (color: SIMD3<Float>, water: Float, elevation: Float, bare: Float, grain: Float) {
         let d1 = nDetail.fbm(x * 6.5 + 2.0, y * 6.5 + 5.0, z * 6.5 + 8.0, octaves: 3, lacunarity: 2.05, gain: 0.52)
         let d2 = nDetail.noise(x * 19.0 + 7.0, y * 19.0 + 3.0, z * 19.0 + 11.0)
         let d3 = nDetail.noise(x * 3.1 + 17.0, y * 3.1 + 2.0, z * 3.1 + 9.0)
@@ -825,7 +810,7 @@ final class TerrainGenerator {
             let iceCol = seaIceColor * iceShade
             c = mix3(c, iceCol, iceMix)
             let specMask = mixf(1.0, 0.10, iceMix)
-            return (c, specMask, s.elev)
+            return (c, specMask, s.elev, 1, 1)
         }
 
         // Fine relief for the rendered surface and its height field: craggy
@@ -834,47 +819,24 @@ final class TerrainGenerator {
         let ridgeFine = (rf - 0.45) * (0.030 + 0.080 * smoothstepf(0.18, 0.72, s.elev))
         let elevFine = clampf(s.elev + ridgeFine + f2 * 0.010 + f1 * 0.007, 0, 1)
 
-        // Temperature zones.
+        // Plants are coloured live from the biome map by the globe shader; only bare
+        // ground (rock, snow, beaches, rivers) is painted here, with `bare` saying how much.
         let coldW = 1.0 - smoothstepf(1.0, 7.0, s.temp)
-        let warmW = smoothstepf(13.5, 20.0, s.temp)
-        let tempW = max(0, 1.0 - coldW - warmW)
-
-        // Cold zone: tundra to boreal forest.
-        let tundra = mix3(tundraColor, tundraMoss, smoothstepf(-0.25, 0.35, d1 + d3 * 0.5))
-        let boreal = mix3(borealDark, borealLight, smoothstepf(-0.35, 0.4, d1))
-        let coldCol = mix3(tundra, boreal, smoothstepf(0.28, 0.58, s.moisture + 0.06 * d3))
-
-        // Temperate zone: steppe / meadow / forest.
-        let tempDry = mix3(steppe, grassDry, smoothstepf(-0.2, 0.3, d3))
-        let tempWet = mix3(forestDark, forestLight, smoothstepf(-0.4, 0.4, d1 + d2 * 0.3))
-        let tempMid = mix3(meadow, grassColor, smoothstepf(-0.4, 0.3, d2))
-        let wetT = smoothstepf(0.30, 0.58, s.moisture + 0.05 * d3)
-        var tempCol = mix3(tempDry, tempMid, smoothstepf(0.22, 0.48, s.moisture))
-        tempCol = mix3(tempCol, tempWet, wetT)
-
-        // Warm zone: desert → savanna → rainforest.
-        let sandMix = smoothstepf(-0.25, 0.3, d1 + d3 * 0.5)
-        var desertCol = mix3(desertRed, desertSand, sandMix)
-        desertCol = mix3(desertCol, desertPale, smoothstepf(0.15, 0.6, d3 * 0.6 + d2 * 0.4) * 0.55)
-        let savannaCol = mix3(savannaGold, savannaGreen, smoothstepf(-0.15, 0.45, d1 + d3 * 0.6))
-        let rainforestCol = mix3(rainforestDark, rainforestLight, smoothstepf(-0.4, 0.45, d1 + d2 * 0.35))
-        var warmCol = mix3(desertCol, savannaCol, smoothstepf(0.30, 0.50, s.moisture + 0.04 * d3))
-        warmCol = mix3(warmCol, rainforestCol, smoothstepf(0.52, 0.68, s.moisture + 0.04 * d3))
-
-        var col = coldCol * coldW + tempCol * tempW + warmCol * warmW
+        var col = mix3(rockDark, rockLight, 0.35)
+        var bare: Float = 0
 
         // Narrow sandy beaches along warm coastlines.
         if s.temp > 4 {
             let beach = (1.0 - smoothstepf(0.0, 0.028, elevFine)) * 0.52 * (1.0 - 0.6 * coldW)
-            col = mix3(col, beachColor * (0.92 + 0.10 * d2 + 0.05 * f3), beach)
+            col = mix3(col, beachColor * (0.92 + 0.10 * d2 + 0.05 * f3), beach > 0.01 ? 1 : 0)
+            bare = beach * 0.6
         }
 
         // Fine vegetation / soil mottling: patches of darker growth and lighter
         // dry ground at several scales, so close views look like real country.
         let mott = f1 * 0.6 + f2 * 0.4
-        let litCol = col * 1.10 + SIMD3<Float>(0.02, 0.03, 0.008)
-        let darkPatch = mix3(col * 0.80, litCol, smoothstepf(-0.35, 0.35, mott))
-        col = mix3(col, darkPatch, 0.42)
+        let patchShade = 0.916 + 0.13 * smoothstepf(-0.35, 0.35, mott)
+        col *= patchShade
 
         // Rock and alpine snow on high terrain (driven by the fine relief so
         // ridgelines, crags and snowfields read clearly from close up).
@@ -883,13 +845,17 @@ final class TerrainGenerator {
         let rockN = d1 + d2 * 0.3 + f2 * 0.45 + f3 * 0.2
         let rockCol = mix3(rockDark, rockLight, smoothstepf(-0.35, 0.4, rockN))
         let highSnow = smoothstepf(0.66, 0.86, elevN) * smoothstepf(7.0, -4.0, s.temp)
-        col = mix3(col, rockCol, rockMix * 0.80)
+        col = mix3(col, rockCol, rockMix > 0.01 ? max(rockMix, 0.6) : 0)
+        bare = max(bare, rockMix * 0.80)
         col = mix3(col, snowColor * (0.94 + 0.06 * d2 + 0.04 * f2), highSnow)
+        bare = max(bare, highSnow)
 
         // Polar ice caps and snow cover.
         let snowMix = max(s.ice, smoothstepf(-2.0, -9.0, s.temp + d1 * 3.0))
         let snowCol = snowColor * (0.93 + 0.07 * d1 + 0.03 * d2 + 0.035 * f2)
-        col = mix3(col, snowCol, smoothstepf(0.30, 0.72, snowMix + d2 * 0.06 + f2 * 0.05))
+        let snowCover = smoothstepf(0.30, 0.72, snowMix + d2 * 0.06 + f2 * 0.05)
+        col = mix3(col, snowCol, snowCover > 0.01 ? max(snowCover, 0.5) : 0)
+        bare = max(bare, snowCover)
 
         // Fine grain.
         var grain: Float = 0.92
@@ -900,7 +866,7 @@ final class TerrainGenerator {
         grain += 0.022 * f3
         grain += 0.008 * f4
         col *= grain
-        return (SIMD3<Float>(clampf(col.x, 0, 1), clampf(col.y, 0, 1), clampf(col.z, 0, 1)), 0.0, elevFine)
+        return (SIMD3<Float>(clampf(col.x, 0, 1), clampf(col.y, 0, 1), clampf(col.z, 0, 1)), 0.0, elevFine, bare, grain * patchShade)
     }
 
     // MARK: - Generation
@@ -914,6 +880,7 @@ final class TerrainGenerator {
         let th = TerrainData.texH
         var surface = [UInt8](repeating: 0, count: tw * th * 4)
         var height = [UInt16](repeating: 0, count: tw * th)
+        var ground = [UInt8](repeating: 0, count: tw * th * 2)
 
         // Rivers are computed first from the rainfall climate and the elevation
         // field (priority-flood + flow accumulation), then painted as smooth
@@ -935,6 +902,7 @@ final class TerrainGenerator {
         let sinT = sinTable, cosT = cosTable
         surface.withUnsafeMutableBufferPointer { sBuf in
             height.withUnsafeMutableBufferPointer { hBuf in
+                ground.withUnsafeMutableBufferPointer { gBuf in
                 DispatchQueue.concurrentPerform(iterations: th) { r in
                     let latDeg = 90.0 - (Float(r) + 0.5) / Float(th) * 180.0
                     let lat = latDeg * .pi / 180
@@ -945,14 +913,17 @@ final class TerrainGenerator {
                         let x = cl * sinT[c]
                         let z = cl * cosT[c]
                         let s = self.sample(x, sy, z, latDeg: latDeg)
-                        let (col, waterMask, elevFine) = self.pixelColor(x: x, y: sy, z: z, latDeg: latDeg, s: s)
+                        let (col, waterMask, elevFine, bare, grain) = self.pixelColor(x: x, y: sy, z: z, latDeg: latDeg, s: s)
                         let idx = (rowBase + c) * 4
                         sBuf[idx + 0] = UInt8(clampf(col.x, 0, 1) * 255 + 0.5)
                         sBuf[idx + 1] = UInt8(clampf(col.y, 0, 1) * 255 + 0.5)
                         sBuf[idx + 2] = UInt8(clampf(col.z, 0, 1) * 255 + 0.5)
                         sBuf[idx + 3] = UInt8(clampf(waterMask, 0, 1) * 255 + 0.5)
                         hBuf[rowBase + c] = Float16(elevFine).bitPattern
+                        gBuf[(rowBase + c) * 2] = UInt8(clampf(bare, 0, 1) * 255 + 0.5)
+                        gBuf[(rowBase + c) * 2 + 1] = UInt8(clampf(grain * 0.5, 0, 1) * 255 + 0.5)
                     }
+                }
                 }
             }
         }
@@ -961,23 +932,26 @@ final class TerrainGenerator {
         // wider and lighter, blended over the terrain albedo with soft edges.
         riverMask.withUnsafeBufferPointer { mBuf in
             surface.withUnsafeMutableBufferPointer { sBuf in
+                ground.withUnsafeMutableBufferPointer { gBuf in
                 DispatchQueue.concurrentPerform(iterations: th) { r in
                     let rowBase = r * tw
                     for c in 0..<tw {
                         let i = rowBase + c
                         let a = mBuf[i]
                         if a <= 0.012 { continue }
-                        let amount = clampf(a * 1.12, 0, 1) * 0.94
+                        let amount = smoothstepf(0.30, 0.92, a) * 0.92
                         let trunk = smoothstepf(0.62, 0.98, a)
-                        let r = Float(0.035) + (Float(0.085) - Float(0.035)) * trunk
-                        let g = Float(0.215) + (Float(0.355) - Float(0.215)) * trunk
-                        let b = Float(0.290) + (Float(0.490) - Float(0.290)) * trunk
+                        let r = Float(0.100) + (Float(0.150) - Float(0.100)) * trunk
+                        let g = Float(0.255) + (Float(0.350) - Float(0.255)) * trunk
+                        let b = Float(0.300) + (Float(0.440) - Float(0.300)) * trunk
                         let o = i * 4
                         let r0 = Float(sBuf[o + 0]), g0 = Float(sBuf[o + 1]), b0 = Float(sBuf[o + 2])
                         sBuf[o + 0] = UInt8(clampf(r0 + (r * 255 - r0) * amount, 0, 255) + 0.5)
                         sBuf[o + 1] = UInt8(clampf(g0 + (g * 255 - g0) * amount, 0, 255) + 0.5)
                         sBuf[o + 2] = UInt8(clampf(b0 + (b * 255 - b0) * amount, 0, 255) + 0.5)
+                        gBuf[i * 2] = max(gBuf[i * 2], UInt8(amount * 255))
                     }
+                }
                 }
             }
         }
@@ -1037,6 +1011,7 @@ final class TerrainGenerator {
             landFraction: lf,
             surface: surface,
             height: height,
+            ground: ground,
             gridElevation: gridElevation,
             gridOcean: gridOcean,
             gridMoisture: gridMoisture,

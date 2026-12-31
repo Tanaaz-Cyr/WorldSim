@@ -19,7 +19,7 @@ enum Mat {
     static let greyTiles = 16, slate = 17, thatch = 18, iron = 19, weathered = 20, planks = 21, timber = 22, bark = 23
     static let grass = 25, forest = 27, mud = 28, dry = 29, sand = 30, snow = 31, rock = 32, gravel = 33, marble = 34
     static let metalPlate = 35, linen = 36, soil = 37, concreteWorn = 38, beige = 39, denim = 40, cobble2 = 41
-    static let glass = 64, emissive = 65, facade = 66, water = 67, paint = 68, metal = 69, ground = 70, line = 71, foliage = 72, car = 73
+    static let glass = 64, emissive = 65, facade = 66, water = 67, paint = 68, metal = 69, ground = 70, line = 71, foliage = 72, car = 73, paddy = 74
     static func facade(_ style: Int, _ wall: Int) -> Int { facade | style << 7 | wall << 11 }
 }
 
@@ -164,10 +164,11 @@ struct CityForge {
 
 // MARK: - Trees
 
-struct CityTreeVertex { var px, py, pz, nx, ny, nz, u, v: Float; var m: UInt32; var ao: Float }
+struct CityTreeVertex { var px, py, pz, nx, ny, nz, u, v: Float; var m: UInt32; var ao: Float; var cx: Float = 0, cz: Float = 0 }
 struct CityTreeMesh { var vertices: [CityTreeVertex] = []; var indices: [UInt32] = [] }
 
-enum CityTreeKind: Int, CaseIterable { case broadA, broadB, broadC, firA, firB, palm, acacia, bush, grass, grain, leafy }
+enum CityTreeKind: Int, CaseIterable { case broadA, broadB, broadC, firA, firB, palm, acacia, bush, grass,
+    wheat, barley, oats, millet, sorghum, rice, flax, maize, cane, banana, taro, vine, olive, fig, datePalm, peas, beans, potato, turnip, cabbage }
 
 struct CityTreeBuilder {
     var mesh = CityTreeMesh(), rng: SplitMix64
@@ -202,7 +203,7 @@ struct CityTreeBuilder {
     }
     mutating func sphereDir() -> SIMD3<Float> { let y = r(-1, 1), a = r(0, 2 * .pi), q = sqrtf(1 - y * y); return SIMD3(q * cosf(a), y, q * sinf(a)) }
 
-    mutating func crown(clumps: [(SIMD3<Float>, SIMD3<Float>)], center: SIMD3<Float>, cards: Int, size: Float, mat: UInt32) {
+    mutating func crown(clumps: [(SIMD3<Float>, SIMD3<Float>)], center: SIMD3<Float>, cards: Int, size: Float, mat: UInt32, rooted: Bool = false) {
         for k in 0..<cards {
             let cl = clumps[k % clumps.count], d = sphereDir(), rad = powf(r(0.15, 1), 0.45)
             let p = cl.0 + d * cl.1 * rad * 0.82
@@ -211,6 +212,7 @@ struct CityTreeBuilder {
             let n = simd_normalize(simd_normalize(p - center) * 0.75 + d * 0.65 + SIMD3(0, 0.25, 0))
             let ao = (0.30 + 0.60 * rad) * (0.68 + 0.32 * (d.y * 0.5 + 0.5)), s = size * r(0.8, 1.2)
             card(p - grow * s * 0.4, grow, side, s, s, normal: n, mat: mat, ao: (ao * 0.8, min(1, ao * 1.1)))
+            if rooted { for i in (mesh.vertices.count - 4)..<mesh.vertices.count { mesh.vertices[i].cx = cl.0.x; mesh.vertices[i].cz = cl.0.z } }
         }
     }
 
@@ -277,19 +279,12 @@ struct CityTreeBuilder {
             b.crown(clumps: clumps, center: SIMD3(0, 3.4, 0), cards: [460, 150, 40][lod], size: [0.9, 1.5, 2.8][lod], mat: 5)
         case .bush:
             b.crown(clumps: [(SIMD3(0, 0.55, 0), SIMD3(0.75, 0.6, 0.75)), (SIMD3(0.5, 0.42, 0.2), SIMD3(0.5, 0.42, 0.5)), (SIMD3(-0.4, 0.45, -0.3), SIMD3(0.5, 0.45, 0.5))], center: SIMD3(0, 0.2, 0), cards: [130, 50, 16][lod], size: [0.42, 0.7, 1.2][lod], mat: 5)
-        case .grain:      // two metres square of standing cereal, one metre tall
-            let rows = [7, 5, 3][lod], per = [15, 8, 4][lod]
-            for r in 0..<rows { for k in 0..<per {
-                let x = (Float(r) + 0.5) / Float(rows) * 2 - 1 + b.r(-0.05, 0.05), z = (Float(k) + b.r(0.1, 0.9)) / Float(per) * 2 - 1, a = b.r(-0.9, 0.9) + (k % 2 == 0 ? 0 : 1.57)
-                b.card(SIMD3(x, -0.04, z), simd_normalize(SIMD3(b.r(-0.12, 0.12), 1, b.r(-0.12, 0.12))), SIMD3(cosf(a), 0, sinf(a)), b.r(0.92, 1.12), [0.42, 0.7, 1.2][lod], normal: simd_normalize(SIMD3(b.r(-0.3, 0.3), 1, b.r(-0.3, 0.3))), mat: 7, ao: (0.30, 1.1)) } }
-        case .leafy:      // three rows of leafy plants, half a metre tall
-            var c: [(SIMD3<Float>, SIMD3<Float>)] = []; for r in 0..<3 { for k in 0..<5 { c.append((SIMD3((Float(r) + 0.5) / 1.5 - 1, 0.20, (Float(k) + 0.5) / 2.5 - 1), SIMD3(0.19, 0.24, 0.19))) } }
-            b.crown(clumps: c, center: SIMD3(0, -0.6, 0), cards: [240, 90, 30][lod], size: [0.20, 0.34, 0.62][lod], mat: 8)
         case .grass:
             for k in 0..<[5, 3, 2][lod] {
                 let a = Float(k) * 1.9, d = SIMD3(cosf(a), 0, sinf(a))
                 b.card(SIMD3(b.r(-0.12, 0.12), -0.03, b.r(-0.12, 0.12)), simd_normalize(SIMD3(b.r(-0.2, 0.2), 1, b.r(-0.2, 0.2))), d, b.r(0.38, 0.6), 0.6, normal: SIMD3(0, 1, 0), mat: 6, ao: (0.45, 1))
             }
+        default: return crop(kind, lod: lod)
         }
         return b.mesh
     }
@@ -297,7 +292,7 @@ struct CityTreeBuilder {
 
 // MARK: - Vehicles and street furniture (instanced; colour alpha −2 takes the instance's paint)
 
-enum CityProp: Int, CaseIterable { case sedan, hatch, suv, van, bus, oldCar, cart, lampModern, lampOld, lampTorch, bench, bin, signal, bollard, stall, crate, barrel, planter, stallOld, trawler, yacht, sailOld, canoe, railExpress, railCoach, railSteam, railWagon, jet }
+enum CityProp: Int, CaseIterable { case sedan, hatch, suv, van, bus, oldCar, cart, lampModern, lampOld, lampTorch, bench, bin, signal, bollard, stall, crate, barrel, planter, stallOld, trawler, yacht, sailOld, canoe, railExpress, railCoach, railSteam, railWagon, jet, basket, firewood }
 
 enum CityPropBuilder {
     static let rubber = rgb(0.018, 0.018, 0.019), chrome = rgb(0.62, 0.62, 0.62), dark = rgb(0.02, 0.021, 0.023)
@@ -363,6 +358,8 @@ enum CityPropBuilder {
             let w = rgb(0.24, 0.15, 0.08); f.cylinder(0, 0, 0, 0.45, 0.26, 0.33, 14, Mat.timber, w, closed: false); f.cylinder(0, 0, 0.45, 0.9, 0.33, 0.26, 14, Mat.timber, w)
             for y in [Float(0.12), 0.70] { f.cylinder(0, 0, y, y + 0.05, 0.312, 0.312, 14, Mat.metal, rgb(0.12, 0.11, 0.10), closed: false) }
         case .trawler, .yacht, .sailOld, .canoe, .railExpress, .railCoach, .railSteam, .railWagon, .jet: makeMover(kind, &f)
+        case .basket: var a = CityArchitect(); a.rng = SplitMix64(seed: 5); a.basket(-0.28, 0); a.basket(0.30, 0.10); f = a.f
+        case .firewood: var a = CityArchitect(); a.rng = SplitMix64(seed: 9); a.firewood(0, 0); f = a.f
         case .planter: f.box(-0.8, 0.8, 0, 0.5, -0.35, 0.35, Mat.concreteWorn, rgb(0.36, 0.35, 0.33), top: Mat.soil, topCol: rgb(0.08, 0.05, 0.03))
         }
         if kind == .bench { for i in f.out.indices { f.out[i].uv.z = 2 } }; return f.out

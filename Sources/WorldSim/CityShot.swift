@@ -27,19 +27,22 @@ enum CityShot {
         let dev = d("dev", 12.6)
         let pop = d("pop", 60_000)
         let biome = Biome(rawValue: UInt8(d("biome", 5))) ?? .temperateForest
+        let grow: [CityCrop] = o["crops"]?.split(separator: ",").map { CityCrop(name: String($0), share: 1) }
+            ?? CivilizationSimulation.localCrops(biome: biome, temp: f("temp", 18), moisture: f("moist", biome == .rainforest ? 0.8 : biome == .savanna ? 0.4 : 0.5), rain: 0, river: f("water", 0) == 1 ? 0.6 : 0, irrigation: 0, agri: Int(d("agri", 1 + dev * 4)))
         let layout = CityMapLayout.make(seed: UInt64(d("seed", 77)), sizeClass: Int(d("size", 6)), foundingEra: Int(d("found", 0)),
                                         waterKind: Int(d("water", 0)), waterSide: 0, biome: biome, population: pop,
-                                        terrainElevation: f("elev", 0.3), terrainRuggedness: f("rug", 0.12))
+                                        terrainElevation: f("elev", 0.3), terrainRuggedness: f("rug", 0.12), farming: d("farming", 1) > 0, crops: grow, markets: d("market", dev >= 1 ? 1 : 0) > 0)
         var snap = CityMapSnapshot.sample(population: pop, development: dev)
         snap.latitude = d("lat", 42)
         snap.longitude = d("lon", 0)
         snap.localSeconds = d("hour", 15) * 3600
-        snap.localDay = Int(d("day", 180))
+        snap.localDay = Int(d("day", o["season"].flatMap(Int.init).map { [15, 105, 197, 288][$0 & 3] } ?? 197))
         snap.temperatureC = d("temp", 18)
         snap.cloudPct = d("cloud", 15)
-        if d("rain", 0) > 0 { snap.condition = .rain }
+        if d("rain", 0) > 0 { snap.condition = [.lightRain, .rain, .heavyRain][min(2, max(0, Int(d("rain", 0)) - 1))] }; snap.wealthPerCapita = d("wealth", 2.4)
         if d("snow", 0) > 0 { snap.condition = .snow }
-        snap.season = CitySeason(rawValue: Int(d("season", 2))) ?? .summer
+        snap.seasonStrength = f("strength", max(0.12, min(1, (abs(snap.latitude) - 8) / 55)))
+        snap.season = CitySeason(rawValue: Int(d("season", Double([59, 151, 243, 334].firstIndex { Int(snap.growDay) % 365 < $0 } ?? 0)))) ?? .summer
 
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let w = Int(d("w", 1600)), h = Int(d("h", 1000))
@@ -66,7 +69,8 @@ enum CityShot {
         for _ in 0..<2 { r.draw(in: view) }
         if let n = o["bench"].flatMap(Int.init) {      // average cost of a frame once everything has loaded
             r.synchronous = false; var cpu = 0.0, gpu = 0.0
-            for _ in 0..<n { let t0 = CACurrentMediaTime(); r.draw(in: view); cpu += CACurrentMediaTime() - t0; let w = r.queue.makeCommandBuffer()!; w.commit(); w.waitUntilCompleted(); gpu += r.lastGPUTime }
+            let pace = Int(d("days", 0))      // days=N: the calendar runs on by N days a frame
+            for _ in 0..<n { let t0 = CACurrentMediaTime(); if pace > 0 { snap.localDay += pace; r.update(layout: layout, snapshot: snap) }; r.draw(in: view); cpu += CACurrentMediaTime() - t0; let w = r.queue.makeCommandBuffer()!; w.commit(); w.waitUntilCompleted(); gpu += r.lastGPUTime }
             print(String(format: "bench %dx%d cpu %.1f ms gpu %.1f ms", w, h, cpu / Double(n) * 1000, gpu / Double(n) * 1000))
         }
         if let m = o["drag"]?.split(separator: ",").compactMap({ Double($0) }), m.count == 2 {      // drag=dx,dy (with button=right): sends real mouse events through the city view
@@ -79,6 +83,11 @@ enum CityShot {
         guard let tex = view.currentDrawable?.texture else { print("no drawable"); return }
         r.draw(in: view)
         let done = r.queue.makeCommandBuffer()!; done.commit(); done.waitUntilCompleted()
+        save(tex, w, h, o["out"] ?? "/tmp/city.png")
+        print("wrote", o["out"] ?? "", r.stats)
+    }
+
+    static func save(_ tex: MTLTexture, _ w: Int, _ h: Int, _ out: String) {
         var px = [UInt8](repeating: 0, count: w * h * 4)
         tex.getBytes(&px, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue).union(.byteOrder32Little)
@@ -87,8 +96,7 @@ enum CityShot {
                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info, provider: prov,
                                decode: nil, shouldInterpolate: false, intent: .defaultIntent),
               let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { return }
-        try? data.write(to: URL(fileURLWithPath: o["out"] ?? "/tmp/city.png"))
-        print("wrote", o["out"] ?? "", r.stats)
+        try? data.write(to: URL(fileURLWithPath: out))
     }
 
     /// Runs the city in a real window for a few seconds, zooming in on a passer-by as a user would, and reports how it went.

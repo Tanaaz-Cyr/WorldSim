@@ -11,24 +11,36 @@ struct CityPersonInstance {
     var cloth: SIMD4<Float>
     var cloth2: SIMD4<Float>
     var anim: SIMD4<Float>
+    /// What period clothes hide of the scan (see `CityGarment.cover`); zero = nothing.
+    var cover = SIMD4<Float>.zero
+    /// Where the lower legs are, to draw loose trousers in to hose or stockings; zero = as scanned.
+    var legs = SIMD4<Float>.zero
 }
 
 /// One scanned person: mesh, bone palettes of every motion and skin/cloth textures.
 final class CityAvatar {
-    struct Clip: Decodable { var name: String, start: Int, frames: Int, seconds: Float, stride: Float }
+    struct Clip: Decodable { var name: String, start: Int, frames: Int, seconds: Float, stride: Float, hit: Float? }
     private struct Header: Decodable {
         var name: String, female: Bool, height: Float, bones: Int, fps: Float, vertices: Int, indices: Int
         var lods: [[[Int]]], clips: [Clip], frames: Int, skin: [Float], bodySkin: [Float], hasHair: Bool
     }
     let name: String, female: Bool, height: Float, bones: Int
     let lods: [[[Int]]]
-    let clips: [String: Clip]
+    private(set) var clips: [String: Clip]
     let skinLuminance: Float
     let clothLuminance: Float
-    let vertices: MTLBuffer, indices: MTLBuffer, palette: MTLBuffer
+    let vertices: MTLBuffer, indices: MTLBuffer
+    private(set) var palette: MTLBuffer
+    /// Where hands, head, chest and hips are in every battle motion (3×4 matrices, five per frame), from `trackStart` on.
+    private(set) var tracks: [SIMD4<Float>] = [], trackStart = 0
+    private let device: MTLDevice, wearLock = NSLock()
+    private var wears: [CityWear: CityGarment?] = [:], asked: Set<CityWear> = []
+    private var hold: CityUmbrellaHold??, holdAsked = false
+    private lazy var tailor = CityTailor(self)
+    private static let tailoring = DispatchQueue(label: "worldsim.city.tailor", qos: .userInitiated)
     let body: MTLTexture, bodyN: MTLTexture, head: MTLTexture, headN: MTLTexture, hair: MTLTexture
 
-    init?(name: String, materials: CityMaterials) {
+    init?(name: String, materials: CityMaterials, motions: Bool = false) {
         let dir = CityMaterials.root.appendingPathComponent("People")
         guard let data = try? Data(contentsOf: dir.appendingPathComponent(name + ".wsp"), options: .mappedIfSafe), data.count > 8,
               data.prefix(4) == Data("WSP1".utf8) else { return nil }
@@ -40,21 +52,58 @@ final class CityAvatar {
             data.withUnsafeBytes { materials.device.makeBuffer(bytes: $0.baseAddress! + 8 + n + off, length: len, options: .storageModeShared) }
         }
         guard let v = buffer(0, vb), let i = buffer(vb, ib), let p = buffer(vb + ib, pb) else { return nil }
-        self.name = name; female = h.female; height = h.height; bones = h.bones; lods = h.lods
+        device = materials.device; self.name = name; female = h.female; height = h.height; bones = h.bones; lods = h.lods
         clips = Dictionary(uniqueKeysWithValues: h.clips.map { ($0.name, $0) })
         skinLuminance = h.skin[0] * 0.2126 + h.skin[1] * 0.7152 + h.skin[2] * 0.0722
-        clothLuminance = CityAvatar.look[name]?.clothLum ?? 0.12
+        clothLuminance = CityAvatar.look[name]?.clothLum ?? CityAvatar.soldiers[name]?.clothLum ?? 0.12
         vertices = v; indices = i; palette = p
         func tex(_ s: String, _ srgb: Bool, _ size: Int) -> MTLTexture? { materials.texture(dir.appendingPathComponent(name + s), srgb: srgb, size: size) }
         guard let b = tex("_body.jpg", true, 2048), let bn = tex("_bodyn.jpg", false, 1024),
               let hd = tex("_head.jpg", true, 2048), let hn = tex("_headn.jpg", false, 1024) else { return nil }
         body = b; bodyN = bn; head = hd; headN = hn
         hair = tex("_hair.png", true, 1024) ?? materials.solid(0, 0, 0, 0)
+        if motions { addMotions(dir.appendingPathComponent(name + ".wsa"), frames: h.frames, device: materials.device) }
+    }
+
+    /// Scans whose cap is part of the hair: under period clothes it comes off.
+    var capped: Bool { ["Wood_Male_01", "Male_Adult_18", "Delivery_Male_01"].contains(name) }
+    /// The clothes of `w` cut to this body. `nil` while they are being made; `.some(nil)` when this scan cannot wear them.
+    func garment(_ w: CityWear, wait: Bool) -> CityGarment?? {
+        wearLock.lock(); let done = wears[w], first = done == nil && !asked.contains(w); if first { asked.insert(w) }; wearLock.unlock()
+        if let done { return .some(done) }
+        let work = { [self] in let g = tailor.flatMap { CityGarment($0.make(w), device: device) }; wearLock.lock(); wears[w] = .some(g); wearLock.unlock() }
+        if wait { Self.tailoring.sync(execute: work); wearLock.lock(); defer { wearLock.unlock() }; return wears[w] }
+        if first { Self.tailoring.async(execute: work) }
+        return nil
+    }
+
+    /// The arm and the umbrellas of someone out in the rain; `nil` while they are being made or when this scan cannot hold one.
+    func umbrellas(wait: Bool) -> CityUmbrellaHold? {
+        wearLock.lock(); let done = hold, first = done == nil && !holdAsked; if first { holdAsked = true }; wearLock.unlock(); if let done { return done }
+        let work = { [self] in let h = CityUmbrellaHold(self, device: device); wearLock.lock(); hold = .some(h); wearLock.unlock() }
+        if wait { if first { work() }; wearLock.lock(); defer { wearLock.unlock() }; return hold ?? nil }
+        if first { Self.tailoring.async(execute: work) }
+        return nil
+    }
+
+    private struct Motions: Decodable { var bones: Int, frames: Int, clips: [Clip] }
+    /// Marching, fighting and falling, kept apart from the everyday motions so that only battles load them.
+    private func addMotions(_ url: URL, frames base: Int, device: MTLDevice) {
+        guard let d = try? Data(contentsOf: url, options: .mappedIfSafe), d.count > 8, d.prefix(4) == Data("WSA1".utf8) else { return }
+        let n = Int(d.subdata(in: 4..<8).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
+        guard d.count >= 8 + n, let m = try? JSONDecoder().decode(Motions.self, from: d.subdata(in: 8..<(8 + n))), m.bones == bones else { return }
+        let old = base * bones * 48, new = m.frames * bones * 48, items = m.frames * 5 * 48
+        guard d.count >= 8 + n + new + items, let p = device.makeBuffer(length: old + new, options: .storageModeShared) else { return }
+        memcpy(p.contents(), palette.contents(), old)
+        tracks = [SIMD4<Float>](repeating: .zero, count: m.frames * 15)
+        d.withUnsafeBytes { q in memcpy(p.contents() + old, q.baseAddress! + 8 + n, new); _ = tracks.withUnsafeMutableBytes { memcpy($0.baseAddress!, q.baseAddress! + 8 + n + new, items) } }
+        palette = p; trackStart = base
+        for var c in m.clips { c.start += base; clips[c.name] = c }
     }
 
     /// Mean luminance of each scan's clothes (needed to dye them) and what it can be cast as.
     struct Look { var clothLum: Float; var tags: String; var hair: Float = 0.01 }
-    /// Tags: b business, c casual, w worker, l light clothes, k coat or knitwear, r robe or long dress, h head covered, e East Asian features, o elderly.
+    /// Tags: b business, c casual, w worker, l light clothes, y child, k coat or knitwear, r robe or long dress, h head covered, e East Asian features, o elderly.
     static let look: [String: Look] = [
         "Business_Female_01": Look(clothLum: 0.060, tags: "bk"), "Business_Male_02": Look(clothLum: 0.042, tags: "bke"), "Business_Male_05": Look(clothLum: 0.026, tags: "bk"),
         "Delivery_Male_01": Look(clothLum: 0.071, tags: "wkh"), "Female_Adult_01": Look(clothLum: 0.155, tags: "cl", hair: 0.20), "Female_Adult_02": Look(clothLum: 0.294, tags: "ck"),
@@ -65,6 +114,7 @@ final class CityAvatar {
         "Male_Adult_02": Look(clothLum: 0.177, tags: "ck"), "Male_Adult_03": Look(clothLum: 0.050, tags: "bko", hair: 0.15), "Male_Adult_04": Look(clothLum: 0.058, tags: "ck"),
         "Male_Adult_05": Look(clothLum: 0.129, tags: "wko"), "Male_Adult_08": Look(clothLum: 0.190, tags: "cl", hair: 0.018), "Male_Adult_10": Look(clothLum: 0.060, tags: "cke"),
         "Male_Adult_12": Look(clothLum: 0.120, tags: "ck"), "Male_Adult_15": Look(clothLum: 0.460, tags: "rlh"), "Male_Adult_18": Look(clothLum: 0.097, tags: "ckh"),
+        "Female_Child_01": Look(clothLum: 0.282, tags: "y"), "Female_Child_02": Look(clothLum: 0.079, tags: "yh"), "Male_Child_01": Look(clothLum: 0.100, tags: "y"), "Male_Child_02": Look(clothLum: 0.086, tags: "y"),
         "Male_Adult_19": Look(clothLum: 0.458, tags: "rh", hair: 0.5), "Male_Adult_21": Look(clothLum: 0.478, tags: "rh", hair: 0.5), "Wood_Male_01": Look(clothLum: 0.191, tags: "wl")
     ]
     /// Average facial skin colour of each scan (linear).
@@ -78,11 +128,18 @@ final class CityAvatar {
         "Male_Adult_02": SIMD3(0.485, 0.209, 0.127), "Male_Adult_03": SIMD3(0.369, 0.144, 0.088), "Male_Adult_04": SIMD3(0.209, 0.080, 0.042),
         "Male_Adult_05": SIMD3(0.296, 0.096, 0.059), "Male_Adult_08": SIMD3(0.429, 0.150, 0.076), "Male_Adult_10": SIMD3(0.503, 0.209, 0.087),
         "Male_Adult_12": SIMD3(0.112, 0.041, 0.024), "Male_Adult_15": SIMD3(0.379, 0.154, 0.070), "Male_Adult_18": SIMD3(0.099, 0.030, 0.017),
+        "Female_Child_01": SIMD3(0.503, 0.209, 0.109), "Female_Child_02": SIMD3(0.555, 0.246, 0.112), "Male_Child_01": SIMD3(0.533, 0.205, 0.122), "Male_Child_02": SIMD3(0.127, 0.052, 0.031),
         "Male_Adult_19": SIMD3(0.337, 0.111, 0.055), "Male_Adult_21": SIMD3(0.459, 0.229, 0.103), "Wood_Male_01": SIMD3(0.244, 0.080, 0.031)
+    ]
+    /// Soldiers and horses seen only in battles: cloth luminance and skin colour of each scan.
+    static let soldiers: [String: (clothLum: Float, skin: SIMD3<Float>)] = [
+        "Military_Male_01": (0.159, SIMD3(0.111, 0.038, 0.021)), "Military_Male_02": (0.131, SIMD3(0.376, 0.112, 0.050)), "Military_Male_04": (0.156, SIMD3(0.296, 0.089, 0.042)),
+        "Military_Male_05": (0.153, SIMD3(0.533, 0.178, 0.098)), "Military_Male_06": (0.147, SIMD3(0.085, 0.029, 0.016)),
+        "Horse_Brown_Saddle_01": (0.032, SIMD3(0.033, 0.010, 0.005)), "Horse_LightBrown_Saddle_01": (0.064, SIMD3(0.033, 0.010, 0.005))
     ]
     static let all: [String] = {
         let dir = CityMaterials.root.appendingPathComponent("People").path
-        return ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".wsp") }.map { String($0.dropLast(4)) }.sorted()
+        return ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".wsp") }.map { String($0.dropLast(4)) }.filter { soldiers[$0] == nil }.sorted()
     }()
 }
 

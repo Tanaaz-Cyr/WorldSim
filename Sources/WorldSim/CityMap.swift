@@ -48,6 +48,9 @@ enum SettlementClass: Int, Comparable {
 /// One farm plot around a village or town. Fields are generated outside the
 /// built-up footprint and their number shrinks progressively as the settlement
 /// grows into a town and then a city.
+/// A crop that grows at a settlement and how much of its land it takes.
+struct CityCrop: Equatable { let name: String; let share: Float }
+
 struct CityFarm {
     var x: Float
     var z: Float
@@ -295,6 +298,11 @@ struct CityMapLayout {
     let maxX: Float
     let minZ: Float
     let maxZ: Float
+    /// Whether the owning nation has discovered farming, and what this spot grows with it.
+    var farming = false
+    var cropMix: [CityCrop] = []
+    /// Whether the owning nation has markets; until then their sites stay open grass.
+    var markets = false
 
     /// The architecture era a parcel's buildings show for a given continuous
     /// development level (era + progress). Each parcel has its own threshold from
@@ -344,41 +352,6 @@ struct CityMapLayout {
         guard fade > 0.001 else { return 0 }
         let maxFarms = max(8, min(24, Int((2.2 * radius * radius).rounded())))
         return max(0, Int((Float(maxFarms) * fade).rounded()))
-    }
-
-    /// The specific crops this city's fields grow, chosen deterministically from
-    /// the biome and the city's saved seed so they stay consistent on every visit.
-    static func cropList(seed: UInt64, biome: Biome) -> [String] {
-        let pool: [String]
-        switch biome {
-        case .desert:
-            pool = ["Barley", "Wheat", "Dates", "Figs", "Lentils", "Chickpeas"]
-        case .iceCap, .seaIce, .tundra, .alpine, .borealForest:
-            pool = ["Rye", "Oats", "Barley", "Turnips", "Potatoes"]
-        case .savanna:
-            pool = ["Sorghum", "Millet", "Wheat", "Chickpeas", "Soybeans"]
-        case .rainforest:
-            pool = ["Rice", "Maize", "Bananas", "Taro", "Sugarcane", "Soybeans", "Vegetables"]
-        case .ocean:
-            pool = ["Wheat", "Barley", "Oats"]
-        default:
-            pool = ["Wheat", "Barley", "Oats", "Peas", "Flax", "Grapes", "Olives", "Rye", "Vegetables"]
-        }
-        let n = pool.count
-        let h = Int((seed ^ (seed >> 17)) % UInt64(n))
-        let step = n == 5 ? 2 : (n == 7 ? 2 : 3)
-        var out: [String] = []
-        for k in 0..<3 {
-            let c = pool[(h + k * step) % n]
-            if !out.contains(c) { out.append(c) }
-        }
-        var j = 0
-        while out.count < 3 && j < n {
-            let c = pool[j]
-            if !out.contains(c) { out.append(c) }
-            j += 1
-        }
-        return out
     }
 
     /// True when a point lies inside or close to any farm plot (used to keep
@@ -432,7 +405,7 @@ struct CityMapLayout {
         return min(1.0, max(0.22, r / max(radius, 0.01) * 1.02))
     }
 
-    static func make(seed: UInt64, sizeClass: Int, foundingEra: Int, waterKind: Int = 0, waterSide: Int = 0, biome: Biome = .grassland, population: Double = 800, mountains: [CityMountain] = [], terrainElevation: Float = 0.35, terrainRuggedness: Float = 0.18) -> CityMapLayout {
+    static func make(seed: UInt64, sizeClass: Int, foundingEra: Int, waterKind: Int = 0, waterSide: Int = 0, biome: Biome = .grassland, population: Double = 800, mountains: [CityMountain] = [], terrainElevation: Float = 0.35, terrainRuggedness: Float = 0.18, farming: Bool = false, crops cropMix: [CityCrop] = [], markets: Bool = false) -> CityMapLayout {
         var rng = SplitMix64(seed: seed ^ 0x4349_5459_4D41_5031)   // "CITYMAP1"
         let size = min(8, max(2, sizeClass))
         let R: Float = Self.nominalRadius(forSizeClass: size)
@@ -785,10 +758,11 @@ struct CityMapLayout {
         // Farms around the settlement. The number of fields follows population
         // progressively: many around a village, fewer around a town, almost none
         // around a city. Fields are placed outside the built-up footprint and
-        // each grows one of this city's specific, consistent crops.
+        // each grows a crop of this spot. There are none before farming is discovered.
         // ------------------------------------------------------------------
         let farmTarget = Self.farmTarget(forPopulation: population, radius: R)
-        let crops = Self.cropList(seed: seed, biome: biome)
+        let crops = farming ? cropMix.map(\.name) : []
+        var sown = [Int](repeating: 0, count: crops.count)
         var farms: [CityFarm] = []
         if farmTarget > 0, crops.count > 0 {
             func pointInFoot(_ p: SIMD2<Float>) -> Bool {
@@ -840,7 +814,9 @@ struct CityMapLayout {
                 if wk > 0 && simd_dot(p, outward) > shoreDist - 0.28 { continue }
                 if let ac = airportCenter, simd_distance(p, ac) < airportClear + rad { continue }
                 if farms.contains(where: { simd_distance(p, SIMD2<Float>($0.x, $0.z)) < rad + max($0.halfW, $0.halfD) + 0.18 }) { continue }
-                let crop = farms.count % crops.count
+                // Each new field goes to the crop furthest behind its share of the land.
+                let crop = crops.indices.max { cropMix[$0].share / Float(sown[$0] * 2 + 1) < cropMix[$1].share / Float(sown[$1] * 2 + 1) }!
+                sown[crop] += 1
                 farms.append(CityFarm(x: p.x, z: p.y, yaw: yaw, halfW: hw, halfD: hd,
                                       crop: crop, variant: frnd(), fence: frnd() > 0.32))
             }
@@ -906,7 +882,7 @@ struct CityMapLayout {
         // ------------------------------------------------------------------
         var builtCenters: [(p: SIMD2<Float>, r: Float)] = []
         builtCenters.reserveCapacity(blocks.count)
-        for b in blocks where b.transport != 2 {
+        for b in blocks where b.transport != 2 && (markets || b.kind != .market || !isVillageSettlement) {
             let keepR = max(b.halfW, b.halfD) * 1.35 + 0.46
             builtCenters.append((SIMD2<Float>(b.x, b.z), keepR))
         }
@@ -1006,7 +982,7 @@ struct CityMapLayout {
 
         // Loiterers gather around markets, squares and the landmark.
         var hangouts: [Int] = []
-        for (i, b) in blocks.enumerated() where b.kind == .market || b.kind == .plaza || b.kind == .landmark { hangouts.append(i) }
+        for (i, b) in blocks.enumerated() where (markets && b.kind == .market) || b.kind == .plaza || b.kind == .landmark { hangouts.append(i) }
         if hangouts.isEmpty { hangouts = [0] }
         var loiterers: [CityAgentSpec] = []
         loiterers.reserveCapacity(30)
@@ -1167,7 +1143,7 @@ struct CityMapLayout {
             let homePool = homeIndices.isEmpty ? [0] : Array(homeIndices.prefix(12))
             var destIndices = blocks.indices.filter {
                 let k = blocks[$0].kind
-                return k == .market || k == .workshop || k == .civic || k == .temple || k == .park || k == .plaza || k == .landmark
+                return (markets && k == .market) || k == .workshop || k == .civic || k == .temple || k == .park || k == .plaza || k == .landmark
             }
             if destIndices.isEmpty { destIndices = [homePool[0]] }
             destIndices.sort()
@@ -1308,6 +1284,6 @@ struct CityMapLayout {
                              shoreDistance: shoreDist, shoreHalfSpan: shoreHalfSpan,
                              riverWidth: riverW,
                              stationBlock: stationBlock, airportBlocks: airportBlocks,
-                             minX: minX, maxX: maxX, minZ: minZ, maxZ: maxZ)
+                             minX: minX, maxX: maxX, minZ: minZ, maxZ: maxZ, farming: farming, cropMix: cropMix, markets: markets)
     }
 }

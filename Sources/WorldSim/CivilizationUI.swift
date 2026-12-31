@@ -835,7 +835,8 @@ struct NationDetailsDialog: View {
                                     if b.infrastructure.docks > 0 {
                                         budgetLine("Docks & harbour upkeep", value: b.infrastructure.docks, expense: true)
                                     }
-                                    budgetLine("Military & defence (\(formatCompactNumber(n.standingArmy ?? 0)) standing)\(spendingShareSuffix(n.spendingPolicy?.military))", value: b.militaryMaintenance, expense: true)
+                                    budgetLine("Army pay & upkeep (\(formatCompactNumber(n.standingArmy ?? 0)) standing)\(spendingShareSuffix(n.spendingPolicy?.military))", value: b.militaryMaintenance, expense: true)
+                                    if b.militaryPurchases > 0.0005 { budgetLine("New weapons, armour & recruits", value: b.militaryPurchases, expense: true) }
                                     budgetLine("Administration & courts\(spendingShareSuffix(n.spendingPolicy?.administration))", value: b.administration, expense: true)
                                     budgetLine("Education & schools\(spendingShareSuffix(n.spendingPolicy?.education))", value: b.education, expense: true)
                                     budgetLine("Health & sanitation\(spendingShareSuffix(n.spendingPolicy?.health))", value: b.healthCare, expense: true)
@@ -860,7 +861,7 @@ struct NationDetailsDialog: View {
                                             .monospacedDigit()
                                             .foregroundColor(b.netBalance >= 0 ? Theme.green : Theme.coral)
                                     }
-                                    Text("The AI ruler chooses the spending share of GDP for military, administration, education, health, culture, law & order, welfare and science each decision — the percentage is shown beside each line. Every payment must actually come from the treasury: city maintenance is paid first, then the upkeep of built facilities, then policy spending, and only what remains can fund new construction. If the treasury runs short, policies are underfunded and unpaid upkeep closes facilities; deficits are not free. Cities and towns build and maintain their own facilities from treasury money: footpaths, roads, water supply, electrical grid, defences and docks depend on researched technologies and settlement size; schools are built for population, while colleges, universities and hospitals depend on city population and the education/health spending shares (and on the treasury actually paying for them). Low education/health funding — hoarding gold instead of investing — leaves the realm with fewer schools, colleges, universities and hospitals, slower research, lower quality of life and shorter life expectancy. Banks, parks, civic buildings, town halls and docks also cost capital and daily upkeep; built facilities provide water/power/hospital/education/park/civic/bank coverage that raises life expectancy, happiness, literacy and productivity. Income minus paid expenses is added to the treasury (cannot fall below zero); farm building, facility construction and new city expeditions are one-off costs.")
+                                    Text("The AI ruler chooses the spending share of GDP for military, administration, education, health, culture, law & order, welfare and science each decision — the percentage is shown beside each line. Every payment must actually come from the treasury: city maintenance is paid first, then the upkeep of built facilities, then the soldiers' pay, then policy spending and new weapons, and only what remains can fund new construction. If the treasury runs short, policies are underfunded and unpaid upkeep closes facilities; deficits are not free. Cities and towns build and maintain their own facilities from treasury money: footpaths, roads, water supply, electrical grid, defences and docks depend on researched technologies and settlement size; schools are built for population, while colleges, universities and hospitals depend on city population and the education/health spending shares (and on the treasury actually paying for them). Low education/health funding — hoarding gold instead of investing — leaves the realm with fewer schools, colleges, universities and hospitals, slower research, lower quality of life and shorter life expectancy. Banks, parks, civic buildings, town halls and docks also cost capital and daily upkeep; built facilities provide water/power/hospital/education/park/civic/bank coverage that raises life expectancy, happiness, literacy and productivity. Income minus paid expenses is added to the treasury (cannot fall below zero); farm building, facility construction and new city expeditions are one-off costs.")
                                         .font(.system(size: 8.7, weight: .medium))
                                         .foregroundColor(Theme.faint)
                                         .lineSpacing(1.2)
@@ -1245,6 +1246,7 @@ struct NationDetailsDialog: View {
                                             }
                                             return "stalemate"
                                         }()
+                                        HStack(spacing: 6) {
                                         Button(action: { app.openWarDetails(war.id) }) {
                                             HStack(spacing: 6) {
                                                 Text("⚔")
@@ -1276,6 +1278,8 @@ struct NationDetailsDialog: View {
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                            WatchBattleButton(war: war.id)
+                                        }
                                     }
                                 }
                                 .padding(10)
@@ -1413,6 +1417,42 @@ struct NationDetailsDialog: View {
                                             CivStatTile(label: "Weapons in service", value: "\(m.weapons.count)", sub: "types across the army", tint: Theme.ar)
                                         }
 
+                                        if let l = n.armyLedger {
+                                            Text("PAY, UPKEEP & PURCHASES")
+                                                .font(.system(size: 7.6, weight: .heavy, design: .rounded))
+                                                .tracking(1.0)
+                                                .foregroundColor(Theme.faint)
+                                                .padding(.top, 2)
+                                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                                                CivStatTile(label: "Pay & upkeep", value: "\(goldText(l.upkeep))/day", sub: l.paid < 0.985 ? "only \(Int(l.paid * 100))% paid — soldiers leave" : "gold, paid in full", tint: l.paid < 0.985 ? Theme.coral : Theme.amber)
+                                                CivStatTile(label: "Weapons & armour bought", value: "\(goldText(l.recruits + l.refits))/day", sub: l.refits > l.recruits ? "mostly re-equipping" : "kits for new soldiers", tint: Theme.amber)
+                                                CivStatTile(label: "Ships & aircraft bought", value: "\(goldText(l.craft))/day", sub: l.craft > 0 ? "on the slips and in the works" : "nothing on order", tint: Theme.cyan)
+                                                CivStatTile(label: "New soldiers", value: "\(formatMilitaryCount(l.hiredPerYear))/yr", sub: "equipped and taken on", tint: Theme.green)
+                                                CivStatTile(label: "Leaving", value: "\(formatMilitaryCount(l.leftPerYear))/yr", sub: "retired, discharged or unpaid", tint: Theme.dim)
+                                                CivStatTile(label: "Modern equipment", value: "\(Int((l.modern * 100).rounded()))%", sub: "budget keeps \(formatMilitaryCount(l.target))", tint: l.modern > 0.9 ? Theme.green : Theme.amber)
+                                            }
+                                        }
+
+                                        let branches = CivilizationSimulation.branchStatus(n)
+                                        Text("NAVY & AIR FORCE")
+                                            .font(.system(size: 7.6, weight: .heavy, design: .rounded))
+                                            .tracking(1.0)
+                                            .foregroundColor(Theme.faint)
+                                            .padding(.top, 2)
+                                        ForEach([("ferry.fill", "Navy", n.navyShips, "ships", branches.navy), ("airplane", "Air Force", n.warplanes, "aircraft", branches.air)], id: \.1) { b in
+                                            HStack(spacing: 7) {
+                                                Image(systemName: b.0).font(.system(size: 11, weight: .semibold)).foregroundColor((b.2 ?? 0) >= 0.5 ? Theme.cyan : Theme.faint).frame(width: 18)
+                                                VStack(alignment: .leading, spacing: 1) {
+                                                    Text((b.2 ?? 0) >= 0.5 ? "\(b.1) · \(formatMilitaryCount((b.2 ?? 0).rounded())) \(b.3)" : b.1)
+                                                        .font(.system(size: 10.2, weight: .bold, design: .rounded)).monospacedDigit().foregroundColor(Theme.text)
+                                                    Text(b.4).font(.system(size: 8.6, weight: .medium, design: .rounded)).foregroundColor(Theme.dim).fixedSize(horizontal: false, vertical: true)
+                                                }
+                                                Spacer(minLength: 0)
+                                            }
+                                            .padding(6)
+                                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.cyan.opacity(0.05)))
+                                        }
+
                                         Text("UNITS")
                                             .font(.system(size: 7.6, weight: .heavy, design: .rounded))
                                             .tracking(1.0)
@@ -1425,6 +1465,7 @@ struct NationDetailsDialog: View {
                                                         .font(.system(size: 10.2, weight: .bold, design: .rounded))
                                                         .foregroundColor(Theme.text)
                                                     TinyChip(text: u.role.uppercased(), color: Theme.amber)
+                                                    if u.outdated == true { TinyChip(text: "OLD WEAPONS", color: Theme.coral) }
                                                     if let eq = u.equipment, eq > 0 {
                                                         TinyChip(text: "\(formatMilitaryCount(eq)) \(u.movement == "Tank" ? "tanks" : (u.movement == "Aircraft" ? "aircraft" : (u.movement == "Ship" ? "ships" : "guns")))", color: Theme.cyan)
                                                     }
@@ -1444,6 +1485,11 @@ struct NationDetailsDialog: View {
                                                         .lineLimit(2)
                                                         .fixedSize(horizontal: false, vertical: true)
                                                 }
+                                                if let up = u.upkeepEach, let price = u.kitCost {
+                                                    Text("Upkeep \(goldText(up)) gold/day each, \(goldText(up * u.personnel)) in all · \(u.outdated == true ? "new weapons \(goldText(price)) gold each" : "a new soldier costs \(goldText(price)) gold to equip")")
+                                                        .font(.system(size: 8.6, weight: .semibold, design: .rounded)).monospacedDigit().foregroundColor(Theme.amber)
+                                                    if let kit = u.kit, !kit.isEmpty { Text(kit).font(.system(size: 8.2, weight: .medium, design: .rounded)).foregroundColor(Theme.faint).fixedSize(horizontal: false, vertical: true) }
+                                                }
                                             }
                                             .padding(6)
                                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1460,7 +1506,7 @@ struct NationDetailsDialog: View {
                                             .font(.system(size: 9.0, weight: .semibold, design: .rounded))
                                             .foregroundColor(Theme.amber)
                                             .fixedSize(horizontal: false, vertical: true)
-                                        Text("Every nation keeps a standing army; its size and units follow the era and researched military technology. Armed personnel carry the listed weapons; unarmed personnel are support, logistics and auxiliaries. Mounted, tank, aircraft and ship crews are counted separately above.")
+                                        Text("Every nation keeps a standing army of the unit types of its era. Soldiers are paid and maintained every day in peace (half as much again in war). A new soldier is taken on only when the treasury has bought the weapons, armour, horse or tank that go with the unit; the fallen and the retired have to be replaced the same way, units re-equip when a new era brings new arms, and unpaid soldiers leave. Armed personnel carry the listed weapons; unarmed personnel are support, logistics and auxiliaries. Mounted, tank, aircraft and ship crews are counted separately above.")
                                             .font(.system(size: 8.6, weight: .medium))
                                             .foregroundColor(Theme.faint)
                                             .lineSpacing(1.2)
@@ -2147,6 +2193,8 @@ struct WarSideCard: View {
     let battleTerrain: String
     let familiarTerrain: Bool
     let terrainBonus: Double
+    var shipsLost: Double = 0
+    var planesLost: Double = 0
 
     var body: some View {
         let col = nation.color.uiColor
@@ -2228,6 +2276,25 @@ struct WarSideCard: View {
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(0.04)))
 
             VStack(alignment: .leading, spacing: 2) {
+                Text("NAVY & AIR FORCE")
+                    .font(.system(size: 8.2, weight: .bold, design: .rounded))
+                    .tracking(1.1)
+                    .foregroundColor(Theme.faint)
+                let ships = (nation.navyShips ?? 0).rounded(), planes = (nation.warplanes ?? 0).rounded()
+                Text(ships + planes > 0 ? "\(formatCompactNumber(ships)) \(ships.rounded() == 1 ? "ship" : "ships") · \(formatCompactNumber(planes)) aircraft" : "None yet")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(ships + planes > 0 ? Theme.cyan : Theme.dim)
+                Text("Lost: \(formatCompactNumber(shipsLost.rounded())) \(shipsLost.rounded() == 1 ? "ship" : "ships") · \(formatCompactNumber(planesLost.rounded())) aircraft")
+                    .font(.system(size: 9.2, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(Theme.dim)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(0.04)))
+
+            VStack(alignment: .leading, spacing: 2) {
                 Text("MILITARY STRENGTH")
                     .font(.system(size: 8.2, weight: .bold, design: .rounded))
                     .tracking(1.1)
@@ -2281,7 +2348,8 @@ struct WarDetailsDialog: View {
             let atkShare = totalScore > 0 ? assess.attackerScore / totalScore : 0.5
             let leaderName: String? = assess.leader.flatMap { l in (l >= 0 && l < app.nations.count) ? app.nations[l].name : nil }
 
-            ModalCard(width: 640, height: 655) {
+            let sky = app.warSeaAirInfo(war)
+            ModalCard(width: 640, height: 745) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 9) {
                         Text("⚔")
@@ -2297,6 +2365,7 @@ struct WarDetailsDialog: View {
                                 .foregroundColor(Theme.dim)
                         }
                         Spacer(minLength: 0)
+                        WatchBattleButton(war: war.id, large: true).frame(width: 168)
                         ModalCloseButton { app.closeModal() }
                     }
 
@@ -2362,7 +2431,7 @@ struct WarDetailsDialog: View {
                                 .monospacedDigit()
                                 .foregroundColor(def?.color.uiColor ?? Theme.coral)
                         }
-                        Text("Winning is judged from current military strength, home-terrain familiarity on the battlefield (\(terrain.battleTerrain)) and the regions and cities each side has taken.")
+                        Text("Winning is judged from current military strength, home-terrain familiarity on the battlefield (\(terrain.battleTerrain)), command of the sea and sky, and the regions and cities each side has taken." + (sky.coastal && abs(sky.sea) > 0.05 ? " \((sky.sea > 0 ? atk : def)?.name ?? "") rules the sea." : "") + (abs(sky.air) > 0.05 ? " \((sky.air > 0 ? atk : def)?.name ?? "") rules the sky." : ""))
                             .font(.system(size: 8.8, weight: .medium))
                             .foregroundColor(Theme.faint)
                     }
@@ -2373,10 +2442,10 @@ struct WarDetailsDialog: View {
 
                     HStack(alignment: .top, spacing: 8) {
                         if let atk {
-                            WarSideCard(role: "ATTACKER", nation: atk, troops: troopsAtk, deaths: war.deathsAttacker ?? 0, militaryTech: techAtk, power: pAtk, regionsTaken: war.cellsTakenByAttacker, citiesTaken: war.citiesTakenByAttacker, isLeader: assess.leader == war.attacker, homeTerrain: terrain.attackerHomeTerrain, battleTerrain: terrain.battleTerrain, familiarTerrain: terrain.attackerFamiliar, terrainBonus: terrain.attackerBonus)
+                            WarSideCard(role: "ATTACKER", nation: atk, troops: troopsAtk, deaths: war.deathsAttacker ?? 0, militaryTech: techAtk, power: pAtk, regionsTaken: war.cellsTakenByAttacker, citiesTaken: war.citiesTakenByAttacker, isLeader: assess.leader == war.attacker, homeTerrain: terrain.attackerHomeTerrain, battleTerrain: terrain.battleTerrain, familiarTerrain: terrain.attackerFamiliar, terrainBonus: terrain.attackerBonus, shipsLost: war.shipsLostAttacker ?? 0, planesLost: war.planesLostAttacker ?? 0)
                         }
                         if let def {
-                            WarSideCard(role: "DEFENDER", nation: def, troops: troopsDef, deaths: war.deathsDefender ?? 0, militaryTech: techDef, power: pDef, regionsTaken: war.cellsTakenByDefender, citiesTaken: war.citiesTakenByDefender, isLeader: assess.leader == war.defender, homeTerrain: terrain.defenderHomeTerrain, battleTerrain: terrain.battleTerrain, familiarTerrain: terrain.defenderFamiliar, terrainBonus: terrain.defenderBonus)
+                            WarSideCard(role: "DEFENDER", nation: def, troops: troopsDef, deaths: war.deathsDefender ?? 0, militaryTech: techDef, power: pDef, regionsTaken: war.cellsTakenByDefender, citiesTaken: war.citiesTakenByDefender, isLeader: assess.leader == war.defender, homeTerrain: terrain.defenderHomeTerrain, battleTerrain: terrain.battleTerrain, familiarTerrain: terrain.defenderFamiliar, terrainBonus: terrain.defenderBonus, shipsLost: war.shipsLostDefender ?? 0, planesLost: war.planesLostDefender ?? 0)
                         }
                     }
                     .padding(.top, 10)

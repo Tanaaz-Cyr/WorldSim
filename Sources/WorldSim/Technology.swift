@@ -120,6 +120,9 @@ struct Technology {
     let cost: Double
     let prereqs: [Int]
     let effects: TechEffects
+
+    /// What the technology makes possible besides its bonuses.
+    var opens: String? { index == TechTree.marketSquares ? "Opens markets in villages, towns and cities" : nil }
 }
 
 enum TechTree {
@@ -140,6 +143,42 @@ enum TechTree {
         "Orbital Age"
     ]
     static let tiersPerCategory = 4
+
+    /// Calendar year (negative = BC) in which each era opened on Earth, plus the
+    /// end of the last one. Research is paced against these dates. The Stone Age
+    /// is half over when the calendar begins in 3000 BC.
+    static let eraStartYears: [Double] = [
+        -3400, -2600, -1200, -500, 500, 1000, 1400, 1550, 1700, 1800, 1880, 1940, 1980, 2020, 2100
+    ]
+
+    /// How sharply research slows per era of lead over the calendar, and the
+    /// most it can ever slow down.
+    static let leadSteepness = 20.0
+    static let maxLeadSlowdown = 300.0
+
+    /// Position of a calendar year on the era scale: 3.0 is the opening of the
+    /// Classical Age, 3.5 half-way through it.
+    static func eraPosition(ofYear year: Double) -> Double {
+        guard year > eraStartYears[0] else { return 0 }
+        for era in 0..<eras.count where year < eraStartYears[era + 1] {
+            return Double(era) + (year - eraStartYears[era]) / (eraStartYears[era + 1] - eraStartYears[era])
+        }
+        return Double(eras.count)
+    }
+
+    /// Position of a technology on the same scale: its four tiers are spread
+    /// evenly through its era.
+    static func eraPosition(of tech: Technology) -> Double {
+        Double(tech.era) + Double(tech.tier) / Double(tiersPerCategory)
+    }
+
+    /// How many times slower a technology is to research because the world is not
+    /// ready for it: 1 from its historical date onward, rising exponentially the
+    /// further ahead of that date a people reaches for it.
+    static func leadSlowdown(for tech: Technology, year: Double) -> Double {
+        let lead = eraPosition(of: tech) - eraPosition(ofYear: year)
+        return lead <= 0 ? 1 : min(maxLeadSlowdown, exp(leadSteepness * lead))
+    }
 
     /// Base technology names indexed by [era][category], each expanded into four
     /// progressively advanced tiers, giving 14 × 10 × 4 = 560 technologies.
@@ -206,6 +245,9 @@ enum TechTree {
     }
 
     static var count: Int { technologies.count }
+
+    /// The technology that opens markets: no settlement holds one before its nation knows it.
+    static let marketSquares = technologies.first { $0.name == "Market Squares" }!.index
 
     private static func buildTree() -> [Technology] {
         var out: [Technology] = []

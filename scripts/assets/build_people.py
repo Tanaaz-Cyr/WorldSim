@@ -16,6 +16,7 @@ AVATARS = sys.argv[3:]
 FPS = 15.0
 CLIPS = [("Walk", "walk_neutral_01", 0), ("Stroll", "walk_stroll_01", 0), ("Idle", "idle_neutral_01", 90),
          ("Look", "idle_look_around_01", 90), ("Talk", "gestic_talk_neutral_01", 120), ("Sit", "sit_chair_idle_neutral_01", 60)]
+PLAY = [("Run", "run_slow_01", 0), ("Cheer", "cheer_01", 75)]      # children only
 # Blender (Z up, facing -Y) -> WorldSim (Y up, facing +Z)
 C = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], float)
 Ci = np.linalg.inv(C)
@@ -24,7 +25,10 @@ Ci = np.linalg.inv(C)
 def load(path):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.fbx(filepath=path)
-    return next(o for o in bpy.data.objects if o.type == 'ARMATURE')
+    arm = next(o for o in bpy.data.objects if o.type == 'ARMATURE')
+    for b in arm.data.bones:      # the children's skeleton is the adults' under another name
+        if b.name.startswith('Bip02 '): b.name = 'Bip01 ' + b.name[6:]
+    return arm
 
 
 def clip_data(path, limit):
@@ -115,7 +119,7 @@ def build(name, clips):
     order = bones
     palettes, meta = [], []
     total = 0
-    for cname, _, limit in CLIPS:
+    for cname, _, limit in CLIPS + (PLAY if 'Child' in name else []):
         frames, n, seconds = clips[(gender, cname)]
         ref_leg = clips[(gender, '_leg')]
         sc = leg / ref_leg
@@ -221,6 +225,8 @@ clips = {}
 for g in sorted({'f' if 'Female' in a else 'm' for a in AVATARS}):
     for cname, f, limit in CLIPS:
         clips[(g, cname)] = clip_data(f"{SRC}/anim/{g}_{f}.max.fbx", limit)
+    for cname, f, limit in PLAY if any('Child' in a for a in AVATARS) else []:
+        clips[(g, cname)] = clip_data(f"{SRC}/anim/m_{f}.max.fbx", limit)
     arm = load(f"{SRC}/anim/{g}_walk_neutral_01.max.fbx")
     clips[(g, '_leg')] = sum((arm.data.bones[f'Bip01 L {b}'].parent.matrix_local.inverted() @ arm.data.bones[f'Bip01 L {b}'].matrix_local).to_translation().length for b in ('Calf', 'Foot'))
 for a in AVATARS: build(a, clips)

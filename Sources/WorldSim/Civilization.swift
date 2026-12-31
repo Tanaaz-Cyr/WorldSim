@@ -459,6 +459,8 @@ struct GovernmentBudget: Codable, Equatable {
     var cityMaintenance: Double = 0
     var infrastructure = InfrastructureExpenses()
     var militaryMaintenance: Double = 0
+    /// Weapons and armour for recruits, re-equipment, ships and aircraft.
+    var militaryPurchases: Double = 0
     var administration: Double = 0
     var education: Double = 0
     var healthCare: Double = 0
@@ -471,7 +473,7 @@ struct GovernmentBudget: Codable, Equatable {
     var netBalance: Double = 0
     var totalIncome: Double { taxIncome + goldMining + resourceTrade + manufacturingTrade }
     var totalExpenses: Double {
-        cityMaintenance + infrastructure.total + militaryMaintenance + administration
+        cityMaintenance + infrastructure.total + militaryMaintenance + militaryPurchases + administration
             + education + healthCare + religionCulture + lawOrder + welfare + scienceResearch
             + facilityConstruction
     }
@@ -479,7 +481,7 @@ struct GovernmentBudget: Codable, Equatable {
     init(taxIncome: Double = 0, goldMining: Double = 0, resourceTrade: Double = 0,
          manufacturingTrade: Double = 0, cityMaintenance: Double = 0,
          infrastructure: InfrastructureExpenses = InfrastructureExpenses(),
-         militaryMaintenance: Double = 0, administration: Double = 0,
+         militaryMaintenance: Double = 0, militaryPurchases: Double = 0, administration: Double = 0,
          education: Double = 0, healthCare: Double = 0, religionCulture: Double = 0,
          lawOrder: Double = 0, welfare: Double = 0, scienceResearch: Double = 0,
          facilityConstruction: Double = 0, netBalance: Double = 0) {
@@ -490,6 +492,7 @@ struct GovernmentBudget: Codable, Equatable {
         self.cityMaintenance = cityMaintenance
         self.infrastructure = infrastructure
         self.militaryMaintenance = militaryMaintenance
+        self.militaryPurchases = militaryPurchases
         self.administration = administration
         self.education = education
         self.healthCare = healthCare
@@ -503,7 +506,7 @@ struct GovernmentBudget: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case taxIncome, goldMining, resourceTrade, manufacturingTrade, cityMaintenance,
-             infrastructure, militaryMaintenance, administration, education, healthCare,
+             infrastructure, militaryMaintenance, militaryPurchases, administration, education, healthCare,
              religionCulture, lawOrder, welfare, scienceResearch, facilityConstruction, netBalance
     }
 
@@ -518,6 +521,7 @@ struct GovernmentBudget: Codable, Equatable {
         cityMaintenance = try c.decodeIfPresent(Double.self, forKey: .cityMaintenance) ?? 0
         infrastructure = try c.decodeIfPresent(InfrastructureExpenses.self, forKey: .infrastructure) ?? InfrastructureExpenses()
         militaryMaintenance = try c.decodeIfPresent(Double.self, forKey: .militaryMaintenance) ?? 0
+        militaryPurchases = try c.decodeIfPresent(Double.self, forKey: .militaryPurchases) ?? 0
         administration = try c.decodeIfPresent(Double.self, forKey: .administration) ?? 0
         education = try c.decodeIfPresent(Double.self, forKey: .education) ?? 0
         healthCare = try c.decodeIfPresent(Double.self, forKey: .healthCare) ?? 0
@@ -540,7 +544,13 @@ struct MilitaryUnit: Codable, Equatable, Identifiable {
     var weapons: String
     var movement: String
     var equipment: Double? = nil
-    var id: String { name }
+    /// Gold a day to keep one soldier, gold to equip a new one and what that buys;
+    /// `outdated` marks a unit still waiting for the weapons of the present era.
+    var upkeepEach: Double? = nil
+    var kitCost: Double? = nil
+    var kit: String? = nil
+    var outdated: Bool? = nil
+    var id: String { outdated == true ? name + " (old)" : name }
 }
 
 /// Detailed standing military of a nation, recomputed from its era, research,
@@ -616,8 +626,21 @@ struct Nation: Codable, Identifiable {
     /// Professional standing army size (soldiers) and its daily gold cost.
     var standingArmy: Double? = nil
     var standingArmyCost: Double? = nil
+    /// The units it is made of, each bought and equipped by the state, and their books.
+    var armyUnits: [ArmyUnit]? = nil
+    var armyLedger: ArmyLedger? = nil
     /// Detailed military organisation: units, weapons, personnel, mounted/armour/air/naval.
     var military: MilitaryDetails? = nil
+    /// Navy and Air Force: ships and aircraft in service (nil until the nation has
+    /// the technology, and for the navy a coast), the day each branch was founded
+    /// and the technology level it was last built to.
+    var navyShips: Double? = nil
+    var warplanes: Double? = nil
+    var navyFoundedDay: Double? = nil
+    var airForceFoundedDay: Double? = nil
+    var navyLevelBuilt: Int? = nil
+    var airLevelBuilt: Int? = nil
+    var hasCoast: Bool? = nil
     /// AI-chosen policy spending rates (share of daily GDP); nil = legacy baseline.
     var spendingPolicy: SpendingPolicy? = nil
     /// Effective funding multipliers from the current spending policy.
@@ -818,6 +841,11 @@ struct CivWar: Codable, Identifiable {
     var deathsDefender: Double? = nil
     /// Brief reason why the war / battle happened and why the peoples fight.
     var cause: String? = nil
+    /// Ships sunk and aircraft shot down on each side so far.
+    var shipsLostAttacker: Double? = nil
+    var shipsLostDefender: Double? = nil
+    var planesLostAttacker: Double? = nil
+    var planesLostDefender: Double? = nil
 }
 
 /// Terrain familiarity for one battle: the battlefield's land type, the land type
@@ -1365,6 +1393,9 @@ final class CivilizationSimulation {
         elapsedDays
     }
 
+    /// Calendar year as a number, negative for BC.
+    private func civYear() -> Double { elapsedDays / 365.2425 - 3000.0 }
+
     /// Civil days elapsed since the 3000 BC start.
     var elapsedDayCount: Double { elapsedDays }
 
@@ -1605,15 +1636,20 @@ final class CivilizationSimulation {
 
     // MARK: Tech / attributes helpers
 
+    /// The available technology that would be finished soonest: the cheapest one
+    /// once the slowdown for being ahead of its time is counted.
     private func autoPickAvailable(_ nation: inout Nation) -> Int? {
         var best: Int? = nil
         var bestCost = Double.greatestFiniteMagnitude
+        let year = civYear()
         for tech in TechTree.technologies {
             if nation.researched[tech.index] { continue }
             var ok = true
             for p in tech.prereqs where !nation.researched[p] { ok = false; break }
-            if ok && tech.cost < bestCost {
-                bestCost = tech.cost
+            guard ok else { continue }
+            let cost = tech.cost * TechTree.leadSlowdown(for: tech, year: year)
+            if cost < bestCost {
+                bestCost = cost
                 best = tech.index
             }
         }
@@ -1790,7 +1826,7 @@ final class CivilizationSimulation {
         let army = standingArmy(for: n)
         let cost = standingArmyDailyCost(for: n)
         let warF = atWar ? 1.5 : 1.0
-        let milSpend = army * cost * n.government.militaryMult * warF
+        let milSpend = army * cost * n.government.militaryMult * warF / (1 - armyPurchaseShare)      // keep it, and buy what it needs
         var p = SpendingPolicy()
         p.military = max(0.0004, milSpend / max(dailyGDP, 1e-6))
         p.administration = baselineAdministrationRate(for: n, cityCount: cityCount)
@@ -1896,10 +1932,13 @@ final class CivilizationSimulation {
     private func researchRate(_ n: Nation) -> Double {
         let a = n.attributes
         let people = max(n.population, 1.0)
-        let popFactor = pow(people / 300.0, 0.45)
+        // Beyond a million people extra numbers add little: half as much again
+        // for every tenfold.
+        let popFactor = pow(min(people, 1_000_000.0) / 300.0, 0.45)
+            * (1.0 + 0.5 * log10(max(people, 1_000_000.0) / 1_000_000.0))
         let growth = n.annualGrowth ?? 0.0
         let growthFactor = 0.78 + 0.22 * clampd(growth / 0.008, 0.0, 1.6)
-        let communication = pow(max(1.0, 1.0 + n.bonuses.communication), 0.30)
+        let communication = pow(max(1.0, 1.0 + n.bonuses.communication), 0.80)
         let lit = n.literacyRate ?? CivilizationSimulation.literacy(for: n)
         let education = 0.85 + 0.55 * lit
         let unis = Double(n.universities ?? 0)
@@ -2142,7 +2181,7 @@ final class CivilizationSimulation {
         let morale = 0.6 + 0.4 * clampd(n.happiness / 75.0, 0, 1.2)
         let warCount = wars.filter { $0.attacker == index || $0.defender == index }.count
         let wear = 1.0 / (1.0 + 0.10 * Double(max(0, warCount - 1)))
-        return pow(max(n.population, 40), 0.62) * attr * tech * gov * econ * morale * wear
+        return pow(max(n.population, 40), 0.62) * attr * tech * gov * econ * morale * wear * Self.seaAirPowerFactor(n) * Self.armyPowerFactor(n)
     }
 
     /// Human-paced outward settlement, in regions per day.
@@ -2294,6 +2333,8 @@ final class CivilizationSimulation {
 
     /// Base technology names that unlock city infrastructure upkeep.
     private static let infrastructureBaseNames: [String] = [
+        "Maritime Trade", "Compass Routing", "Ship of the Line", "Bessemer Converters", "Alloy Steels",
+        "Mechanized Divisions", "Precision Strikes", "Orbital Defense", "Jet Aviation",
         "Trails", "Road Networks", "Paved Highways", "Automobiles", "High-Speed Rail", "Maglev Networks",
         "Aqueducts", "Public Health", "Reinforced Concrete",
         "Coal Power", "Power Grids", "Nuclear Fission", "Solar Power", "Fusion Power",
@@ -2312,10 +2353,14 @@ final class CivilizationSimulation {
         return map
     }()
 
-    private static func hasBaseTech(_ base: String, researched: [Bool]) -> Bool {
+    static func hasBaseTech(_ base: String, researched: [Bool]) -> Bool {
         guard let indices = infrastructureTechIndices[base] else { return false }
         for idx in indices where idx < researched.count && researched[idx] { return true }
         return false
+    }
+    /// How many of a base technology's four tiers are known.
+    static func baseTechTier(_ base: String, researched: [Bool]) -> Int {
+        (infrastructureTechIndices[base] ?? []).filter { $0 < researched.count && researched[$0] }.count
     }
 
     private static func infrastructureLevels(for n: Nation) -> InfrastructureLevels {
@@ -2616,7 +2661,7 @@ final class CivilizationSimulation {
         return 0.18 + 0.09 * era + 0.05 * min(n.bonuses.military, 6.0) + 0.0008 * research
     }
 
-    private struct MilitaryTemplate {
+    struct MilitaryTemplate {
         let name: String
         let role: String
         let share: Double
@@ -2626,7 +2671,7 @@ final class CivilizationSimulation {
     }
 
     /// Era-appropriate military roster templates (shares of the standing army).
-    private static func militaryTemplates(for era: Int) -> [MilitaryTemplate] {
+    static func militaryTemplates(for era: Int) -> [MilitaryTemplate] {
         switch era {
         case 0:
             return [
@@ -2745,21 +2790,23 @@ final class CivilizationSimulation {
     /// research, standing army and shipping capability.
     static func militaryDetails(for n: Nation) -> MilitaryDetails {
         let era = min(max(n.era, 0), TechTree.eras.count - 1)
-        let shipping = max(0, n.shippingLevel ?? Self.shippingLevel(forResearched: n.researched))
-        var templates = militaryTemplates(for: era)
-        if shipping < 1 {
-            let landOnly = templates.filter { $0.movement != "Ship" }
-            if !landOnly.isEmpty { templates = landOnly }
+        let roster = armyRoster(for: n), units = n.armyUnits ?? foundingArmy(for: n)
+        // The roster of the era first, then units that still carry older weapons.
+        func mine(_ e: ArmyRosterEntry) -> Double { units.first { $0.name == e.name && $0.grade == e.grade }?.soldiers ?? 0 }
+        var templates = roster.map { (t: $0, soldiers: mine($0), old: false) }
+        for u in units where u.soldiers >= 0.05 && !roster.contains(where: { $0.name == u.name && $0.grade == u.grade }) {
+            guard let now = roster.first(where: { $0.role == u.role }) ?? roster.first(where: { $0.movement == u.movement }) ?? roster.first else { continue }
+            var e = now; e.name = u.name; e.role = u.role; e.movement = u.movement; e.grade = u.grade
+            let sea = u.role == "Navy", sky = u.role == "Air Force", list = sea ? SeaAir.naval : SeaAir.air
+            if sea || sky { e.weapons = list[min(max(u.grade, 0), list.count - 1)].weapons } else if let t = militaryTemplates(for: u.grade).first(where: { $0.name == u.name }) { e.weapons = t.weapons; e.armed = t.armed }
+            e.kit = now.kit * 0.6; e.items = []; templates.append((t: e, soldiers: u.soldiers, old: true))
         }
-        let totalShare = max(0.0001, templates.reduce(0.0) { $0 + $1.share })
-        let army = max(2.0, n.standingArmy ?? Self.standingArmy(for: n))
+        let army = units.reduce(0.0) { $0 + $1.soldiers }
         var details = MilitaryDetails()
         details.eraName = TechTree.eraName(era)
         details.personnel = army
         var weaponSet = Set<String>()
-        for t in templates {
-            let share = t.share / totalShare
-            let personnel = army * share
+        for (t, personnel, old) in templates {
             let armed = personnel * t.armed
             var equipment: Double? = nil
             switch t.movement {
@@ -2772,12 +2819,12 @@ final class CivilizationSimulation {
                 equipment = vehicles
             case "Aircraft":
                 details.inAircraft += personnel
-                let craft = max(1.0, (personnel / 2.0).rounded())
+                let craft = old ? 0 : (n.warplanes ?? 0).rounded()
                 details.aircraft += craft
                 equipment = craft
             case "Ship":
                 details.inShips += personnel
-                let hulls = max(1.0, (personnel / (era >= 10 ? 90.0 : 45.0)).rounded())
+                let hulls = old ? 0 : (n.navyShips ?? 0).rounded()
                 details.ships += hulls
                 equipment = hulls
             default:
@@ -2790,7 +2837,8 @@ final class CivilizationSimulation {
             }
             details.armedPersonnel += armed
             for w in t.weapons { weaponSet.insert(w) }
-            details.units.append(MilitaryUnit(name: t.name, role: t.role, personnel: personnel, armed: armed, weapons: t.weapons.joined(separator: ", "), movement: t.movement, equipment: equipment))
+            details.units.append(MilitaryUnit(name: t.name, role: t.role, personnel: personnel, armed: armed, weapons: t.weapons.joined(separator: ", "), movement: t.movement, equipment: equipment,
+                                              upkeepEach: t.upkeep, kitCost: t.kit, kit: t.items.map { "\($0.name) \(goldText($0.cost))" }.joined(separator: " · "), outdated: old ? true : nil))
         }
         details.unarmedPersonnel = max(0.0, details.personnel - details.armedPersonnel)
         details.weapons = weaponSet.sorted()
@@ -2804,6 +2852,8 @@ final class CivilizationSimulation {
         let standing = n.standingArmy ?? Self.standingArmy(for: n)
         return 80.0 + c.population * 0.16 + min(n.bonuses.military, 6.0) * 45.0
             + n.attributes.strength * 80.0 + walls * 120.0 + standing * 0.35
+            + 70.0 * Double(airForceLevel(of: n)) * airReadiness(of: n)
+            + ((c.facilities?.docks ?? 0) > 0 ? 50.0 * Double(navyLevel(of: n)) * navyReadiness(of: n) : 0)
     }
 
     /// Daily gold cost for one city's infrastructure: footpaths (Trails),
@@ -3076,7 +3126,7 @@ final class CivilizationSimulation {
         if n.bonuses.administration > 0.25 { b.append("Record Hall") }
         if n.bonuses.research > 0.3 { b.append("House of Learning") }
         if n.bonuses.military > 0.3 { b.append("Watchtower") }
-        if n.bonuses.economy > 0.28 { b.append("Market") }
+        if Self.knowsMarkets(n) { b.append("Market") }
         if n.bonuses.health > 0.25 { b.append("Healing House") }
         if n.bonuses.happiness > 0.25 { b.append("Temple") }
         if n.bonuses.stability > 0.3 { b.append("Courthouse") }
@@ -4007,18 +4057,21 @@ final class CivilizationSimulation {
             // Research. Points earned over a long step carry through as many
             // projects as they can pay for (year speed delivers many days per frame);
             // at ordinary speeds this is a single project at most.
+            // Work on a technology ahead of its historical date is slowed down, so
+            // the step is spent as days rather than points.
             let rate = researchRate(n)
-            n.researchPerDay = rate
+            let year = civYear()
             if n.currentTech == nil {
                 n.currentTech = autoPickAvailable(&n)
             }
-            var remaining = rate * dtDays
+            var remainingDays = dtDays
             var guardCount = 0
             while guardCount < 64, let cur = n.currentTech, cur >= 0, cur < TechTree.count, !n.researched[cur] {
                 let tech = TechTree.technologies[cur]
-                let inv = Double(n.invested[cur]) + remaining
+                let pace = rate / TechTree.leadSlowdown(for: tech, year: year)
+                let inv = Double(n.invested[cur]) + pace * remainingDays
                 if inv >= tech.cost {
-                    remaining = inv - tech.cost
+                    remainingDays = pace > 0 ? min(remainingDays, (inv - tech.cost) / pace) : 0
                     n.researched[cur] = true
                     n.invested[cur] = Float(tech.cost)
                     n.researchedCount += 1
@@ -4034,10 +4087,12 @@ final class CivilizationSimulation {
                     guardCount += 1
                 } else {
                     n.invested[cur] = Float(inv)
-                    remaining = 0
                     break
                 }
             }
+            // The output shown is what actually reaches the current project.
+            let slowdown = n.currentTech.flatMap { TechTree.tech($0) }.map { TechTree.leadSlowdown(for: $0, year: year) } ?? 1
+            n.researchPerDay = rate / slowdown
 
             // Shipping: the highest shipping milestone the nation has researched.
             n.shippingLevel = Self.shippingLevel(forResearched: n.researched)
@@ -4070,17 +4125,15 @@ final class CivilizationSimulation {
             let resourceTrade = i < lastResourceTradeBalance.count ? lastResourceTradeBalance[i] : 0.0
             let manufacturingTrade = i < lastManufacturingBalance.count ? lastManufacturingBalance[i] : 0.0
             let infra = infraTotal[i]
-            // Standing army: every nation keeps its own professional soldiers.
-            // The AI decides military spending; more money buys a larger army
-            // (and the cost per soldier rises with era and research level).
-            let soldierCost = Self.standingArmyDailyCost(for: n)
-            let warFactor = atWarNow ? 1.5 : 1.0
-            let unitCost = max(0.0001, soldierCost * n.government.militaryMult * warFactor)
-            let milBudget = dailyGDP * clampd(policy.military, 0.0, 0.25)
-            let standing = max(2.0, milBudget / unitCost)
-            let military = standing * unitCost
-            n.standingArmy = standing
-            n.standingArmyCost = military
+            // Standing army: every nation keeps its own professional soldiers in the
+            // unit types of its era. Their pay and upkeep is owed whatever the budget
+            // says; what the military budget has left buys weapons and armour for
+            // recruits, new weapons for old units, and ships and aircraft.
+            let roster = Self.armyRoster(for: n), armyUnits = n.armyUnits ?? Self.foundingArmy(for: n)
+            let armyScale = n.government.militaryMult * (atWarNow ? 1.5 : 1.0)
+            let armyKeep = Self.armyUpkeep(armyUnits, roster: roster, scale: armyScale)
+            let orders = Self.armyOrders(for: n, units: armyUnits, roster: roster, budget: dailyGDP * clampd(policy.military, 0.0, 0.25),
+                                         scale: armyScale, atWar: atWarNow, dtDays: dtDays)
             // Policy spending: the AI chooses each share of GDP; the actual
             // expense is paid from the treasury and linked to outcomes.
             let admin = dailyGDP * clampd(policy.administration, 0.0, 0.25)
@@ -4090,12 +4143,13 @@ final class CivilizationSimulation {
             let law = dailyGDP * clampd(policy.lawOrder, 0.0, 0.25)
             let welfare = dailyGDP * clampd(policy.welfare, 0.0, 0.25)
             let science = dailyGDP * clampd(policy.science, 0.0, 0.25)
-            let policyPlanned = military + admin + education + healthCare + culture + law + welfare + science
+            let policyPlanned = admin + education + healthCare + culture + law + welfare + science
 
             // Every payment must actually come from the treasury. Income arrives
             // over this step; only what is in the treasury can be spent. Priority:
-            // city maintenance, then facility upkeep, then policy spending, then
-            // new construction from whatever surplus remains.
+            // city maintenance, then facility upkeep, then the soldiers' pay, then
+            // policy spending with new weapons and armour, then new construction from
+            // whatever surplus remains.
             let tradeBalance = (resourceTrade + manufacturingTrade + goldIncome) * dtDays
             var availableGold = max(0.0, n.treasury + taxIncome * dtDays + tradeBalance)
 
@@ -4108,10 +4162,18 @@ final class CivilizationSimulation {
             availableGold -= infraPaid
             let infraPayRatio = infra.total > 0.000001 ? clampd(infraPaid / infraAsked, 0, 1) : 1.0
 
-            let policyAsked = policyPlanned * dtDays
+            let armyPaid = min(availableGold, armyKeep * dtDays), armyPay = armyKeep * dtDays > 1e-9 ? clampd(armyPaid / (armyKeep * dtDays), 0, 1) : 1.0
+            availableGold -= armyPaid
+
+            // Weapons and armour are one policy among the others: short of gold, all are
+            // cut alike. Nobody is taken on while the men already serving go unpaid.
+            let armsPlanned = armyPay > 0.985 ? orders.cost / max(dtDays, 1e-6) : 0
+            let policyAsked = (policyPlanned + armsPlanned) * dtDays
             let policyPaid = min(availableGold, policyAsked)
             availableGold -= policyPaid
-            let policyPayRatio = policyPlanned > 0.000001 ? clampd(policyPaid / policyAsked, 0, 1) : 1.0
+            let policyPayRatio = policyAsked > 0.000001 ? clampd(policyPaid / policyAsked, 0, 1) : 1.0
+
+            let armsBought = armsPlanned > 0 ? policyPayRatio : 0, armsPaid = orders.cost * armsBought
 
             // Unpaid upkeep closes facilities and slows services; paid upkeep
             // clears disrepair. Surplus treasury is invested in new facilities
@@ -4169,15 +4231,15 @@ final class CivilizationSimulation {
             let maintActual = dtDays > 0 ? maintPaid / dtDays : 0
             let infraActualScale = infra.total > 0.000001 && dtDays > 0 ? infraPaid / (infra.total * dtDays) : 1.0
             let infraActual = infra.scaled(by: clampd(infraActualScale, 0, 1))
-            let policyActualScale = policyPlanned > 0.000001 && dtDays > 0 ? policyPaid / (policyPlanned * dtDays) : 1.0
+            let policyActualScale = policyPayRatio
             let pScale = clampd(policyActualScale, 0, 1)
             let facilityConstructionPerDay = dtDays > 0 ? constructionSpent / dtDays : 0
-            let paidPerDay = dtDays > 0 ? (maintPaid + infraPaid + policyPaid + constructionSpent) / dtDays : 0
+            let paidPerDay = dtDays > 0 ? (maintPaid + infraPaid + armyPaid + policyPaid + constructionSpent) / dtDays : 0
             let netBalance = taxIncome + goldIncome + resourceTrade + manufacturingTrade - paidPerDay
             n.cityMaintenance = maintActual
             // Policy outcomes only work to the extent the treasury actually paid;
             // hoarded money buys no schools, hospitals or services.
-            let payEffect = clampd(policyPlanned > 0.000001 ? policyPayRatio : 1.0, 0.10, 1.0)
+            let payEffect = clampd(policyPayRatio, 0.10, 1.0)
             let effEduFund = eduFund * (0.25 + 0.75 * payEffect)
             let effHealthFund = healthFund * (0.25 + 0.75 * payEffect)
             n.spendingEffects = SpendingEffects(education: effEduFund, health: effHealthFund,
@@ -4228,7 +4290,8 @@ final class CivilizationSimulation {
                 manufacturingTrade: manufacturingTrade,
                 cityMaintenance: maintActual,
                 infrastructure: infraActual,
-                militaryMaintenance: military * pScale,
+                militaryMaintenance: armyKeep * armyPay,
+                militaryPurchases: armsPaid / max(dtDays, 1e-6),
                 administration: admin * pScale,
                 education: education * pScale,
                 healthCare: healthCare * pScale,
@@ -4239,6 +4302,7 @@ final class CivilizationSimulation {
                 facilityConstruction: facilityConstructionPerDay,
                 netBalance: netBalance
             )
+            Self.runArmy(&n, units: armyUnits, roster: roster, orders: orders, upkeep: armyKeep, paid: armyPay, bought: armsBought, atWar: atWarNow, dtDays: dtDays)
             n.military = Self.militaryDetails(for: n)
 
             // Happiness and stability drift toward their targets.
@@ -4318,6 +4382,7 @@ final class CivilizationSimulation {
         absorbTowns()
 
         // Diplomacy and warfare.
+        updateNavyAndAirForce(dtDays: dtDays, ports: computePortCellsIfNeeded(alive: nations.map { $0.isFounded && $0.isAlive }, weather: w))
         updateWars(dtDays: dtDays, weather: w)
 
         // People move to neighbouring nations with better food conditions.
@@ -5293,6 +5358,78 @@ final class CivilizationSimulation {
 
     // MARK: Food and weather
 
+    /// What a piece of land grows: temperature and water pick the harvest, and later crops wait for
+    /// farming knowledge. The food basket and the fields drawn around a settlement both use this rule.
+    @inline(__always)
+    private static func cropMix(_ bio: Biome, temp: Float, water effWet: Float, agri a: Int, thin: Bool, _ add: (Int, Float) -> Void) {
+        if bio == .desert {
+            // River valleys in the desert: barley, wheat, dates and figs.
+            add(1, 0.85); add(0, 0.75); add(13, 0.80); add(14, 0.60)
+            add(9, 0.40); add(5, 0.35); add(10, 0.30)
+            if a >= 4 { add(12, 0.35); add(11, 0.30) }
+        } else if temp < 2.5 {
+            // Frost lands can still farm hardy crops.
+            add(3, 0.60); add(15, 0.50)
+            if a >= 6 { add(16, 0.40); add(2, 0.30) }
+        } else if temp < 9.0 {
+            add(1, 0.60); add(2, 0.50); add(3, 0.40)
+            if a >= 6 { add(15, 0.40) }
+            if a >= 10 { add(16, 0.45) }
+            if thin { add(3, 0.25) }
+        } else if temp < 15.0 {
+            add(0, 0.70); add(1, 0.50); add(2, 0.30); add(8, 0.35); add(7, 0.30); add(10, 0.25)
+            if effWet > 0.55 { add(3, 0.30) }
+            if effWet < 0.40 { add(9, 0.30); add(11, 0.25) }
+        } else if temp < 22.0 {
+            add(0, 0.70); add(1, 0.45); add(11, 0.35); add(12, 0.35); add(7, 0.30); add(9, 0.30); add(14, 0.20)
+            if effWet > 0.58 { add(23, 0.35); add(10, 0.20) }
+            if effWet < 0.35 { add(11, 0.25); add(9, 0.20) }
+        } else {
+            if effWet > 0.48 {
+                if a >= 8 { add(6, 0.70) } else { add(4, 0.50) }
+                add(4, 0.40); add(19, 0.30)
+                add(18, 0.30)
+                if a >= 12 { add(20, 0.25) }
+                if a >= 14 { add(22, 0.30) }
+                if a >= 10 { add(17, 0.30) }
+            } else {
+                add(5, 0.60); add(4, 0.50); add(13, 0.40); add(9, 0.30)
+                if a >= 10 { add(17, 0.25) }
+            }
+        }
+    }
+
+    /// Farming is discovered with the first Agriculture technology beyond the Foraging every nation starts with.
+    static func knowsFarming(_ n: Nation) -> Bool { n.agriTech >= 2 }
+
+    /// The crops of one spot, most important first, from its lasting climate rather than today's weather.
+    static func localCrops(biome: Biome, temp: Float, moisture: Float, rain: Float, river: Float, irrigation: Float, agri: Int) -> [CityCrop] {
+        if [.ocean, .seaIce, .iceCap].contains(biome) || (biome == .desert && river <= 0.25) { return [] }
+        var wet = max(moisture, min(1, 0.25 + rain * 1.15 + irrigation * 0.38))
+        if river > 0.25 { wet = max(wet, min(1, 0.30 + 0.45 * river)) }
+        var w = [Float](repeating: 0, count: cropNames.count)
+        cropMix(biome, temp: temp, water: wet, agri: agri, thin: false) { w[$0] += $1 }
+        let ranked = w.indices.filter { w[$0] > 0 }.sorted { w[$0] != w[$1] ? w[$0] > w[$1] : $0 < $1 }.prefix(6)
+        return ranked.map { CityCrop(name: cropNames[$0], share: w[$0]) }
+    }
+
+    /// Markets open with the Market Squares technology.
+    static func knowsMarkets(_ n: Nation) -> Bool { n.researched.indices.contains(TechTree.marketSquares) && n.researched[TechTree.marketSquares] }
+    func cityHasMarket(id: UUID) -> Bool {
+        guard let ci = cityIndex(id: id), nations.indices.contains(cities[ci].ownerIndex) else { return false }
+        return Self.knowsMarkets(nations[cities[ci].ownerIndex])
+    }
+
+    /// The fields of a city: nothing until its nation has discovered farming, then what grows right there.
+    func cityFarming(id: UUID) -> (known: Bool, crops: [CityCrop]) {
+        guard let ci = cityIndex(id: id), let w = weather else { return (false, []) }
+        let c = cities[ci], i = c.cellIndex
+        guard c.ownerIndex >= 0, c.ownerIndex < nations.count, i >= 0, i < N else { return (false, []) }
+        let n = nations[c.ownerIndex]; guard Self.knowsFarming(n) else { return (false, []) }
+        return (true, Self.localCrops(biome: Biome(rawValue: w.biome[i]) ?? .grassland, temp: w.terrainTemp[i], moisture: w.moisture[i], rain: w.terrainRain[i],
+                                      river: w.river[i], irrigation: Float(min(n.bonuses.irrigation, 1.8)), agri: n.agriTech))
+    }
+
     /// Food is produced from the land where the people actually live:
     ///  - crops on farmland, which needs rain or a river — a desert can only be
     ///    farmed along a river, while frost lands can still grow hardy crops;
@@ -5390,41 +5527,7 @@ final class CivilizationSimulation {
             if cropYield > 0.015 {
                 let wgt = cropYield + 0.008
                 func add(_ crop: Int, _ f: Float) { weights[off + crop] += wgt * f }
-                if bio == .desert {
-                    // River valleys in the desert: barley, wheat, dates and figs.
-                    add(1, 0.85); add(0, 0.75); add(13, 0.80); add(14, 0.60)
-                    add(9, 0.40); add(5, 0.35); add(10, 0.30)
-                    if a >= 4 { add(12, 0.35); add(11, 0.30) }
-                } else if temp < 2.5 {
-                    // Frost lands can still farm hardy crops.
-                    add(3, 0.60); add(15, 0.50)
-                    if a >= 6 { add(16, 0.40); add(2, 0.30) }
-                } else if temp < 9.0 {
-                    add(1, 0.60); add(2, 0.50); add(3, 0.40)
-                    if a >= 6 { add(15, 0.40) }
-                    if a >= 10 { add(16, 0.45) }
-                    if cropYield < 0.10 { add(3, 0.25) }
-                } else if temp < 15.0 {
-                    add(0, 0.70); add(1, 0.50); add(2, 0.30); add(8, 0.35); add(7, 0.30); add(10, 0.25)
-                    if effWet > 0.55 { add(3, 0.30) }
-                    if effWet < 0.40 { add(9, 0.30); add(11, 0.25) }
-                } else if temp < 22.0 {
-                    add(0, 0.70); add(1, 0.45); add(11, 0.35); add(12, 0.35); add(7, 0.30); add(9, 0.30); add(14, 0.20)
-                    if effWet > 0.58 { add(23, 0.35); add(10, 0.20) }
-                    if effWet < 0.35 { add(11, 0.25); add(9, 0.20) }
-                } else {
-                    if effWet > 0.48 {
-                        if a >= 8 { add(6, 0.70) } else { add(4, 0.50) }
-                        add(4, 0.40); add(19, 0.30)
-                        add(18, 0.30)
-                        if a >= 12 { add(20, 0.25) }
-                        if a >= 14 { add(22, 0.30) }
-                        if a >= 10 { add(17, 0.30) }
-                    } else {
-                        add(5, 0.60); add(4, 0.50); add(13, 0.40); add(9, 0.30)
-                        if a >= 10 { add(17, 0.25) }
-                    }
-                }
+                Self.cropMix(bio, temp: temp, water: effWet, agri: a, thin: cropYield < 0.10, add)
             }
             if pastureYield > 0.008 { weights[off + 21] += pastureYield * 1.15 }
             if fishYield > 0.008 { weights[off + 24] += fishYield * 1.15 }
@@ -5646,10 +5749,24 @@ final class CivilizationSimulation {
 
     /// War assessment including home-terrain familiarity on the current battlefield.
     func warAssessment(for war: CivWar) -> (leader: Int?, margin: Double, attackerScore: Double, defenderScore: Double) {
-        let t = warTerrainInfo(for: war)
+        let t = warTerrainInfo(for: war), s = warSeaAirInfo(for: war)
         return Self.warAssessment(for: war, nations: nations, wars: wars,
-                                  attackerTerrainBonus: t.attackerBonus,
-                                  defenderTerrainBonus: t.defenderBonus)
+                                  attackerTerrainBonus: t.attackerBonus + s.attackerBonus,
+                                  defenderTerrainBonus: t.defenderBonus + s.defenderBonus)
+    }
+
+    /// Who rules the sea and the sky over a war's front.
+    func warSeaAirInfo(for war: CivWar) -> WarSeaAirInfo {
+        guard war.attacker >= 0, war.attacker < nations.count, war.defender >= 0, war.defender < nations.count else { return WarSeaAirInfo() }
+        let coastal = weather.flatMap { w in (war.frontCell ?? frontCellBetween(war.attacker, war.defender)).map { nearCoast($0, w: w) } } ?? false
+        return Self.seaAirInfo(attacker: nations[war.attacker], defender: nations[war.defender], coastal: coastal)
+    }
+
+    /// Ships can reach a front that lies on the coast or one region inland of it.
+    func nearCoast(_ cell: Int, w: WeatherSimulation) -> Bool {
+        let r = cell / W, c = cell % W
+        for dr in -2...2 { for dc in -2...2 where r + dr >= 0 && r + dr < H { if w.ocean[(r + dr) * W + ((c + dc) % W + W) % W] > 0.5 { return true } } }
+        return false
     }
 
     /// Trade partners of a nation with the strength (0…1) of each link.
@@ -6201,8 +6318,12 @@ final class CivilizationSimulation {
             // ground (e.g. open plains) it gets none.
             wars[wi].frontCell = frontCellBetween(atk, def)
             let terrain = warTerrainInfo(for: wars[wi])
-            let effA = powers[atk] * (1.0 + terrain.attackerBonus)
-            let effD = powers[def] * (1.0 + terrain.defenderBonus)
+            // Command of the sea and the sky weighs in as well.
+            let coastal = wars[wi].frontCell.map { nearCoast($0, w: w) } ?? false
+            let seaAir = Self.seaAirInfo(attacker: nations[atk], defender: nations[def], coastal: coastal)
+            fightAtSeaAndInTheAir(warIndex: wi, coastal: coastal, dtDays: dtDays)
+            let effA = powers[atk] * (1.0 + terrain.attackerBonus + seaAir.attackerBonus)
+            let effD = powers[def] * (1.0 + terrain.defenderBonus + seaAir.defenderBonus)
             let total = effA + effD + 1
             let adv = (effA - effD) / total
 
@@ -6222,10 +6343,12 @@ final class CivilizationSimulation {
             // The fallen are subtracted from the population of the realm they died for.
             if deadA > 0 {
                 applyWarCasualties(nation: atk, deaths: deadA)
+                Self.removeFallen(deadA, from: &nations[atk], troops: tA + deadA)
                 wars[wi].deathsAttacker = (wars[wi].deathsAttacker ?? 0) + deadA
             }
             if deadD > 0 {
                 applyWarCasualties(nation: def, deaths: deadD)
+                Self.removeFallen(deadD, from: &nations[def], troops: tD + deadD)
                 wars[wi].deathsDefender = (wars[wi].deathsDefender ?? 0) + deadD
             }
             let recruit = min(1.0, dtDays / 240.0)
@@ -6297,6 +6420,57 @@ final class CivilizationSimulation {
                 }
             }
         }
+    }
+
+    // MARK: Navy and Air Force
+
+    /// Founds the branches when the technology arrives and keeps their hulls and
+    /// airframes, which the military budget buys one by one. New designs replace the old fleet class by class, so a leap in technology
+    /// leaves a nation with a smaller modern force until its yards catch up.
+    private func updateNavyAndAirForce(dtDays: Double, ports: [Int]) {
+        let day = civDay()
+        for i in nations.indices where nations[i].isFounded && nations[i].isAlive {
+            var n = nations[i]
+            let coast = i < ports.count && ports[i] >= 0
+            if n.hasCoast != coast { n.hasCoast = coast }
+            func age(_ have: Double?, _ level: Int, _ old: Int?, _ target: Double, _ founded: inout Double?) -> Double? {
+                guard level > 0 else { return nil }
+                if founded == nil { founded = day }
+                var x = have ?? 0
+                if let o = old, o > 0, level > o { x = min(x, target) * 0.35 }
+                // New ones are bought from the military budget (see Army.swift). Hulls and
+                // airframes wear out in about thirty years; surplus is paid off.
+                x *= 1 - min(0.5, dtDays / (30 * 365.2425))
+                return x <= target ? x : max(target, x - (x - target) * min(1, dtDays / 730))
+            }
+            let nl = Self.navyLevel(of: n), al = Self.airForceLevel(of: n)
+            let nb = n.navyFoundedDay, ab = n.airForceFoundedDay
+            n.navyShips = age(n.navyShips, nl, n.navyLevelBuilt, Self.navyTarget(of: n), &n.navyFoundedDay)
+            n.warplanes = age(n.warplanes, al, n.airLevelBuilt, Self.airTarget(of: n), &n.airForceFoundedDay)
+            n.navyLevelBuilt = nl; n.airLevelBuilt = al
+            if n.navyFoundedDay != nb || n.airForceFoundedDay != ab { revision += 1 }
+            nations[i] = n
+        }
+    }
+
+    /// Ships and aircraft lost while two nations fight; each side loses more the
+    /// stronger the enemy is in that element.
+    private func fightAtSeaAndInTheAir(warIndex wi: Int, coastal: Bool, dtDays: Double) {
+        let a = wars[wi].attacker, d = wars[wi].defender
+        func clash(_ x: Double, _ y: Double) -> (Double, Double) {
+            guard x > 0, y > 0 else { return (0, 0) }
+            let s = x + y; return (0.0022 * y / s, 0.0022 * x / s)
+        }
+        if coastal {
+            let (ra, rd) = clash(Self.seaStrength(of: nations[a]), Self.seaStrength(of: nations[d]))
+            let la = (nations[a].navyShips ?? 0) * min(0.5, ra * dtDays), ld = (nations[d].navyShips ?? 0) * min(0.5, rd * dtDays)
+            if la > 0 { nations[a].navyShips! -= la; wars[wi].shipsLostAttacker = (wars[wi].shipsLostAttacker ?? 0) + la }
+            if ld > 0 { nations[d].navyShips! -= ld; wars[wi].shipsLostDefender = (wars[wi].shipsLostDefender ?? 0) + ld }
+        }
+        let (ra, rd) = clash(Self.airStrength(of: nations[a]), Self.airStrength(of: nations[d]))
+        let la = (nations[a].warplanes ?? 0) * min(0.5, ra * 1.6 * dtDays), ld = (nations[d].warplanes ?? 0) * min(0.5, rd * 1.6 * dtDays)
+        if la > 0 { nations[a].warplanes! -= la; wars[wi].planesLostAttacker = (wars[wi].planesLostAttacker ?? 0) + la }
+        if ld > 0 { nations[d].warplanes! -= ld; wars[wi].planesLostDefender = (wars[wi].planesLostDefender ?? 0) + ld }
     }
 
     private func hasWar(_ a: Int, _ b: Int) -> Bool {
@@ -6789,6 +6963,6 @@ final class CivilizationSimulation {
         let morale = 0.6 + 0.4 * clampd(n.happiness / 75.0, 0, 1.2)
         let warCount = wars.filter { $0.attacker == index || $0.defender == index }.count
         let wear = 1.0 / (1.0 + 0.10 * Double(max(0, warCount - 1)))
-        return pow(max(n.population, 40), 0.62) * attr * tech * gov * econ * morale * wear
+        return pow(max(n.population, 40), 0.62) * attr * tech * gov * econ * morale * wear * seaAirPowerFactor(n) * armyPowerFactor(n)
     }
 }

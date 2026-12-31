@@ -969,13 +969,21 @@ final class CharacterPass {
     /// as the garment industry matures (Industrial Age onward) everyone is
     /// fully clothed regardless of climate.
     private static func chooseAssetName(record: CharacterRecord, resident r: CityResident, index: Int,
-                                        development: Double, temperatureC: Float, season: CitySeason) -> String {
+                                        development: Double, temperatureC: Float, season: CitySeason,
+                                        biome: Biome) -> String {
         let female = (record.female == 1)
         let era = min(13, max(0, Int(floor(development))))
         let industry = smoothstepf(2.5, 8.5, Float(development))
         let tempAdj = temperatureC + (season == .summer ? 2.0 : (season == .winter ? -2.0 : 0.0))
         let warm = smoothstepf(11.0, 23.0, tempAdj)
         let cold = smoothstepf(13.0, 2.0, tempAdj)
+        // Stone Age in warm lands: everyone, men and women, goes topless in a
+        // simple lower wrap. The bare asset already carries that wrap.
+        let stoneAge = development < 1.0 && (era == 0)
+        let warmLand = biome == .rainforest || biome == .savanna || biome == .desert
+        if stoneAge && (warmLand || tempAdj >= 20.0) {
+            return female ? "human_female_bare" : "human_male_bare"
+        }
         let bareChance = (1.0 - industry) * warm
         let cloakChance = (1.0 - industry) * (0.18 + 0.82 * cold)
         let h1 = cityHash(record.tone * 19.7 + 0.3, Float(index) * 1.731 + 4.1)
@@ -1029,7 +1037,8 @@ final class CharacterPass {
             let gy = CitySceneBuilder.terrainHeight(x: gx, z: gz, layout: layout) + 0.0025
             if !CharacterPass.isVisible(SIMD3<Float>(gx, gy + 0.03, gz), viewProj: viewProj) { continue }
             let assetName = CharacterPass.chooseAssetName(record: rec, resident: r, index: ri,
-                                                           development: development, temperatureC: temperatureC, season: season)
+                                                           development: development, temperatureC: temperatureC,
+                                                           season: season, biome: layout.biome)
             guard let gpu = gpuAssets[assetName] else { continue }
             let female = rec.female == 1
             let baseHeight: Float = 0.086 * (0.94 + 0.11 * cityHash(rec.tone, 3.1)) * (female ? 0.98 : 1.0)

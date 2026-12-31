@@ -144,6 +144,7 @@ final class AppController: NSObject, NSWindowDelegate {
     // Movable city-map popup window (one reusable window, swapped to whichever
     // city was clicked).
     private var cityMapWindow: NSWindow?
+    private var battleWindow: NSWindow?
 
     // Key codes.
     private let kA: UInt16 = 0, kS: UInt16 = 1, kD: UInt16 = 2, kQ: UInt16 = 12, kW: UInt16 = 13
@@ -416,6 +417,7 @@ final class AppController: NSObject, NSWindowDelegate {
         state.detailsNationID = nil
         state.cityDetailsID = nil
         closeCityMapWindow()
+        closeBattleWindow()
         state.researchNotice = nil
         state.researchSearch = ""
         state.researchEraFilter = -1
@@ -894,6 +896,7 @@ final class AppController: NSObject, NSWindowDelegate {
         // city's own seed + founding size + founding era and never changes
         // afterwards; only the era-dependent building styles drift over time.
         if let info = civ.ensureCityMap(id: id) {
+            let fields = civ.cityFarming(id: id)
             state.cityMapCityID = id
             state.cityMapRegion = renderer.sim.regionInfo(latDeg: c.lat, lonDeg: c.lon)
             let mountains = renderer.sim.nearbyMountains(forCellIndex: c.cellIndex)
@@ -901,7 +904,7 @@ final class AppController: NSObject, NSWindowDelegate {
             state.cityMapLayout = CityMapLayout.make(seed: info.seed, sizeClass: info.size, foundingEra: info.foundingEra,
                                                      waterKind: info.waterKind, waterSide: info.waterSide, biome: info.biome,
                                                      population: c.population, mountains: mountains,
-                                                     terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness)
+                                                     terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness, farming: fields.known, crops: fields.crops, markets: civ.cityHasMarket(id: id))
 
             let w = cityMapWindowIfNeeded()
             w.title = "City Map — \(c.name)"
@@ -957,8 +960,64 @@ final class AppController: NSObject, NSWindowDelegate {
         state.cityMapLayout = nil
         state.cityMapRegion = nil
         cityMapWindow?.orderOut(nil)
-        planetView?.preferredFramesPerSecond = 60
+        if state.battle == nil { planetView?.preferredFramesPerSecond = 60 }
     }
+
+    // MARK: Battle window
+
+    /// Opens the front of a war as a live battlefield: both nations' real armies,
+    /// fleets and air forces, on the land, in the weather and at the time of day of the front.
+    func openBattle(id: UUID) {
+        guard let civ = civilization, let renderer = renderer, let war = civ.wars.first(where: { $0.id == id }), civ.nations.indices.contains(war.attacker), civ.nations.indices.contains(war.defender) else { return }
+        closeModal()
+        if state.battle?.war.id != id || state.battle?.ending != nil {
+            let terrain = civ.warTerrainInfo(for: war), place = civ.warFrontLocation(war), a = civ.nations[war.attacker], d = civ.nations[war.defender]
+            let home = civ.cities.first { $0.id == d.capitalCityID }, lat = place?.lat ?? home?.lat ?? 0, lon = place?.lon ?? home?.lon ?? 0, cell = terrain.battleCell ?? home?.cellIndex ?? 0
+            let region = renderer.sim.regionInfo(latDeg: lat, lonDeg: lon), prof = renderer.sim.cityTerrainProfile(forCellIndex: cell), assess = civ.warAssessment(for: war)
+            let land = terrain.battleBiome ?? region.biomeType, biome: Biome = land == .ocean || land == .seaIce ? .grassland : land, seed = withUnsafeBytes(of: id.uuid) { $0.loadUnaligned(as: UInt64.self) }
+            let ratio = Float(clampd(assess.attackerScore / max(1e-9, assess.defenderScore), 0.33, 3)), coastal = civ.warSeaAirInfo(for: war).coastal
+            func side(_ n: Nation, _ s: Float) -> BattleSide { let c = civ.cities.first { $0.id == n.capitalCityID }, r = c.map { renderer.sim.regionInfo(latDeg: $0.lat, lonDeg: $0.lon) }; return BattleSide(nation: n, strength: s, capital: c, biome: r?.biomeType ?? biome, temperature: r?.tempC ?? 15) }
+            let setup = BattleSetup(seed: seed, sides: [side(a, ratio), side(d, 1 / ratio)], coastal: coastal)
+            let layout = BattleScene.layout(.init(seed: seed, biome: biome, elevation: prof.elevation, ruggedness: prof.ruggedness, mountains: renderer.sim.nearbyMountains(forCellIndex: cell), coastal: coastal))
+            state.battle = LiveBattle(war: war, attacker: a, defender: d, cell: cell, lat: lat, lon: lon, layout: layout, scene: BattleScene(setup), region: region, assessment: assess, ending: nil)
+        }
+        let w = battleWindow ?? popupWindow(title: "Battle", size: NSSize(width: 1240, height: 800), minSize: NSSize(width: 980, height: 620), autosave: "WorldSimBattleWindow", content: BattleWindowView().environmentObject(state)); battleWindow = w
+        w.title = "Battle — \(state.battle?.attacker.name ?? "") vs \(state.battle?.defender.name ?? "")"
+        w.makeKeyAndOrderFront(nil); planetView?.preferredFramesPerSecond = 20
+    }
+
+    /// Keeps the open battlefield in step with the war, the sky and the clock.
+    private func refreshBattle() {
+        guard var b = state.battle, let civ = civilization, let renderer = renderer else { return }
+        b.region = renderer.sim.regionInfo(latDeg: b.lat, lonDeg: b.lon)
+        if b.ending == nil {
+            if let war = civ.wars.first(where: { $0.id == b.war.id }) {
+                b.war = war; b.assessment = civ.warAssessment(for: war); if civ.nations.indices.contains(war.attacker) { b.attacker = civ.nations[war.attacker] }; if civ.nations.indices.contains(war.defender) { b.defender = civ.nations[war.defender] }
+            } else {
+                let rec = civ.warHistory.last { $0.attackerIndex == b.war.attacker && $0.defenderIndex == b.war.defender && $0.startDay == b.war.startDay }
+                b.assessment.leader = rec?.winnerIndex; b.ending = rec?.winnerIndex.map { $0 == b.war.attacker ? "\(b.attacker.name) won the war" : "\(b.defender.name) won the war" } ?? "The war is over — no clear winner"
+            }
+        }
+        state.battle = b
+    }
+
+    private func closeBattleWindow() {
+        guard state.battle != nil else { return }
+        state.battle = nil; battleWindow?.orderOut(nil)
+        if state.cityMapCityID == nil { planetView?.preferredFramesPerSecond = 60 }
+    }
+
+    /// A separate dark window with a draggable header, remembered where it was left.
+    private func popupWindow<V: View>(title: String, size: NSSize, minSize: NSSize, autosave: String, content: V) -> NSWindow {
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        w.title = title; w.titleVisibility = .hidden; w.titlebarAppearsTransparent = true
+        w.backgroundColor = NSColor(red: 0.045, green: 0.055, blue: 0.085, alpha: 1.0); w.appearance = NSAppearance(named: .darkAqua)
+        w.minSize = minSize; w.collectionBehavior = [.fullScreenPrimary]; w.isReleasedWhenClosed = false; w.delegate = self; w.setFrameAutosaveName(autosave)
+        if !w.setFrameUsingName(autosave) { if let f = window?.frame { w.setFrameOrigin(NSPoint(x: (f.midX - size.width / 2).rounded(), y: (f.midY - size.height / 2).rounded())) } else { w.center() } }
+        w.contentView = NSHostingView(rootView: content); return w
+    }
+
+    func warSeaAirInfo(_ war: CivWar) -> WarSeaAirInfo { civilization?.warSeaAirInfo(for: war) ?? WarSeaAirInfo() }
 
     func openWarDetails(id: UUID) {
         guard let civ = civilization, civ.wars.contains(where: { $0.id == id }) else { return }
@@ -1345,17 +1404,18 @@ final class AppController: NSObject, NSWindowDelegate {
                 let desired = CityMapLayout.dwellingTarget(forPopulation: c.population, radius: nominal)
                 let desiredFarms = CityMapLayout.farmTarget(forPopulation: c.population, radius: nominal)
                 let desiredClass = SettlementClass.classify(c.population)
-                let layout = state.cityMapLayout
-                if layout == nil || layout?.dwellingTarget != desired || layout?.farmTarget != desiredFarms || layout?.settlementClass != desiredClass {
+                let layout = state.cityMapLayout, fields = civ.cityFarming(id: id)
+                if layout == nil || layout?.farming != fields.known || layout?.cropMix != fields.crops || layout?.markets != civ.cityHasMarket(id: id) || layout?.dwellingTarget != desired || layout?.farmTarget != desiredFarms || layout?.settlementClass != desiredClass {
                     let mountains = renderer.sim.nearbyMountains(forCellIndex: c.cellIndex)
                     let tprof = renderer.sim.cityTerrainProfile(forCellIndex: c.cellIndex)
                     state.cityMapLayout = CityMapLayout.make(seed: info.seed, sizeClass: info.size, foundingEra: info.foundingEra,
                                                              waterKind: info.waterKind, waterSide: info.waterSide, biome: info.biome,
                                                              population: c.population, mountains: mountains,
-                                                             terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness)
+                                                             terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness, farming: fields.known, crops: fields.crops, markets: civ.cityHasMarket(id: id))
                 }
             }
         }
+        refreshBattle()
         updateAIControlState()
         if state.aiProvider.isOn { aiTick() }
         syncResourceDepositsFromCiv()
@@ -2311,7 +2371,7 @@ final class AppController: NSObject, NSWindowDelegate {
             else if let s = partners[j] { rel = "peace, trade link \(Int((s * 100).rounded()))%" }
             else { rel = "peace" }
             let mPower = civ.militaryPower(forNationIndex: j)
-            neighbourLines.append("- \(m.name): \(rel); population \(Int(m.population.rounded())); military strength \(Int(mPower.rounded()))")
+            neighbourLines.append("- \(m.name): \(rel); population \(Int(m.population.rounded())); military strength \(Int(mPower.rounded()))\(CivilizationSimulation.branchFacts(m).map { "; " + $0 } ?? "")")
         }
         if neighbourLines.isEmpty { neighbourLines.append("- (no land neighbours)") }
         let otherNationsList = civ.nations.enumerated().filter { $0.offset != idx && $0.element.isFounded && $0.element.isAlive }.map { $0.element.name }
@@ -2336,7 +2396,7 @@ final class AppController: NSObject, NSWindowDelegate {
         let b = n.budget
         let income = (b?.taxIncome ?? 0) + (b?.goldMining ?? 0) + (b?.resourceTrade ?? 0) + (b?.manufacturingTrade ?? 0)
         let infra = b?.infrastructure.total ?? 0
-        let armyAndPolicy = (b?.militaryMaintenance ?? 0) + (b?.administration ?? 0) + (b?.education ?? 0)
+        let armyAndPolicy = (b?.militaryMaintenance ?? 0) + (b?.militaryPurchases ?? 0) + (b?.administration ?? 0) + (b?.education ?? 0)
             + (b?.healthCare ?? 0) + (b?.religionCulture ?? 0) + (b?.lawOrder ?? 0)
             + (b?.welfare ?? 0) + (b?.scienceResearch ?? 0)
         let construction = b?.facilityConstruction ?? 0
@@ -2349,7 +2409,7 @@ final class AppController: NSObject, NSWindowDelegate {
         NATION: \(n.name) — \(n.government.displayName), \(era)
         People: population \(Int(n.population.rounded())), growth \(growth >= 0 ? "+" : "")\(String(format: "%.2f", growth * 100))%/yr, happiness \(Int(n.happiness.rounded()))%, stability \(Int(n.stability.rounded()))%, food security \(pct(n.foodSecurity)), treasury \(Int(n.treasury.rounded())) gold, GDP \(Int(n.gdp.rounded())) gold/yr, tax rate \(Int((n.effectiveTaxRate * 100).rounded()))%
         Ruler (0-100): hard-working \(Int(a.hardWork * 100)), intelligence \(Int(a.intelligence * 100)), strength \(Int(a.strength * 100)), creativity \(Int(a.creativity * 100)), discipline \(Int(a.discipline * 100)), cooperation \(Int(a.cooperation * 100)), aggression \(Int(a.aggression * 100)), fertility \(Int(a.fertility * 100))
-        Realm: \(n.territoryCount) regions, \(civ.citiesOwned(by: idx).count) cities, military strength \(Int(myPower.rounded())), standing army \(Int((n.standingArmy ?? 0).rounded())) (upkeep \(Int((n.standingArmyCost ?? 0).rounded())) gold/day), \(n.researchedCount)/\(TechTree.count) technologies known
+        Realm: \(n.territoryCount) regions, \(civ.citiesOwned(by: idx).count) cities, military strength \(Int(myPower.rounded())), standing army \(Int((n.standingArmy ?? 0).rounded()))\(CivilizationSimulation.branchFacts(n).map { ", " + $0 } ?? "") (upkeep \(Int((n.standingArmyCost ?? 0).rounded())) gold/day), \(n.researchedCount)/\(TechTree.count) technologies known\(CivilizationSimulation.armyFacts(n).map { "\n        Army: " + $0 } ?? "")
         Cities (population/capacity, crowding, happiness, crime, city tax):
         \(cityText)
         Life expectancy \(Int((n.lifeExpectancy ?? 0).rounded())) years; health knowledge \(Int(n.bonuses.health.rounded()))
@@ -2383,13 +2443,13 @@ final class AppController: NSObject, NSWindowDelegate {
         - Time: decisions come every few years and take effect immediately.
         - People: population is the sum of cities. Births rise with fertility, food, happiness and room in cities; high literacy lowers births (up to 65% fewer at full literacy). Medical knowledge lowers deaths; hospitals and clean water lower them further; famine, crowding and war raise them. City capacity grows with city level, health knowledge and administration.
         - Food: food security = production / need. Above 100% is a surplus; below 100% slows births; below 30% causes famine deaths. Each farm adds 8% food and city capacity and costs gold plus one farm idea/plot (cost rises with farms built).
-        - Research: literacy and research points grow with population, literacy, universities, creativity, intelligence, communication, government, contentment and research technologies. "research" redirects scholars to any currently available technology; otherwise the cheapest available one is studied. Prerequisites are already applied in the available list.
+        - Research: literacy and research points grow with population, literacy, universities, creativity, intelligence, communication, government, contentment and research technologies. "research" redirects scholars to any currently available technology; otherwise the one that can be finished soonest is studied. A technology far ahead of its real-world historical date is researched many times more slowly, so rushing one line far ahead wastes scholars. Prerequisites are already applied in the available list.
         - Towns: "found_city": true lets your people found towns when ready; false pauses founding. A town is founded only after about a year, if cities are below capacity (about 2 + population/500 + government bonus) and the treasury can pay the expedition cost (cheap in the Stone Age, very expensive in modern ages); settlers come from the largest city. Every city pays daily maintenance; small new cities may run a loss until they grow. City sites are chosen automatically from the best legal land/coastal locations: the AI looks for good growing weather and fertile/moist ground and prefers sites on or moving toward a river with water available, along with food, resources and sensible spacing — never a random location.
         - Farms and taxes: you alone set "build_farm" (true spends gold and one farm idea/plot to build a farm now) and "tax_rate" (percent of GDP collected into the treasury, 3-45%). "city_taxes" sets individual city rates (3-45%): higher-taxed cities lose people and births, lower-tax cities attract immigrants. Omitted cities follow your tax_rate and automatic balancing.
-        - Facilities, upkeep and spending: everything costs money from the treasury. Cities and towns build and maintain schools, colleges, universities, hospitals, roads, footpaths, water supply, electrical grids, docks, defences, parks, banks and civic buildings; each has a one-off construction cost and daily upkeep. Only the treasury can pay: city maintenance and facility upkeep are paid first, then policy spending, and only the remaining surplus funds new construction. If the treasury is short, policies are underfunded and unpaid facility upkeep closes facilities (and missing facilities lower literacy/research, life expectancy, health and happiness). The AI spending shares (% of GDP/day, 0-25 each; payments cannot exceed the treasury) are: military (army size, equipment, defense), administration (tax collection, stability), education (schools/colleges/universities wanted, literacy), health (hospitals wanted, life expectancy, deaths, happiness), culture (happiness, stability), law_order (crime, stability), welfare (happiness, stability), science (research speed). Hoarding gold instead of funding education/health/facilities makes progress slower and the population poorer and shorter-lived. Income comes from GDP taxes, mined gold and resource/manufactured trade; income minus paid expenses is added to the treasury.
+        - Facilities, upkeep and spending: everything costs money from the treasury. Cities and towns build and maintain schools, colleges, universities, hospitals, roads, footpaths, water supply, electrical grids, docks, defences, parks, banks and civic buildings; each has a one-off construction cost and daily upkeep. Only the treasury can pay: city maintenance and facility upkeep are paid first, then policy spending, and only the remaining surplus funds new construction. If the treasury is short, policies are underfunded and unpaid facility upkeep closes facilities (and missing facilities lower literacy/research, life expectancy, health and happiness). The AI spending shares (% of GDP/day, 0-25 each; payments cannot exceed the treasury) are: military (soldiers' daily pay and upkeep first; what is left equips new soldiers, re-equips units with old weapons and buys ships and aircraft — too little and the army shrinks, ages and loses strength), administration (tax collection, stability), education (schools/colleges/universities wanted, literacy), health (hospitals wanted, life expectancy, deaths, happiness), culture (happiness, stability), law_order (crime, stability), welfare (happiness, stability), science (research speed). Hoarding gold instead of funding education/health/facilities makes progress slower and the population poorer and shorter-lived. Income comes from GDP taxes, mined gold and resource/manufactured trade; income minus paid expenses is added to the treasury.
         - Diplomacy and trade: "trade" names another living nation for talks; its AI ruler answers AGREE or DECLINE in one line for its own interests. Agreement creates or strengthens a trade link (+GDP up to 7% per full link, +happiness, resource/manufactured trade); war breaks links. Links grow over years and make war between neighbours very unlikely.
         - Territory expands automatically with population on land with food potential.
-        - War: only you can declare war while you rule. You may attack one listed land neighbour if not already at war, the target is a land neighbour, and neither side is within a 2-year truce after a previous war. Aggression 60+ readily attacks weaker neighbours; below 40 prefers peace and trade. Aggressive neighbours may threaten you; your reply decides whether war follows. Strength depends on population, ruler strength and discipline, military technology, government, treasury and morale. The stronger side slowly takes frontier regions and must besiege frontier cities; fighting kills soldiers and people daily. Wars end by automatic peace after at least a month (more likely as they drag on), when a side loses its last city, or when you set "peace": true (white peace with all current wars). Losing your last city destroys the nation.
+        - War: only you can declare war while you rule. You may attack one listed land neighbour if not already at war, the target is a land neighbour, and neither side is within a 2-year truce after a previous war. Aggression 60+ readily attacks weaker neighbours; below 40 prefers peace and trade. Aggressive neighbours may threaten you; your reply decides whether war follows. Strength depends on population, ruler strength and discipline, military technology, government, treasury and morale. A coastal nation with Maritime Trade keeps a navy and one with Automobiles and Alloy Steels an air force; both grow over years with the army, guard your cities, and rule of the sea (near coasts) and of the sky helps a side in war, the defender most. The stronger side slowly takes frontier regions and must besiege frontier cities; fighting kills soldiers and people daily. Wars end by automatic peace after at least a month (more likely as they drag on), when a side loses its last city, or when you set "peace": true (white peace with all current wars). Losing your last city destroys the nation.
 
         YOUR OBJECTIVES
         1. Keep people fed, growing and content; avoid famine, crowding and ruinous war.
@@ -2927,13 +2987,22 @@ final class AppController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if let w = notification.object as? NSWindow {
+            if w === battleWindow {
+                battleWindow = nil
+                state.battle = nil
+                if state.cityMapCityID == nil { planetView?.preferredFramesPerSecond = 60 }
+                DispatchQueue.main.async { [weak self] in
+                    self?.focusGlobe()
+                }
+                return
+            }
             if w === cityMapWindow {
                 // Closing the city map popup must not quit the app.
                 cityMapWindow = nil
                 state.cityMapCityID = nil
                 state.cityMapLayout = nil
                 state.cityMapRegion = nil
-                planetView?.preferredFramesPerSecond = 60
+                if state.battle == nil { planetView?.preferredFramesPerSecond = 60 }
                 DispatchQueue.main.async { [weak self] in
                     self?.focusGlobe()
                 }

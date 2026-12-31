@@ -104,6 +104,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var weatherTex: MTLTexture?
     private var fieldsTex: MTLTexture?
     private var ecologyTex: MTLTexture?
+    private var coverTex: MTLTexture?
+    private var groundTex: MTLTexture?
     private var library: MTLLibrary!
     /// Pre-baked static deep-space backdrop (sampled by the background pass).
     private var spaceBackdrop: MTLTexture?
@@ -130,6 +132,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var weatherBytes = [UInt8](repeating: 0, count: SimConst.N * 4)
     private var fieldsBytes = [UInt8](repeating: 0, count: SimConst.N * 4)
     private var ecologyBytes = [UInt8](repeating: 0, count: SimConst.N * 4)
+    private var coverBytes: [UInt8] = []
 
     init(device: MTLDevice, view: MTKView) {
         self.device = device
@@ -248,6 +251,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         fieldsTex?.label = "Fields"
         ecologyTex = device.makeTexture(descriptor: wd)
         ecologyTex?.label = "Ecology"
+        let cd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Uint, width: SimConst.W, height: SimConst.H, mipmapped: false)
+        cd.usage = [.shaderRead]; cd.storageMode = .shared
+        coverTex = device.makeTexture(descriptor: cd)
+        coverTex?.label = "Land cover"
 
         let pd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: SimConst.W, height: SimConst.H, mipmapped: false)
         pd.usage = [.shaderRead]
@@ -290,6 +297,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             heightTex = tex
         }
+        let gd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg8Unorm, width: tw, height: th, mipmapped: false)
+        gd.usage = [.shaderRead]
+        gd.storageMode = .shared
+        if let tex = device.makeTexture(descriptor: gd) {
+            terrain.ground.withUnsafeBytes { raw in
+                tex.replace(region: MTLRegionMake2D(0, 0, tw, th), mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: tw * 2)
+            }
+            groundTex = tex
+        }
 
         hasWorld = true
         simAccumulator = 0
@@ -311,6 +327,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func uploadWeatherTextures() {
         sim.buildTextures(weather: &weatherBytes, fields: &fieldsBytes)
         sim.buildEcologyTexture(&ecologyBytes)
+        sim.buildLandCover(&coverBytes)
         let region = MTLRegionMake2D(0, 0, SimConst.W, SimConst.H)
         weatherBytes.withUnsafeBytes { raw in
             weatherTex?.replace(region: region, mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: SimConst.W * 4)
@@ -320,6 +337,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         ecologyBytes.withUnsafeBytes { raw in
             ecologyTex?.replace(region: region, mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: SimConst.W * 4)
+        }
+        coverBytes.withUnsafeBytes { raw in
+            coverTex?.replace(region: region, mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: SimConst.W)
         }
     }
 
@@ -657,6 +677,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentTexture(politicalTex, index: 4)
             enc.setFragmentTexture(noiseLattice, index: 5)
             enc.setFragmentTexture(ecologyTex, index: 6)
+            enc.setFragmentTexture(coverTex, index: 7)
+            enc.setFragmentTexture(groundTex, index: 8)
             drawSphere(radius: 1.0)
 
             // Clouds.

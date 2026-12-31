@@ -1,6 +1,6 @@
 import AppKit
 
-if CityShot.runIfRequested() { exit(0) }
+if CityShot.runIfRequested() || BattleTool.runIfRequested() { exit(0) }
 
 let application = NSApplication.shared
 let appDelegate = AppDelegate()

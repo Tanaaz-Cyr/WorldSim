@@ -455,6 +455,8 @@ final class AppState: ObservableObject {
     /// the simulation so the 3D city is lit by its own sky.
     @Published var cityMapRegion: RegionInfo? = nil
     @Published var warDetailsID: UUID? = nil
+    /// The war whose battlefield window is open.
+    @Published var battle: LiveBattle? = nil
     @Published var resourceDetailsID: UUID? = nil
     @Published var manufacturingNationID: UUID? = nil
     @Published var manufacturingSearch: String = ""
@@ -804,6 +806,15 @@ final class AppState: ObservableObject {
 
     func openWarDetails(_ id: UUID) {
         controller?.openWarDetails(id: id)
+    }
+
+    /// Opens the live battlefield of a war in its own window.
+    func openBattle(_ id: UUID) {
+        controller?.openBattle(id: id)
+    }
+
+    func warSeaAirInfo(_ war: CivWar) -> WarSeaAirInfo {
+        controller?.warSeaAirInfo(war) ?? WarSeaAirInfo()
     }
 
     func openResourceDetails(_ id: UUID) {

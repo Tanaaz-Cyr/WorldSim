@@ -14,6 +14,10 @@ final class CityWorld {
         var trade: Float
         var season: CitySeason
         var seasonStrength: Float
+        /// Day of the year as the northern hemisphere would count it, running on from year to year.
+        var growDay: Double = 197
+        /// Open country for a battle: no town, a natural shore, and camps at (x, z).
+        var field = false, camps: [SIMD2<Float>] = []
     }
     struct Chunk { var center: SIMD3<Float>; var radius: Float; var start: Int; var count: Int; var low = SIMD3<Float>(repeating: 1e9), high = SIMD3<Float>(repeating: -1e9) }
     struct Spot { var pos: SIMD2<Float>; var yaw: Float; var kind: Int; var lift: Float = 0 }          // 0 stand, 1 talk, 2 sit
@@ -41,7 +45,7 @@ final class CityWorld {
     init(_ i: Input) {
         input = i
         mapHalf = i.layout.radius * 1.22 + 0.6
-        ground = CityGround(i.layout, development: i.development)
+        ground = CityGround(i.layout, development: i.development, field: i.field)
         build()
     }
 
@@ -89,7 +93,20 @@ final class CityWorld {
 
     // MARK: Build
 
+    /// A stretch of country with nothing on it but what grows there.
+    private func openField() {
+        let l = input.layout; var rng = SplitMix64(seed: l.seed ^ 0x4649_454C_44); buildTerrain()
+        if l.waterKind == 2 {
+            let o = ground.outward, a = SIMD2(-o.y, o.x), s = o * l.shoreDistance, far: Float = 1900, y: Float = 0.0045
+            func v(_ p: SIMD2<Float>) -> CityVertex { CityVertex(pos: SIMD4(p.x, y, p.y, 1), normal: SIMD4(0, 1, 0, Float(Mat.water)), color: SIMD4(0.05, 0.12, 0.16, 0), uv: .zero) }
+            let q = [s - a * far, s + a * far, s + a * far + o * far, s - a * far + o * far].map(v); vertices = [q[0], q[1], q[2], q[0], q[2], q[3]]; chunks = [Chunk(center: .zero, radius: 1e5, start: 0, count: 6)]
+        }
+        lamps = input.camps.map { SIMD4($0.x, $0.y, 1.3, 0) }
+        nature(rng: &rng)
+    }
+
     private func build() {
+        if input.field { openField(); return }
         let l = input.layout, dev = input.development, pop = input.population, cls = l.settlementClass
         var rng = SplitMix64(seed: l.seed ^ 0x574F_524C_4432)
         func rnd(_ a: Float = 0, _ b: Float = 1) -> Float { a + (b - a) * rng.nextFloat() }
@@ -138,7 +155,7 @@ final class CityWorld {
             CitySceneBuilder.addWaterfront(&mb, layout: l, winfo: w, wb: bucketNow, development: dev, trade: input.trade, season: input.season, seasonStrength: input.seasonStrength, population: pop)
         }
         var old = convert(mb.vertices); for i in old.indices where Int(old[i].normal.w) == Mat.foliage { old[i].normal.w = Float(Mat.paint) }   // green containers, not hedges
-        farms()
+        farms(); grow(day: input.growDay)
         // Whole triangles go to the cell of their centre.
         for i in stride(from: 0, to: old.count - 2, by: 3) { let m = (old[i].pos + old[i + 1].pos + old[i + 2].pos) / 3; cells[cell(SIMD2(min(max(m.x, -40), 40), min(max(m.z, -40), 40))) / 2, default: []] += old[i...(i + 2)] }
 
@@ -203,6 +220,7 @@ final class CityWorld {
     private func building(_ a: inout CityArchitect, w: Float, d: Float, floors n: Int, bucket b: Int, center c: Float) {
         let shop = input.population > 2500 && a.chance(0.25 + c * 0.7)
         switch b {
+        case 0 where a.era == 0: a.stoneAgeHome(w, d, fine: input.population < 1500)
         case 0: if a.era <= 1, w < 9.5, a.trad != .arid, a.chance(0.7) { a.roundHut(min(w, d) * 0.36) } else { a.farmhouse(w, min(d, 8), floors: n) }
         case 1: a.medieval(w, d, floors: n, shop: shop)
         case 2: if input.population < 1500, w > 8 { a.villa(min(w, 11), min(d, 9)) } else { a.townhouse(w, d, floors: n, shop: shop) }
@@ -232,15 +250,16 @@ final class CityWorld {
             if green { for _ in 0..<240 { plant(.grass, local(q(-W, W) * 0.5, q(-D, D) * 0.5), q(0.7, 1.3), &r) }; for _ in 0..<14 { plant(.bush, local(q(-W, W) * 0.48, q(-D, D) * 0.48), q(0.7, 1.4), &r) } }
             for k in 0..<4 { let a = Float(k) * .pi / 2 + 0.78, R = min(W, D) * 0.30, lp = local(sinf(a) * R, cosf(a) * R); if se >= 5, R > 3 || k == 0 { prop(.bench, lp, b.yaw + a + .pi); if k % 2 == 0 || big { spots.append(Spot(pos: lp, yaw: b.yaw + a + .pi, kind: 2)) } } }
             for k in 0..<5 { let a = Float(k) * 1.26, R = min(W, D) * q(0.36, 0.44); spot(sinf(a) * R, cosf(a) * R, a + .pi, 0); if k < 3 { spot(sinf(a) * R + cosf(a) * 0.9, cosf(a) * R - sinf(a) * 0.9, a - .pi / 2, 1); spot(sinf(a) * R - cosf(a) * 0.1, cosf(a) * R + sinf(a) * 0.1, a + .pi / 2, 1) } }
+        case .market where !input.layout.markets: add(P, paved: false)      // open grass, kept free for the market to come
         case .market where bk <= 2 || !big:
             add(P); var r = SplitMix64(seed: h0); let cols = [rgb(0.42, 0.06, 0.04), rgb(0.10, 0.20, 0.10), rgb(0.08, 0.14, 0.26), rgb(0.50, 0.34, 0.08), rgb(0.30, 0.10, 0.20)]
             let rows = max(1, Int(D / 7)), n = max(2, Int(W / 4.2))
             for i in 0..<rows { for k in 0..<n where r.nextFloat() < 0.88 {
                 let x = -W / 2 + W * (Float(k) + 0.5) / Float(n), z = -D / 2 + D * (Float(i) + 0.5) / Float(rows), f: Float = i % 2 == 0 ? 0 : .pi
-                prop(se >= 4 ? .stall : .stallOld, local(x, z), b.yaw + f, color: se >= 4 ? cols[Int(r.next() % 5)] : [rgb(0.30, 0.21, 0.13), rgb(0.40, 0.32, 0.21), rgb(0.22, 0.15, 0.09)][Int(r.next() % 3)]); if r.nextFloat() < 0.6 { prop(r.nextFloat() < 0.5 ? .crate : .barrel, local(x + 1.9, z - cosf(f) * 0.9), b.yaw + r.nextFloat()) }
+                prop(se >= 4 ? .stall : .stallOld, local(x, z), b.yaw + f, color: se >= 4 ? cols[Int(r.next() % 5)] : [rgb(0.30, 0.21, 0.13), rgb(0.40, 0.32, 0.21), rgb(0.22, 0.15, 0.09)][Int(r.next() % 3)]); if r.nextFloat() < 0.6 { prop(se == 0 ? .basket : r.nextFloat() < 0.5 ? .crate : .barrel, local(x + 1.9, z - cosf(f) * 0.9), b.yaw + r.nextFloat()) }
                 spot(x, z - cosf(f) * 1.7, f, 1); if r.nextFloat() < 0.8 { spot(x + 0.4, z + cosf(f) * 1.9, f + .pi, 1) }; if r.nextFloat() < 0.5 { spot(x - 0.7, z + cosf(f) * 2.0, f + .pi + 0.3, 0) }
             } }
-        case .civic: add(P); one { a in if bk == 0 { a.farmhouse(W * 0.75, D * 0.6, floors: big ? 2 : 1) } else if bk >= 5, a.chance(0.4) { a.apartment(W * 0.9, D * 0.8, floors: 5, shop: false) } else if input.population < 500 { a.villa(min(W, 14), min(D, 10)) } else { a.classical(min(W, 26), min(D, 26), dome: c > 0.5) } }
+        case .civic: add(P); one { a in if se == 0 { a.stoneAgeHome(W * 0.8, D * 0.8, grand: true, fine: !big) } else if bk == 0 { a.farmhouse(W * 0.75, D * 0.6, floors: big ? 2 : 1) } else if bk >= 5, a.chance(0.4) { a.apartment(W * 0.9, D * 0.8, floors: 5, shop: false) } else if input.population < 500 { a.villa(min(W, 14), min(D, 10)) } else { a.classical(min(W, 26), min(D, 26), dome: c > 0.5) } }
         case .temple: add(P); one { a in
             if se <= 1 { a.stoneCircle(min(W, D) * 0.36) } else if se <= 3 { if a.trad == .arid || a.trad == .tropical { a.stepPyramid(min(W, D) * 0.8) } else { a.classical(min(W, 20), min(D, 24), dome: false) } }
             else if a.trad == .arid || a.trad == .savanna { a.mosque(W, D) } else if a.trad == .tropical { a.pagoda(W, D) } else { a.church(W, D) } }
@@ -257,7 +276,7 @@ final class CityWorld {
                 let pl = plot(q.x, q.y, w / 2 * cityMetre, d / 2 * cityMetre, yaw); add(pl); a.f.place(x: q.x, y: level(pl), z: q.y, yaw: yaw, growing: grow)
                 building(&a, w: w, d: d, floors: floors(q, bucket: bk, roll: a.r()), bucket: bk, center: c); commit(a, at: q, grow: grow)
                 if !big { var r = SplitMix64(seed: h0 &+ UInt64(i * 7 + j)); let e = local(-W / 2 + (Float(i) + 0.95) * cw, -D / 2 + (Float(j) + 0.2) * cd); if r.nextFloat() < 0.6, roadDistance(e) > 0.05 { tree(e, street: false, 0.6 + 0.3 * r.nextFloat(), &r) }; spot(-W / 2 + (Float(i) + 0.5) * cw, -D / 2 + (Float(j) + 0.98) * cd, 0, r.nextFloat() < 0.5 ? 0 : 1)
-                    if r.nextFloat() < 0.5 { prop([.barrel, .crate, .cart][Int(r.next() % (se >= 3 && se < 10 ? 3 : 2))], local(-W / 2 + (Float(i) + 0.12) * cw, -D / 2 + (Float(j) + 0.85) * cd), r.nextFloat() * 6) } }
+                    if r.nextFloat() < 0.5 { prop(se == 0 ? (r.nextFloat() < 0.5 ? .firewood : .basket) : [.barrel, .crate, .cart][Int(r.next() % (se >= 3 && se < 10 ? 3 : 2))], local(-W / 2 + (Float(i) + 0.12) * cw, -D / 2 + (Float(j) + 0.85) * cd), r.nextFloat() * 6) } }
             } }
         }
     }
@@ -360,7 +379,7 @@ final class CityWorld {
     private func nature(rng: inout SplitMix64) {
         let l = input.layout, R = l.radius, built = l.builtExtentFraction * R, city = input.population >= 3000
         // Gardens and courtyards behind the street fronts.
-        for _ in 0..<Int(R * R * (city ? 26 : 12)) { let a = rng.nextFloat() * 6.2832, q = SIMD2(cosf(a), sinf(a)) * R * sqrtf(rng.nextFloat()); if roadDistance(q) < 0.09 || insidePlot(q, margin: 0.055) || inWater(q, margin: 0.05) { continue }; if rng.nextFloat() < 0.6 { tree(q, street: false, 0.6 + 0.4 * rng.nextFloat(), &rng) } else { plant(.bush, q, 0.7 + rng.nextFloat() * 0.8, &rng) } }
+        if !input.field { for _ in 0..<Int(R * R * (city ? 26 : 12)) { let a = rng.nextFloat() * 6.2832, q = SIMD2(cosf(a), sinf(a)) * R * sqrtf(rng.nextFloat()); if roadDistance(q) < 0.09 || insidePlot(q, margin: 0.055) || inWater(q, margin: 0.05) { continue }; if rng.nextFloat() < 0.6 { tree(q, street: false, 0.6 + 0.4 * rng.nextFloat(), &rng) } else { plant(.bush, q, 0.7 + rng.nextFloat() * 0.8, &rng) } } }
         let kinds: [(CityTreeKind, Float)], cover: Float
         switch l.biome {
         case .desert: kinds = [(.bush, 0.8), (.palm, 0.2)]; cover = 0.10
@@ -374,62 +393,75 @@ final class CityWorld {
         case .grassland: kinds = [(.broadA, 0.45), (.broadB, 0.25), (.bush, 0.30)]; cover = 0.32
         }
         if !kinds.isEmpty {
-            for i in 0..<9000 {
-                let u = rng.nextFloat(), rr = built * 0.9 + (R * 4.2 + 6) * powf(u, 1.5), a = rng.nextFloat() * 6.2832, q = SIMD2(cosf(a), sinf(a)) * rr, roll = rng.nextFloat(), size = rng.nextFloat(), pickv = rng.nextFloat()
+            let cover = input.field && cover > 0.15 ? max(cover, 0.5) : cover
+            for i in 0..<(input.field ? 13000 : 9000) {
+                let u = rng.nextFloat(), rr = input.field ? 0.4 + (R * 4.6 + 6) * powf(u, 1.25) : built * 0.9 + (R * 4.2 + 6) * powf(u, 1.5), a = rng.nextFloat() * 6.2832, q = SIMD2(cosf(a), sinf(a)) * rr, roll = rng.nextFloat(), size = rng.nextFloat(), pickv = rng.nextFloat()
                 let wood = CityGround.noise(q * 0.42 + 9) * 0.65 + CityGround.noise(q * 1.3 + 31) * 0.35
-                if wood < 1 - cover * 0.86 + (rr < R * 1.15 ? 0.16 : 0) || roll > 0.25 + cover { continue }
+                if wood < 1 - cover * 0.86 + (rr < R * 1.15 && !input.field ? 0.16 : 0) || roll > 0.25 + cover { continue }
+                if input.field, abs(q.x) < 6.2, q.y > (l.waterKind == 2 ? -99 : -2.05), q.y < 2.9 { continue }      // room for two armies
                 if roadDistance(q) < 0.07 || inWater(q, margin: 0.08) || l.nearFarm(q.x, q.y, margin: 0.06) || insidePlot(q, margin: 0.05) || ground.height(q) > 3.2 { continue }
                 var x = pickv, k = kinds[0].0; for (kk, p) in kinds { if x < p { k = kk; break }; x -= p }
                 plant(k, q, (0.75 + 0.55 * size) * (rr > R * 2.4 ? 1.25 : 1), &rng); _ = i
             }
         }
-        if ![Biome.desert, .iceCap, .seaIce].contains(l.biome) { let n = city ? 2500 : 5000
-            for _ in 0..<n { let a = rng.nextFloat() * 6.2832, q = SIMD2(cosf(a), sinf(a)) * (city ? R : built * 1.5) * sqrtf(rng.nextFloat()); if roadDistance(q) < 0.045 || insidePlot(q, margin: 0.03) || inWater(q, margin: 0.02) { continue }; plant(.grass, q, 0.7 + rng.nextFloat(), &rng) } }
+        if ![Biome.desert, .iceCap, .seaIce].contains(l.biome) { let n = city ? 2500 : input.field ? 30000 : 5000
+            for _ in 0..<n { let a = rng.nextFloat() * 6.2832, q = SIMD2(cosf(a), sinf(a)) * (city ? R : input.field ? R * 0.9 : built * 1.5) * sqrtf(rng.nextFloat()); if roadDistance(q) < 0.045 || insidePlot(q, margin: 0.03) || inWater(q, margin: input.field ? 0.4 : 0.02) { continue }
+                if input.field { let clump = CityGround.noise(q * 2.6 + 5) * 0.6 + CityGround.noise(q * 8 + 71) * 0.4; if clump < 0.46 { continue }; plant(.grass, q, 0.35 + 0.75 * rng.nextFloat() * clump * 1.6, &rng); continue }      // tussocks stand together
+                plant(.grass, q, 0.7 + rng.nextFloat(), &rng) }
+            if input.field { for _ in 0..<420 { let q = SIMD2((rng.nextFloat() * 2 - 1) * 7, rng.nextFloat() < 0.6 ? -1.75 - 1.2 * rng.nextFloat() : 1.9 + 1.4 * rng.nextFloat()); if inWater(q, margin: 0.45) || CityGround.noise(q * 1.7 + 13) < 0.45 { continue }; plant(.bush, q, 0.35 + 0.8 * rng.nextFloat(), &rng) } } }
     }
 
     // MARK: Fields
 
-    /// Ploughed plots with real rows of whatever this settlement grows, in the state the season leaves them.
+    private var cropFields: [CityCropField] = [], grownDay = -Double.infinity
+    /// Ages the crops to a day of the year. Cheap enough to follow the calendar at any speed.
+    func grow(day: Double) {
+        guard !cropFields.isEmpty, abs(day - grownDay) >= 0.5 else { return }; grownDay = day
+        for f in cropFields { f.grow(&trees[f.look.kind.rawValue], day: day, strength: input.seasonStrength) }
+    }
+
+    /// Ploughed plots with real rows of whatever this settlement grows, set out in full.
     private func farms() {
-        let l = input.layout; guard !l.farms.isEmpty else { return }; let m = 1 / cityMetre, k = min(1, max(0, input.seasonStrength))
-        func lin(_ c: SIMD3<Float>) -> SIMD3<Float> { SIMD3(powf(c.x, 2.2), powf(c.y, 2.2), powf(c.z, 2.2)) }
-        func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a + (b - a) * t }
+        let l = input.layout; guard !l.farms.isEmpty else { return }; let m = 1 / cityMetre
         for (fi, f) in l.farms.enumerated() {
-            let P = plot(f.x, f.z, f.halfW, f.halfD, f.yaw), (ax, az) = axes(P), W = f.halfW * m, D = f.halfD * m, look = CitySceneBuilder.cropLook(l.crops.isEmpty ? "Wheat" : l.crops[f.crop % l.crops.count]); var r = SplitMix64(seed: hash(fi, 77, 3))
+            let P = plot(f.x, f.z, f.halfW, f.halfD, f.yaw), (ax, az) = axes(P), W = f.halfW * m, D = f.halfD * m, look = CityCropLook.of(l.crops.isEmpty ? "Wheat" : l.crops[f.crop % l.crops.count]); var r = SplitMix64(seed: hash(fi, 77, 3))
             func at(_ x: Float, _ z: Float) -> SIMD2<Float> { P.c + ax * (x * cityMetre) + az * (z * cityMetre) }
             var a = arch(era: 5, hash(fi, 9, 9)); let y0 = ground.height(P.c); a.f.place(x: f.x, y: y0, z: f.z, yaw: f.yaw); func h(_ x: Float, _ z: Float) -> Float { (ground.height(at(x, z)) - y0) * m }
-            var grow: Float = 1, col = lin(look.row), ear = lin(look.accent); let green = rgb(0.10, 0.20, 0.035)
-            switch input.season { case .winter: grow = look.hardy ? 0.28 : 0; col = mix(col, green * 0.8, 0.7); case .spring: grow = 0.55; col = mix(col, green, 0.45 + 0.4 * k); ear = mix(ear, green, 0.6); case .autumn: col = mix(col, rgb(0.42, 0.29, 0.09), 0.35 * k); default: break }
+            let roll = r.nextFloat()
             // Soil, following the land, with a trodden edge.
             let soil = rgb(0.105, 0.070, 0.042), nx = max(2, Int(W * 2 / 3)), nz = max(2, Int(D * 2 / 3))
             for i in 0..<nx { for j in 0..<nz { let x0 = -W + 2 * W * Float(i) / Float(nx), x1 = -W + 2 * W * Float(i + 1) / Float(nx), z0 = -D + 2 * D * Float(j) / Float(nz), z1 = -D + 2 * D * Float(j + 1) / Float(nz)
                 func p(_ x: Float, _ z: Float) -> SIMD3<Float> { SIMD3(x, h(x, z) + 0.10, z) }; a.f.tri(p(x0, z0), p(x0, z1), p(x1, z0), Mat.soil, soil, hint: SIMD3(0, 1, 0)); a.f.tri(p(x1, z0), p(x0, z1), p(x1, z1), Mat.soil, soil, hint: SIMD3(0, 1, 0)) } }
             // Ridges between the furrows.
-            let ridge: Float = 0.67; var rx = -W + 0.6; while rx < W - 0.5 { for j in 0..<nz { let z0 = -D + 2 * D * Float(j) / Float(nz), z1 = -D + 2 * D * Float(j + 1) / Float(nz), a0 = h(rx, z0) + 0.09, a1 = h(rx, z1) + 0.09
+            let ridge: Float = 0.67; var rx = -W + 0.6; while look.ridged && rx < W - 0.5 { for j in 0..<nz { let z0 = -D + 2 * D * Float(j) / Float(nz), z1 = -D + 2 * D * Float(j + 1) / Float(nz), a0 = h(rx, z0) + 0.09, a1 = h(rx, z1) + 0.09
                 for sg in [Float(-1), 1] { a.f.quad(SIMD3(rx + sg * 0.22, a0, z0), SIMD3(rx + sg * 0.22, a1, z1), SIMD3(rx, a1 + 0.13, z1), SIMD3(rx, a0 + 0.13, z0), Mat.soil, soil * 1.12, hint: SIMD3(sg, 1.2, 0)) } }; rx += ridge * 1.0 }
+            // Flooded paddies: level basins of shallow water held by low earth banks.
+            if look.paddy { let bank = rgb(0.13, 0.105, 0.055), cx = max(1, Int((2 * W / 11).rounded())), cz = max(1, Int((2 * D / 9).rounded()))
+                func ridge(_ p: SIMD2<Float>, _ q: SIMD2<Float>) { let d = simd_normalize(q - p), n = SIMD2(-d.y, d.x), L = simd_distance(p, q), s = max(1, Int(L / 2)); for i in 0..<s { let a0 = p + d * L * Float(i) / Float(s), a1 = p + d * L * Float(i + 1) / Float(s), y0 = h(a0.x, a0.y), y1 = h(a1.x, a1.y)
+                    func v(_ a: SIMD2<Float>, _ y: Float, _ o: Float, _ up: Float) -> SIMD3<Float> { SIMD3(a.x + n.x * o, y + up, a.y + n.y * o) }
+                    a.f.quad(v(a0, y0, -0.17, 0.42), v(a1, y1, -0.17, 0.42), v(a1, y1, 0.17, 0.42), v(a0, y0, 0.17, 0.42), Mat.forest, bank * 1.5, hint: SIMD3(0, 1, 0)); for sg in [Float(-1), 1] { a.f.quad(v(a0, y0, sg * 0.17, 0.42), v(a1, y1, sg * 0.17, 0.42), v(a1, y1, sg * 0.45, 0), v(a0, y0, sg * 0.45, 0), Mat.soil, bank, hint: SIMD3(n.x * sg, 0.5, n.y * sg)) } } }
+                for i in 0...cx { let x = -W + 2 * W * Float(i) / Float(cx); ridge(SIMD2(x, -D), SIMD2(x, D)) }; for j in 0...cz { let z = -D + 2 * D * Float(j) / Float(cz); ridge(SIMD2(-W, z), SIMD2(W, z)) }
+                for i in 0..<cx { for j in 0..<cz { let x0 = -W + 2 * W * Float(i) / Float(cx), x1 = x0 + 2 * W / Float(cx), z0 = -D + 2 * D * Float(j) / Float(cz), z1 = z0 + 2 * D / Float(cz), y = max(max(h(x0, z0), h(x1, z0)), max(h(x0, z1), h(x1, z1))) + 0.17
+                    a.f.quad(SIMD3(x0, y, z0), SIMD3(x0, y, z1), SIMD3(x1, y, z1), SIMD3(x1, y, z0), Mat.paddy, rgb(0.055, 0.045, 0.026), hint: SIMD3(0, 1, 0)) } } }
             let shed = f.variant > 0.60 && W > 5 && D > 5
             if f.fence || shed { let wood = rgb(0.21, 0.155, 0.10), e: Float = 0.7
                 func line(_ x0: Float, _ z0: Float, _ x1: Float, _ z1: Float) { let L = hypotf(x1 - x0, z1 - z0), n = max(1, Int(L / 2.6)); var q = SIMD3<Float>.zero
                     for i in 0...n { let t = Float(i) / Float(n), x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t, y = h(x, z); a.f.box(x - 0.07, x + 0.07, y - 0.3, y + 1.15 + 0.08 * a.r(), z - 0.07, z + 0.07, Mat.weathered, wood); let c = SIMD3(x, y, z); if i > 0 { for dy in [Float(0.45), 0.95] { a.f.beam(q + SIMD3(0, dy, 0), c + SIMD3(0, dy + 0.05 * (a.r() - 0.5), 0), 0.08, Mat.weathered, wood) } }; q = c } }
                 if f.fence { line(-W - e, -D - e, W + e, -D - e); line(W + e, -D - e, W + e, D + e); line(-W - e, D + e, -1.6, D + e); line(1.6, D + e, W + e, D + e); line(-W - e, -D - e, -W - e, D + e) } }
-            if shed { let sx = W - 3, sz = -D + 2.6, y = max(h(sx - 2, sz), h(sx + 2, sz)); a.f.box(sx - 2.4, sx + 2.4, y - 1, y + 2.5, sz - 1.7, sz + 1.7, Mat.weathered, rgb(0.23, 0.16, 0.10)); a.f.gable(4.8, 3.4, y + 2.5, 1.5, over: 0.4, alongX: true, input.development >= 9 ? Mat.iron : Mat.thatch, input.development >= 9 ? rgb(0.20, 0.17, 0.15) : rgb(0.36, 0.27, 0.12), wall: Mat.weathered, wallCol: rgb(0.23, 0.16, 0.10), seed: 0.3, cx: sx, cz: sz); a.f.box(sx - 0.7, sx + 0.7, y - 0.2, y + 2, sz + 1.68, sz + 1.76, Mat.planks, rgb(0.10, 0.065, 0.04)) }
+            if shed, input.development < 1 { let q = at(W - 3, -D + 2.6); var g = arch(era: 0, hash(fi, 5, 1)); g.f.place(x: q.x, y: ground.height(q), z: q.y, yaw: f.yaw); g.stoneAgeHome(5, 5, fine: input.population < 1500, yard: false); commit(g, at: q, grow: false) }
+            else if shed { let sx = W - 3, sz = -D + 2.6, y = max(h(sx - 2, sz), h(sx + 2, sz)); a.f.box(sx - 2.4, sx + 2.4, y - 1, y + 2.5, sz - 1.7, sz + 1.7, Mat.weathered, rgb(0.23, 0.16, 0.10)); a.f.gable(4.8, 3.4, y + 2.5, 1.5, over: 0.4, alongX: true, input.development >= 9 ? Mat.iron : Mat.thatch, input.development >= 9 ? rgb(0.20, 0.17, 0.15) : rgb(0.36, 0.27, 0.12), wall: Mat.weathered, wallCol: rgb(0.23, 0.16, 0.10), seed: 0.3, cx: sx, cz: sz); a.f.box(sx - 0.7, sx + 0.7, y - 0.2, y + 2, sz + 1.68, sz + 1.76, Mat.planks, rgb(0.10, 0.065, 0.04)) }
             commit(a, at: P.c, grow: false)
             func clear(_ x: Float, _ z: Float, _ e: Float) -> Bool { abs(x) < W - e && abs(z) < D - e && !(shed && x > W - 6.2 && z < -D + 5.4) }
-            func crop(_ kind: CityTreeKind, _ step: Float, _ scale: Float, _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ blend: Float) {
-                var x = -W + step * 0.5 + 0.2; while x < W { var z = -D + step * 0.5 + 0.2; while z < D { defer { z += step }; if !clear(x, z, step * 0.45) { continue }
-                    let q = at(x, z), n = CityGround.noise(q * 9) * 0.6 + r.nextFloat() * 0.4, c = simd_clamp(mix(a, b, n * blend) * (0.85 + 0.3 * n), SIMD3(repeating: 0), SIMD3(repeating: 1)) * 255, pk = Float(Int(c.x) << 16 | Int(c.y) << 8 | Int(c.z)), turn: Float = r.nextFloat() < 0.5 ? 1 : -1
-                    trees[kind.rawValue].append(CityTreeInstance(posScale: SIMD4(q.x, ground.height(q) + 0.10 * cityMetre, q.y, scale * (0.92 + 0.16 * r.nextFloat()) * cityMetre), rot: SIMD4(P.cs * turn, P.sn * turn, pk, r.nextFloat()))) }; x += step } }
-            func orchard(_ kind: CityTreeKind, _ step: Float, _ s: Float) { var x = -W + step * 0.6; while x < W { var z = -D + step * 0.6; while z < D { if clear(x, z, 1.2) { plant(kind, at(x + r.nextFloat() * 0.5, z + r.nextFloat() * 0.5), s * (0.85 + 0.3 * r.nextFloat()), &r) }; z += step }; x += step } }
-            switch look.style {
-            case 3: orchard(.broadB, 5.0, 0.42)
-            case 4: orchard(.palm, 6.0, 0.95)
-            case _ where grow == 0: break
-            case 5: crop(.grain, 3.6, 2.0 * max(0.35, grow), green * 1.1, col, 0.8)
-            case 6, 0: crop(.grain, 1.9, max(0.3, look.height * 11 * grow), col, ear, 0.9)
-            case 2: crop(.grain, 1.7, 0.8 * grow, green * 1.2, ear, input.season == .summer ? 0.7 : 0.1)
-            case 8: crop(.leafy, 3.4, 1.9, green * 0.9, col, 0.7)
-            default: crop(.leafy, 2.0, 0.65 + 0.5 * grow, green, col, 0.7)
-            }
+            // Every plant of the crop is set out once; `grow` then ages them with the calendar.
+            let gap = look.step, nx2 = max(1, Int(2 * W / gap.x)), nz2 = max(1, Int(2 * D / gap.y)), k0 = look.kind.rawValue, first = trees[k0].count; var vary: [SIMD2<Float>] = []
+            for i in 0..<nx2 { for j in 0..<nz2 {      // whole rows, centred on the plot
+                var x = (Float(i) + 0.5 - Float(nx2) / 2) * gap.x, z = (Float(j) + 0.5 - Float(nz2) / 2) * gap.y; if look.single { x += (r.nextFloat() - 0.5) * 0.5; z += (r.nextFloat() - 0.5) * 0.5 }
+                if !clear(x, z, look.single ? 1.2 : gap.x * 0.42) { continue }
+                let q = at(x, z), patch = CityGround.noise(q * 5 + 31), turn: Float = r.nextFloat() < 0.5 ? 1 : -1, spin = r.nextFloat() * 6.2832
+                vary.append(SIMD2((patch - 0.5) * 12 + (r.nextFloat() - 0.5) * 4, 0.80 + 0.4 * (CityGround.noise(q * 9) * 0.6 + r.nextFloat() * 0.4)))
+                trees[k0].append(CityTreeInstance(posScale: SIMD4(q.x, ground.height(q) + 0.10 * cityMetre, q.y, (look.kind == .vine ? 1 : 0.93 + 0.14 * r.nextFloat()) * cityMetre),
+                                                  rot: SIMD4(look.single ? cosf(spin) : P.cs * turn, look.single ? sinf(spin) : P.sn * turn, 2, 0.98 * r.nextFloat()))) } }
+            cropFields.append(CityCropField(look: look, first: first, count: trees[k0].count - first, roll: roll, vary: vary))
         }
     }
 
@@ -509,7 +541,7 @@ final class CityGround {
     }
     static func ridged(_ p: SIMD2<Float>) -> Float { var q = p, a: Float = 0.55, s: Float = 0; for _ in 0..<6 { let n = 1 - abs(noise(q) * 2 - 1); s += n * n * a; q = SIMD2(q.x * 1.7 - q.y * 1.1, q.x * 1.1 + q.y * 1.7) + 7.7; a *= 0.48 }; return s }
 
-    init(_ l: CityMapLayout, development: Double) {
+    init(_ l: CityMapLayout, development: Double, field: Bool = false) {
         outward = [SIMD2<Float>(0, 1), SIMD2(1, 0), SIMD2(0, -1), SIMD2(-1, 0)][((l.waterSide % 4) + 4) % 4]
         core = l.radius * 1.2 + 0.5; coreN = 230; coreStep = core * 2 / Float(coreN)
         var ax: [Float] = [], far: [Float] = []; var s = coreStep, x = core
@@ -532,7 +564,7 @@ final class CityGround {
                     h += k * land * clear * max(0, roll - 0.30) * (1.5 + 4.2 * hilly) * min(1.6, 0.6 + r / 60)
                     for (c, H, rad) in peaks { let d = simd_distance(p, c) / (rad * 1.9); if d < 1 { let g = (1 - d * d); h += land * clear * k * H * g * g * (0.30 + 0.95 * Self.ridged(p * 0.32 + sd)) } }
                 }
-                if l.waterKind > 0 { let d = simd_dot(p, o) - l.shoreDistance - 0.45; if d > 0, l.waterKind == 2 || d < l.riverWidth + 0.35 { h = -0.05 } }
+                if l.waterKind > 0 { let d = simd_dot(p, o) - l.shoreDistance - 0.45; if field { let e = d + 0.45, k = min(1, max(0, -e / 1.5)); h = e < 0 ? h * k * k * (3 - 2 * k) + min(0.03, -e * 0.05) : max(-0.5, -e * 0.12) } else if d > 0, l.waterKind == 2 || d < l.riverWidth + 0.35 { h = -0.05 } }
                 b[iz * n + ix] = h
             } }
         }

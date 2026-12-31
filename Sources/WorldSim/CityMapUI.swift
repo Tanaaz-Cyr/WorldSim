@@ -50,6 +50,9 @@ struct CityMapSnapshot {
 }
 
 extension CityMapSnapshot {
+    /// Days of the farming year, counted as in the northern hemisphere.
+    var growDay: Double { Double(localDay - 1) + localSeconds / 86400 + (latitude >= 0 ? 0 : 182.5) }
+
     init(city c: City, nation n: Nation?, region r: RegionInfo?) {
         population = c.population
         level = c.level
@@ -248,7 +251,7 @@ struct CityMapWindowView: View {
                                     .foregroundColor(Theme.faint)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.7)
-                                Text("Settlement: \(layout.settlementClass.title) · \(layout.dwellingTarget) houses · \(layout.farms.count) farm plot\(layout.farms.count == 1 ? "" : "s") · Crops grown here: \(layout.crops.isEmpty ? "none" : layout.crops.joined(separator: ", "))")
+                                Text("Settlement: \(layout.settlementClass.title) · \(layout.dwellingTarget) houses · \(layout.farms.count) farm plot\(layout.farms.count == 1 ? "" : "s") · \(layout.fieldNote)")
                                     .font(.system(size: 9.0, weight: .bold, design: .rounded))
                                     .foregroundColor(settlementColor)
                                     .lineLimit(1)
@@ -473,9 +476,9 @@ struct CityMapWindowView: View {
                                         .font(.system(size: 9.6, weight: .bold, design: .rounded))
                                         .foregroundColor(Theme.green)
                                         .fixedSize(horizontal: false, vertical: true)
-                                    Text(layout.crops.isEmpty
-                                         ? "This \(placeWord) has no fields of its own."
-                                         : "Fields around this \(placeWord): \(layout.crops.joined(separator: ", ")) · \(layout.farms.count) farm plot\(layout.farms.count == 1 ? "" : "s") (a village is mostly small houses and farms; a town has fewer farms and more houses; a city has almost none)")
+                                    Text(layout.farms.isEmpty
+                                         ? (layout.farming ? "This \(placeWord) has no fields of its own." : "No fields around this \(placeWord): farming has not been discovered yet.")
+                                         : "Fields around this \(placeWord): \(layout.grown.joined(separator: ", ")) · \(layout.farms.count) farm plot\(layout.farms.count == 1 ? "" : "s") (a village is mostly small houses and farms; a town has fewer farms and more houses; a city has almost none)")
                                         .font(.system(size: 8.9, weight: .bold, design: .rounded))
                                         .foregroundColor(Theme.amber)
                                         .fixedSize(horizontal: false, vertical: true)

@@ -42,6 +42,11 @@ over territory, resources and ambition.
   still bring a shower. Cyclones are tracked
   as moving systems that intensify over warm ocean, decay over land and are rendered as animated
   vortices with an eye, spiral bands and lightning.
+- **True land colours** — the globe is coloured from the live biome map: rainforest and forest dark
+  green, boreal forest blue-green, grassland light green, savanna yellow-green with groves, desert
+  sand, tundra olive-brown. Borders wander and interlock, damp grass is greener than dry, and the
+  colours move when the climate changes a biome. Rock, snow, beaches and rivers are painted on top.
+  In the Weather view a nation's colour only just tints its land; the Political view shows it fully.
 - **Living biome patches that change in real time** — a slow ecology layer tracks plant-available
   wetness, monthly rain, drought memory and greenness on every land cell. Rain events green the
   land quickly (lush patches spread), while places that go without effective rain accumulate
@@ -196,6 +201,17 @@ over territory, resources and ambition.
   desert, tundra, alpine): fighting on the same kind of ground as the battlefield gives that side a
   +22 % advantage, while fighting on other ground (e.g. a forest capital fighting on plains) gives
   none. Battle deaths are subtracted from the population of the realm that lost them.
+- **Navy and Air Force** — a coastal nation founds a **Navy** once it knows *Maritime Trade*, and any
+  nation founds an **Air Force** once it has both engines (*Automobiles*) and light strong metal
+  (*Alloy Steels*). Both are built up ship by ship and aircraft by aircraft over years, move from war
+  galleys to ships of the line, ironclads, battleships and a fusion fleet, and from biplanes to
+  jets, drones and spaceplanes, strengthen the defence of cities, and win or lose command of the
+  sea and sky in war.
+- **Watch the battle in real time** — `Watch the battle` in the war sheet (or the binoculars beside a
+  war) opens the front as a live battlefield in the manner of the classic real-time strategy games:
+  hundreds of individually simulated soldiers, archers, riders, chariots, siege engines, cannon,
+  tanks, ships and aircraft of both nations, each in the arms of its own era, fighting on the
+  front's real land, under its real sun, season and weather.
   Captured cities keep their original population as a `founderShare` that slowly decays toward
   the conquerors through assimilation (*Aurelia 83 % / Original Lagash Dominion 17 %*), and can be
   retaken. Every nation tracks GDP, treasury, tax rate, happiness, stability, food security,
@@ -361,24 +377,36 @@ over territory, resources and ambition.
   sills, jambs, timber mullions, stone thresholds, shutters) instead of flat boxes. The city
   shader adds world-space surface grain/mottling, ground grime on vertical walls, filmic tone
   response with mild desaturation, and the city view uses 4× MSAA for smooth edges.
-- **Living streets — real rigged 3D people with purpose.** Walking people are **Blender-authored
-  skinned 3D humanoid meshes**, not procedural boxes. The assets in `Resources/Characters/` are
-  exported in **FBX and GLB** (also `.blend` sources) with embedded textures, full-body skeletons
-  (68 joints including 15 finger bones per hand and facial controls: jaw, brows, eyelids, lips),
-  IK control bones/constraints for arms and legs (hand_ik/foot_ik + elbow/knee poles), layered
-  skin weights, facial shape keys (Blink, BrowUp, Smile, MouthOpen, MouthWide) and named
-  animations: **Idle (standing), Walk, Run, Sit, PickUp, Talk (lip-sync/jaw)**. The assets are
-  compatible with Blender, Unity and Unreal; WorldSim loads the GLBs directly, plays skeleton
-  animations with real-time GPU skinning, and renders them with textures, per-person skin/hair/
-  clothing tint, soft shadows and the city's filmic lighting. Character variants cover ancient
-  tunics, long dress, coat, bare wraps and heavy cloaks, plus modern outfits.
-  **Clothing adapts to era, temperature and season, and to the garment industry:** in ancient
-  eras warm summer weather (and warm regions) makes people wear fewer clothes — men and women go
-  **topless** in simple wrap garments (`human_male_bare` / `human_female_bare`); cool weather
-  gives them tunics/dresses or heavy **cloaks** (`human_male_cloak` / `human_female_cloak`).
-  As eras advance, the garment-industry factor (`smoothstep(2.5, 8.5, development)`) rises and
-  clothing coverage increases; from the Industrial Age onward (development ≥ 8.5) everyone is
-  fully clothed in modern/coat/dress outfits regardless of climate.
+- **Living streets — scanned people in the dress of their age.** People are photographed, rigged
+  human scans (Microsoft Rocketbox, MIT) with motion-captured walking, talking, sitting, running and
+  cheering. Skin and hair follow latitude. `CityClothes.swift` measures each scan's body and cuts
+  period clothes to it — tunics, gowns, coats, cloaks, aprons, hoods and fifteen kinds of headwear —
+  on the same skeleton, so they move with the wearer. `CityFashion.swift` decides who wears what:
+  - **Stone** fur and hide · **Bronze** short wool tunics, tiered dresses · **Iron** checked wool and
+    cloaks · **Classical** white tunics, togas and pallas · **Early Medieval** long tunics, veils,
+    hoods · **High Medieval** kirtles, wimples, hose, straw hats · **Renaissance** doublets, berets,
+    full gowns · **Age of Sail / Enlightenment** open coats, waistcoats, breeches and stockings,
+    tricornes, petticoats, bonnets · **Industrial** frock coats, top hats, flat caps, dark full
+    dresses · **Electric** suits with bowlers and fedoras, calf-length dresses, cloches · **Atomic**
+    suits, swing dresses, headscarves · **Information** today's clothes · **Orbital** technical
+    fabric with lit seams.
+  - Climate changes it: cold adds cloaks and coats, heat removes them; in the **Stone Age both men
+    and women in warm/tropical lands go topless** in a short hide/plant wrap around the hips and
+    upper thighs, with a sculpted bare torso (clearly defined breasts and areolae/nipples on women,
+    bare chest on men); deserts wear long loose robes, turbans and veils, and East Asia
+    wide-sleeved belted robes and conical hats.
+- **Stone Age homes follow the land.** `CityHuts.swift` builds round and long houses of woven saplings,
+  mud and shaggy thatch, grass beehives, hide tents on poles, bone-and-skin houses in the cold, and
+  mud domes on field stones in the desert, with hearths, drying hides, baskets, firewood and
+  grinding stones outside. No windows, planks or barrels before the Bronze Age.
+- **Rain clears the streets.** About 60 % of people stay out in light rain, a third in rain and a
+  sixth in a downpour; benches and children's games empty first, and people come and go gradually.
+  `CityUmbrella.swift` gives umbrellas to those who can afford one: cloth on steel ribs from the
+  Enlightenment, oiled paper on bamboo from the Classical age in East Asia. Ownership grows with the
+  era and the city's wealth per person; earlier peoples and the poor go without.
+- **Children.** Boys and girls, dressed for the same age as the adults, walk beside a parent (and
+  take after them), stand by grown-ups who are talking, or chase each other along the street. They
+  are about a quarter of the people outdoors in early ages and about a sixth in modern ones.
 - **Persistent residents tracked by identity, with purpose.** Every settlement stores a stable
   roster of residents (`CityResident`): each has a fixed appearance seed, walking speed (slow
   natural pace, ~0.028–0.046 world units/s), gait sway, phase and a **purposeful loop**
@@ -446,7 +474,9 @@ over territory, resources and ambition.
   unending. A river is a bounded strip across its width that runs far along the valley, with an
   explicit raised opposite-bank land strip, pale far shore lip and seasonal far-bank vegetation,
   so panning across a river clearly shows the opposite shore.
-  - **Markets** are likewise determined by trade level and era: a poor ancient/medieval town gets
+  - **Markets** open only once the nation knows **Market Squares** (Bronze Age, Trade & Economy). Until
+    then the site is open grass, nobody walks there to trade and the city lists no Market.
+    After that they are determined by trade level and era: a poor ancient/medieval town gets
     only a handful of open jittered stalls (woven cloth awnings, trestle tables, striped valances)
     around a well; busier towns add a permanent hall — a colonnaded classical stone market, a
     timber-framed medieval hall with bell turret, a stone/brick arcade with columns and cupola,
@@ -608,6 +638,8 @@ source string, so the same code works from `swift run` and inside the `.app`.
 | Move the city window | Drag its header strip (the top of the window) | — |
 | Close the city window | Close button (red) — the app and the globe stay open | — |
 | Open a war from the map | Click the crossed-swords marker at the front line | — |
+| Watch a battle | **Watch the battle** in the war sheet, or the binoculars beside an active war in the nation sheet | — |
+| Look around a battlefield | Same as the city view; click a soldier to follow them, **Side markers** switches the coloured rings on or off | — |
 | Open the AI panel | **AI** tab in the lower-right panel | — |
 | Pick the AI model | Model menu at the top of the AI panel (refresh ⟳ reloads the list from the server) | — |
 | Turn AI decision-making on / off | **Off** / **AI · Ollama** buttons in the AI panel | — |
@@ -921,7 +953,7 @@ How the city is built and updated:
   the renderer rebuilds the static mesh (also when the settlement class or population/dock size
   bucket changes) while keeping the same camera; growing the population appends new parcels
   without moving the existing ones, shrinking removes the last ones. Villages have only a small
-  central square and market with no civic/temple/park/railway/airfield sites; those appear
+  central square (and, once Market Squares is known, a market) with no civic/temple/park/railway/airfield sites; those appear
   progressively in towns and cities.
 - **Organic shape and street plan.** `CityMapLayout.make` first defines a random area-normalised
   warped footprint (stretch, squash, odd harmonics and a unilateral lobe; never symmetric), then
@@ -956,19 +988,29 @@ How the city is built and updated:
   are rejection-sampled outside the built-up footprint on their own SplitMix64 stream, so existing
   parcels and farms stay put when the targets change; the rendered farm count drops one plot at a
   time as the population grows.
-- **Consistent, specific crops.** Each city's crops (`cropList(seed:biome:)`) are chosen
-  deterministically from its saved map seed and the terrain biome (e.g. dates, chickpeas and
-  barley in a desert; maize, taro and soybeans in rainforest; barley, potatoes and oats in cold
-  lands; wheat, barley, oats and other temperate crops elsewhere). The list is stored on the
-  layout and shown in the 3D city window, and every field's visual is drawn from that crop — not
-  random per visit: grain fields show patchy striped beds with seed heads (wheat, barley, oats,
-  rye, millet, sorghum, rice), flax rows carry blue flowers, pulses/vegetables and roots grow as
-  leafy clumps, olives and figs are small orchards with fruit, dates are palms with drooping
-  fronds, maize and sugarcane are tall stalks with tassels, bananas/taro are broad-leaf clumps,
-  and grapes are post-and-wire trellised vines with dark clusters. Fields also follow the
-  seasons: sprouts in spring, full/golden in summer, stubble/harvest tones in autumn and frosted
-  fallow or hardy shoots in winter. Some plots have a wooden post-and-rail fence or clipped hedge
-  and a small corner shed.
+- **Fields appear once farming is discovered.** A village or town has no fields until its nation knows
+  an Agriculture technology beyond the Foraging it starts with (`knowsFarming`, `agriTech ≥ 2`).
+- **They grow what that spot grows.** `cityFarming(id:)` runs the food simulation's own crop rule
+  (`cropMix`) on the settlement's cell, using its lasting climate — mean temperature, soil moisture,
+  normal rainfall, river, irrigation — and the nation's farming knowledge. Up to six crops share the
+  plots by their weight in that rule. A desert without a river and the ice caps have no fields; new
+  crops (rice, maize, potatoes, sugarcane …) appear when the nation has the knowledge for them. The
+  city window names the crops that have a field, or says that farming is not discovered yet.
+- **Every crop has its own plants** (`CityCrops.swift`): wheat and rye ears, nodding awned barley, oat
+  sprays, millet tails, russet sorghum, rice in banked, flooded paddies, blue-flowered flax, maize with
+  tassels and cobs, jointed sugarcane, bananas, taro, vines on posts and wires, olive and fig orchards,
+  date palms, peas on sticks, low pulses, flowering potatoes, turnips, cabbages and leeks. Some plots have a
+  post-and-rail fence and a small shed.
+- **Fields follow the calendar, crop by crop.** Every crop has its own working year
+  (`CityCropLook.Calendar`): bare worked soil, pale seedlings, deepening green, flowers or ears, the turn
+  to its own ripe colour, harvest, stubble, and the plough again. Wheat and rye are sown in autumn, stand
+  short through winter and ripen by July; barley and oats are sown in spring; maize, millet, rice and
+  sorghum ripen in September; turnips stand into winter; rice and taro basins lie flooded before
+  planting. Vines and figs open, set fruit, colour and drop their leaves; olives and dates stay green
+  while the fruit ripens. Work starts later nearer the poles, the southern hemisphere is half a year
+  apart, and where there is no real winter each field is sown again after its harvest, so neighbouring
+  fields stand at different stages. Plants age with the simulated date (`CityWorld.grow(day:)`) without
+  rebuilding the scene, a few days apart within a field.
 - **No pre-made empty roads or paths.** The seeded street skeleton is generated first so parcel
   positions stay deterministic as the population changes, but after houses, markets, plazas and
   other built parcels are placed, every street is **pruned to the stretches that actually serve a
@@ -1052,7 +1094,8 @@ the project, progress in RP and output per day); clicking a locked node explains
 prerequisite in the footer. **Grant Technology…** (the free-technology picker) keeps its searchable
 era-filtered card list. When a project completes, all its bonuses apply immediately (farm,
 expansion, military, economy, research, happiness, health, stability, administration, irrigation,
-assimilation, communication) and the cheapest available technology is picked automatically, so
+assimilation, communication) and the available technology that can be finished soonest is picked
+automatically, so
 research never stalls. Progress invested in an abandoned project is kept.
 
 **Granting a free technology.** The nation sheet's `Grant Technology…` button opens a searchable,
@@ -1099,13 +1142,31 @@ starves education or hoards gold instead of funding it wants and builds fewer in
 
 **Research model.** Output in research points per day is
 
-`0.00155 × (population / 300)^0.45 × growth × communication^0.30 × education × universities × creativity × intelligence × government × contentment × research techs × war penalty`
+`0.00023 × people × growth × communication^0.80 × education × universities × creativity × intelligence × government × contentment × research techs × war penalty ÷ lead slowdown`
 
-(The base rate is 0.00155: 5× faster than the earlier divide-by-10 rate of 0.00031, and half
-the original 0.0031, so research points remain harder to earn than at first.)
+**Lead slowdown: progress keeps to Earth's calendar.** Every era has its real-world opening date:
 
-- **Population size** — science is done by people; a 3,000-strong nation produces about three
-  times as much as a founding band of 300 (diminishing returns, exponent 0.45).
+| Era | Opens | Era | Opens |
+|---|---|---|---|
+| Stone Age | already half over in 3000 BC | Age of Sail | 1550 AD |
+| Bronze Age | 2600 BC | Enlightenment | 1700 AD |
+| Iron Age | 1200 BC | Industrial Age | 1800 AD |
+| Classical Age | 500 BC | Electric Age | 1880 AD |
+| Early Medieval | 500 AD | Atomic Age | 1940 AD |
+| High Medieval | 1000 AD | Information Age | 1980 AD |
+| Renaissance | 1400 AD | Orbital Age | 2020 AD |
+
+A technology's own date lies within its era according to its tier (tiers I–IV open at 0, 25, 50 and
+75 % of the era). From that date onward it is researched at full speed. Before it, research is
+divided by `exp(20 × lead)`, where `lead` is how far ahead of the calendar it is, measured in eras,
+up to 300× slower. Strong nations can therefore still run ahead of history, but only by a fraction
+of an era, while small or late nations are not held back and can catch up. The slowdown applies to
+the RP/day shown for the current project, and the research tree names it ("ahead of its time, N×
+slower"). Dates and strength are `TechTree.eraStartYears`, `leadSteepness` and `maxLeadSlowdown`.
+
+- **Population size** — science is done by people: `people = (population / 300)^0.45` up to a million
+  (a 3,000-strong nation produces about three times as much as a founding band of 300), and beyond a
+  million only half as much again for every tenfold.
 - **Growth** — a growing people has more young minds and more exchange: the growth factor runs from
   0.78 for a stagnant population to 1.0 at about 0.8 % a year and up to 1.13 for faster growth.
 - **Literacy** — the main engine: `education = 0.85 + 0.55 × literacy` (0.85 at 0 % literacy, 1.40
@@ -1124,14 +1185,14 @@ the original 0.0031, so research points remain harder to earn than at first.)
 - **Intelligence** — `0.85 + 0.30 × intelligence` directly on research, and more importantly
   through literacy (`0.70 + 0.60 × intelligence`): intelligence assists education, so clever
   peoples turn the same schools into far higher literacy, which compounds into research.
-- **Communication** (`1 + Σ communication` from researched technologies, raised to 0.30) — every
+- **Communication** (`1 + Σ communication` from researched technologies, raised to 0.80) — every
   technology adds a little by spreading people and trade (Writing & Science 0.022·k, Trade
   0.020·k, Transport 0.018·k, Governance 0.012·k, …), and milestone technologies add a step
   change spread over their four tiers: Early Writing +1.2, Alphabetic Script +1.2, Libraries +1.5,
   Monastic Schools +1.5, Universities +2.5, Printing +4.0, Scientific Journals +3.0, Encyclopedias
   +2.5, Public Schools +4.0, Electric Media +7.0, Computer Science +7.0, Internet +12.0, Digital
   Governance +6.0, Artificial Intelligence +10.0. Communication raises literacy and knowledge,
-  and keeps a modest direct multiplier.
+  and multiplies research directly, which is what lets science accelerate in the modern eras.
 - **Government** (republic, technocracy and merchant republics ahead; theocracies and feudal
   realms behind), **contentment**, Research technologies (up to +144 %) and war (−20 %) scale the
   total. The nation sheet shows Literacy, Schools and Universities tiles and the research line
@@ -1139,11 +1200,13 @@ the original 0.0031, so research points remain harder to earn than at first.)
   creativity/intelligence contribution; Markdown saves record them too, and the AI rulers are told
   about education in their rules and state.
 
-The practical effect: with the base rate at 0.00155 (5× faster than the divide-by-10 rate and
-half the original 0.0031), research points are still scarce — a typical people earns its first
-new Stone Age technology only after a decade or two, and leaving the Stone Age takes a couple of
-centuries, shortening gradually as writing, printing, schools and universities lift literacy and
-as population grows. Relative comparisons still hold: in an attribute comparison, a highly
+The practical effect, measured on simulated worlds run from 3000 BC to 2100 AD: a typical nation
+opens the Bronze Age about 2600–2000 BC, the Iron Age about 1600–1400 BC, the Classical Age about
+670–600 BC, the Early Medieval about 200–290 AD, the High Medieval about 900 AD, the Renaissance
+about 1320, the Age of Sail about 1530, the Enlightenment about 1680, the Industrial Age about
+1790, the Electric Age about 1870, the Atomic Age about 1935, the Information Age about 1980 and
+the Orbital Age from about 2020. A tiny one-city people can lag by a thousand years or more.
+Relative comparisons still hold: in an attribute comparison, a highly
 creative but unintelligent people (creativity 95, intelligence 25) out-produced a highly
 intelligent but uncreative one at the start; the intelligent people's higher literacy compounded
 into faster growth and research later.
@@ -1378,9 +1441,21 @@ they grow with the economy and become more modern with the era:
   (`max(2, population × (1.2% + 0.22% × era + 0.15% × strength + 0.0006% × technologies))`).
   The daily cost per soldier rises with **era and research level**:
   `0.18 + 0.09 × era + 0.05 × min(military tech bonus, 6) + 0.0008 × technologies` gold/day,
-  multiplied by the government's military multiplier and by **1.5 while at war**. The army count
-  and its total gold/day are shown in the nation sheet's Military tile and budget; soldiers also
-  contribute to city defense.
+  multiplied by the government's military multiplier and by **1.5 while at war**. It is an average:
+  a knight or tank crew costs about twice as much a day as a spearman. The army count and its total
+  gold/day are shown in the nation sheet's Military tile and budget; soldiers also contribute to
+  city defense.
+- **Units, weapons and armour:** the army is made of the **fixed unit types of its era** (e.g.
+  Legionaries, Auxiliary Archers, Cavalry and Siege Engineers in the Classical Age). A soldier joins
+  only when the state has **bought the whole kit** of the unit: weapons, helmet and armour, a war
+  horse for riders, a share of the gun or tank for crews. A kit costs 60–520 days of that soldier's
+  upkeep; the nation sheet lists every part and its price. Order of payment: soldiers' pay and
+  upkeep right after city and facility upkeep, then purchases alongside the other policies. Ships and
+  aircraft are bought from the same budget. About 4 % of the soldiers retire a year and, with the
+  fallen, have to be replaced at full price. When a new era brings new arms, units keep their old
+  weapons until they are re-equipped at 60 % of a kit. Unpaid soldiers leave within months. An army
+  that is small, outdated or unpaid lowers the nation's military strength (to as little as 41 %),
+  a large modern one raises it by up to 25 %.
 - **Administration & courts:** `0.20% + 0.05% × era + 0.03% × cities`.
 - **Education & schools:** `0.04% + 0.07% × era + 0.40% × literacy`.
 - **Health & sanitation:** `0.03% + 0.06% × era + 0.10% × min(health tech bonus, 2.5)`.
@@ -1423,9 +1498,10 @@ behind → more science). Spending policy is linked to real outcomes:
   `clamp(0.75 + 0.25 × scienceFunding, 0.75, 1.75)`.
 - **Administration → tax collection & stability:** tax revenue is multiplied by
   `clamp(0.80 + 0.20 × adminFunding, 0.80, 1.20)`.
-- **Military → standing army & defense:** the military budget buys soldiers at the current
-  per-soldier cost (`standing army = military budget / (soldier cost × government × war factor)`),
-  so more military spending means a larger, better-equipped army and stronger city defense.
+- **Military → standing army & defense:** the military budget sets the army it can keep
+  (`90 % of the budget / (soldier cost × government × war factor)`, at most 12 % of the people, 16 %
+  in war); what upkeep leaves over buys kits, new weapons, ships and aircraft, so an army grows and
+  modernises over years rather than at once.
 
 Non-AI nations fall back to the era baseline rates below. The nation sheet shows the chosen
 percentage beside each expense line and adds a **Life expectancy** tile.
@@ -1549,8 +1625,31 @@ winning and by how much (judged from current military strength, home-terrain adv
 battlefield, and regions and cities taken), the battlefield land type, each side's **home terrain**
 (its capital city area) and whether that gives it the familiar-ground bonus, how many people are
 still fighting on each side, how many have fallen, each side's military technology (number of
-Military-category advances, their latest era and cumulative military bonus), military strength and
-conquests. When a city is captured, it changes owner, loses
+Military-category advances, their latest era and cumulative military bonus), each side's ships and
+aircraft with those lost so far, military strength and conquests.
+**Navy and Air Force.** The Navy (needs a coast) advances with *Maritime Trade* (war galleys),
+*Compass Routing* (fighting cogs), *Ship of the Line*, *Bessemer Converters* (ironclads), *Alloy
+Steels* (battleships), *Mechanized Divisions* (destroyers and carriers), *Precision Strikes*
+(missile ships) and *Orbital Defense* (fusion fleet); the Air Force with *Automobiles* + *Alloy
+Steels* (biplanes, then monoplanes at the third tier of both), *Jet Aviation*, *Precision Strikes*
+(stealth fighters and drones) and *Orbital Defense* (spaceplanes). 10–16 % of the standing army
+serves at sea and 8–14 % in the air; that sets how many hulls and airframes a nation can man. A full
+navy takes 8–12 years to build and a full air force 6, faster in war and only as fast as the
+military budget can buy them; hulls and airframes wear out in about thirty years, and a new generation starts with about a third of the old numbers. In war the two fleets
+(where the front is near a coast) and the two air forces wear each other down; whoever rules the
+sky gains up to +25 % strength as attacker or +35 % as defender, and whoever rules the sea +18 % or
++28 %, so both weigh most for a nation defending itself.
+**Battlefield view.** The battle window simulates both armies unit by unit at 30–60 steps a second,
+apart from the world simulation: the war decides who fights, with what arms, how strongly and who
+wins, and the battlefield shows it. Troop types follow the nation's real mix of infantry, missile troops,
+cavalry, artillery and armour and its era; formations advance, shoot, charge, brace, break ranks to
+fight and are relieved by fresh units; guns, bombs and missiles leave craters, smoke and wrecks.
+Fleets fight offshore when the front is near the sea and aircraft duel, bomb and strafe above it.
+Land, sea, trees, light, shadows, clouds, fog, wet or snowy ground and wind are those of the front
+line, drawn by the same renderer as the cities and refreshed with the simulation. The camera has a
+lens: what it looks at is sharp, and the land before and behind goes soft; dust and powder smoke hang
+over the field, turf is worn to mud, and uniforms, arms and vehicles are dirty, chipped and used. When the war
+ends the winners cheer and the losers leave the field. When a city is captured, it changes owner, loses
 part of its population and keeps a `founderShare` for its original inhabitants that decays over
 time as the conqueror's settlers and assimilation take over. **Research inheritance:** each city
 captured transfers one technology the defeated nation knows and the capturing nation still lacks
@@ -1912,7 +2011,7 @@ unchanged.
    reaches the river threshold (the top ~4.5 % of land cells, and never a catchment below 6 rain
    units); its strength grows logarithmically with the basin ratio, from 0.42 to 1.0.
 5. **Painting.** Each river cell draws an anti-aliased tapered segment to the cell it drains into
-   (half-width ≈ 2.6–4.4 texels on the 4096 × 2048 albedo, the same physical width), so rivers trace the real flow path smoothly:
+   (half-width ≈ 1.4–3.1 texels on the 4096 × 2048 albedo, the same physical width), so rivers trace the real flow path smoothly:
    thin dark creeks merge into wide, lighter trunk rivers that reach the coast. Ice-cap and sea-ice
    cells are skipped.
 6. **Civilisation.** River strength is aggregated onto the 256 × 128 simulation grid. A cell with
@@ -2039,7 +2138,21 @@ Sources/WorldSim/
   CivilizationIcons.swift      Procedural CoreGraphics atlas for city markers (capital, city, town)
   CivilizationUI.swift         Nations tab, nation founding dialog, research tree, nation sheet
   CityMap.swift                Deterministic organic city layout: winding streets, parcels, agents, waterfront, transport sites
+  Army.swift                   Army units by era, kits and prices, upkeep, purchases, re-equipment, readiness
+  SeaAir.swift                 Navy and Air Force: classes, technology levels, strength, command of sea and sky
+  BattleSim.swift              Real-time battle: orders of battle by era, squads, soldiers, gunnery, ships, aircraft
+  BattleModels.swift           Procedural weapons, armour, engines, vehicles, ships and aircraft
+  BattleScene.swift            Turns the battle into animated figures, equipment, smoke and fire for the renderer
+  BattleUI.swift               Battle window and Watch the battle button
+  BattleTool.swift             Developer tool: off-screen battle stills and timings (`--battle-shot`)
   CityScene.swift              City 3D shaders, geometry (buildings, terrain, waterfront, people, vehicles, boats, trains, planes)
+  CityCrowd.swift              People of a city: cast, colouring, families, children at play, positions
+  CityPeople.swift             Scanned people: meshes, motions, textures and their period clothes
+  CityClothes.swift            Tailor: cuts garments and hats to each scan's body
+  CityCrops.swift              The crops of the fields: planting, seasons and plant models
+  CityHuts.swift               Stone Age homes for each climate, and the hearths and tools around them
+  CityFashion.swift            What men, women and children wear in each age and climate
+  CityUmbrella.swift           Umbrellas of each age, who owns one, and the raised arm that holds it
   CitySceneRenderer.swift      City Metal renderer, sun/weather lighting, shadow map, orbit/zoom view, window drag handle
   CityMapUI.swift              3D city window content: live header, city view, era/waterfront/people/origin/history details
   SaveFile.swift               Markdown save files: readable game record + compressed worldsim-state block

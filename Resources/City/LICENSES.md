@@ -2,11 +2,12 @@
 
 | Folder | Source | Licence |
 |---|---|---|
-| `People/` | Microsoft Rocketbox Avatar Library (converted meshes, textures and motions) | MIT, below |
+| `People/` | Microsoft Rocketbox Avatar Library (converted meshes, textures and motions, including the children, soldiers and horses) | MIT, below |
 | `Surfaces/` | Poly Haven scanned materials (resized and packed) | CC0 1.0 |
 | `Leaves/` | ambientCG leaf scans (composed into foliage cards) | CC0 1.0 |
 
-`City.metal` is part of WorldSim.
+`City.metal` and the combat motions (`People/*.wsa`, made by `scripts/assets/build_soldiers.py` from the
+Rocketbox skeletons and walk cycles) are part of WorldSim, as are all period clothes, weapons, vehicles, ships and aircraft.
 
 ## Microsoft Rocketbox Avatar Library
 

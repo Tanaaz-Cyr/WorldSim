@@ -31,8 +31,8 @@ extension CityProp {
 /// Boats, trains and aircraft, modelled in metres with the front along +z.
 extension CityPropBuilder {
     /// Stands for "take this copy's own paint colour"; replaced in `finish`.
-    private static let own = SIMD3<Float>(-1, -1, -1)
-    private static let glassCol = rgb(0.045, 0.055, 0.065), offWhite = rgb(0.74, 0.74, 0.72), steelCol = rgb(0.34, 0.35, 0.36)
+    static let own = SIMD3<Float>(-1, -1, -1)
+    static let glassCol = rgb(0.045, 0.055, 0.065), offWhite = rgb(0.74, 0.74, 0.72), steelCol = rgb(0.34, 0.35, 0.36)
 
     static func finish(_ f: inout CityForge) {
         for i in f.out.indices where f.out[i].color.x < 0 { f.out[i].color = SIMD4(0, 0, 0, -2) }
@@ -40,15 +40,15 @@ extension CityPropBuilder {
 
     // MARK: Helpers
 
-    private static func circle(_ x: Float, _ y: Float, _ z: Float, _ rx: Float, _ ry: Float, _ n: Int) -> [SIMD3<Float>] {
+    static func circle(_ x: Float, _ y: Float, _ z: Float, _ rx: Float, _ ry: Float, _ n: Int) -> [SIMD3<Float>] {
         (0..<n).map { let a = Float($0) / Float(n) * 2 * .pi; return SIMD3(x + cosf(a) * rx, y + sinf(a) * ry, z) }
     }
     /// Round body lying along z, through (z, radius, height of the axis).
-    private static func turned(_ f: inout CityForge, x: Float = 0, _ st: [(Float, Float, Float)], _ n: Int, _ mat: Int, _ col: SIMD3<Float>, caps: Bool = true) {
+    static func turned(_ f: inout CityForge, x: Float = 0, _ st: [(Float, Float, Float)], _ n: Int, _ mat: Int, _ col: SIMD3<Float>, caps: Bool = true) {
         f.loft(st.map { circle(x, $0.2, $0.0, $0.1, $0.1, n) }, { _, _ in (mat, col) }, caps: caps)
     }
     /// Thin sheet seen from both sides.
-    private static func cloth(_ f: inout CityForge, _ nu: Int, _ nv: Int, _ mat: Int, _ col: SIMD3<Float>, _ p: (Float, Float) -> SIMD3<Float>) {
+    static func cloth(_ f: inout CityForge, _ nu: Int, _ nv: Int, _ mat: Int, _ col: SIMD3<Float>, _ p: (Float, Float) -> SIMD3<Float>) {
         func n(_ u: Float, _ v: Float) -> SIMD3<Float> {
             let e: Float = 0.02, a = p(min(u + e, 1), v) - p(max(u - e, 0), v), b = p(u, min(v + e, 1)) - p(u, max(v - e, 0)), c = simd_cross(a, b)
             return simd_length_squared(c) > 1e-14 ? simd_normalize(c) : SIMD3(0, 0, 1)
@@ -59,7 +59,7 @@ extension CityPropBuilder {
             for sg in [Float(1), -1] { for (u, v) in [(u0, v0), (u1, v0), (u1, v1), (u0, v0), (u1, v1), (u0, v1)] { let m = n(u, v) * sg; f.v(p(u, v) + m * 0.012, m, mat, k) } }
         } }
     }
-    private static func rail(_ f: inout CityForge, _ pts: [SIMD3<Float>], _ h: Float, _ col: SIMD3<Float>) {
+    static func rail(_ f: inout CityForge, _ pts: [SIMD3<Float>], _ h: Float, _ col: SIMD3<Float>) {
         for i in pts.indices {
             let up = SIMD3<Float>(0, h, 0); f.beam(pts[i], pts[i] + up, 0.035, Mat.metal, col)
             if i > 0 { f.beam(pts[i - 1] + up, pts[i] + up, 0.035, Mat.metal, col); f.beam(pts[i - 1] + up * 0.5, pts[i] + up * 0.5, 0.02, Mat.metal, col) }
@@ -68,7 +68,7 @@ extension CityPropBuilder {
 
     // MARK: Boats
 
-    private struct Hull {
+    struct Hull {
         var L: Float, beam: Float, keel: Float, sheer: Float, bowRise: Float, sternRise: Float, deck: Float, stern: Float, wall: Float
         /// Position along the boat (0 stern … 1 bow) → half beam and gunwale height.
         func half(_ t: Float) -> Float { let fwd = max(0, (t - 0.45) / 0.55), aft = max(0, (0.40 - t) / 0.40); return max(0.03, beam / 2 * (1 - powf(fwd, 2.3)) * (1 - (1 - stern) * aft * aft)) }
@@ -81,7 +81,7 @@ extension CityPropBuilder {
             let k = y < m ? a + (b - a) * max(0, y - 0.10) / (m - 0.10) : b + (0.99 - b) * min(1, (y - m) / max(0.02, st - m)); return max(0.012, half(t) * k - wall)
         }
     }
-    private static func hull(_ f: inout CityForge, _ h: Hull, bottom: (Int, SIMD3<Float>), side: (Int, SIMD3<Float>), strake: (Int, SIMD3<Float>), inner: (Int, SIMD3<Float>), deck: (Int, SIMD3<Float>)) {
+    static func hull(_ f: inout CityForge, _ h: Hull, bottom: (Int, SIMD3<Float>), side: (Int, SIMD3<Float>), strake: (Int, SIMD3<Float>), inner: (Int, SIMD3<Float>), deck: (Int, SIMD3<Float>)) {
         var rings: [[SIMD3<Float>]] = []; let n = 26
         for i in 0...n {
             let t = Float(i) / Float(n), b = h.half(t), s = h.top(t), fwd = max(0, (t - 0.6) / 0.4), k = -h.keel * (1 - powf(fwd, 3)), d = h.deckY(t), bi = max(0.012, b - h.wall), bd = h.inside(t, d), rake = fwd * fwd

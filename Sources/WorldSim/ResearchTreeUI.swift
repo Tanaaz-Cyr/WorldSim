@@ -205,6 +205,7 @@ struct ResearchTreeNodeView: View {
             let names = tech.prereqs.compactMap { TechTree.tech($0)?.name }
             parts.append("Requires: " + names.joined(separator: ", "))
         }
+        if let o = tech.opens { parts.append(o) }
         let eff = tech.effects.summary()
         if !eff.isEmpty { parts.append(eff) }
         parts.append("Right-click for more actions")
@@ -313,7 +314,7 @@ struct ResearchTreeDialog: View {
                                     .foregroundColor(currentTech != nil ? Theme.amber : Theme.dim)
                                     .lineLimit(1)
                                 if let t = currentTech {
-                                    Text("\(String(format: "%.1f", currentInvested)) / \(Int(t.cost)) RP · +\(formatResearchRate(nation.researchPerDay ?? 0)) RP/day")
+                                    Text("\(String(format: "%.1f", currentInvested)) / \(Int(t.cost)) RP · +\(formatResearchRate(nation.researchPerDay ?? 0)) RP/day" + leadNote(t))
                                         .font(.system(size: 9.6, weight: .semibold, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(Theme.dim)
@@ -523,8 +524,15 @@ struct ResearchTreeDialog: View {
         }
     }
 
+    /// Says how much a project is held back for being ahead of its time.
+    private func leadNote(_ t: Technology) -> String {
+        let slowdown = TechTree.leadSlowdown(for: t, year: app.civilDays / 365.2425 - 3000.0)
+        return slowdown < 1.5 ? "" : " · ahead of its time, \(Int(slowdown.rounded()))× slower"
+    }
+
     private func focusDetail(_ t: Technology) -> String {
         var parts: [String] = []
+        if let o = t.opens { parts.append(o.lowercased()) }
         let eff = t.effects.summary()
         if !eff.isEmpty { parts.append(eff) }
         if !t.prereqs.isEmpty {

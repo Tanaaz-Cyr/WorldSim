@@ -142,7 +142,7 @@ float3 shade(Surf s, float3 wp, float3 V, float shadow, float ssao, constant U& 
     amb += u.sunColor.rgb * u.sunDir.w * saturate(L.y) * (1.0 - h * 0.7) * 0.045;
     c += (dif + s.trans * 0.5) * amb * ao;
     float3 R = reflect(-V, s.n);
-    c += skyEnv(R, s.rough, u) * envBRDF(f0, s.rough, ndv) * ao * mix(0.35, 1.0, saturate(shadow + 0.45));
+    c += (u.gmap.z > 0.5 && s.rough > 0.72 ? u.skyAmb.rgb : skyEnv(R, s.rough, u)) * envBRDF(f0, s.rough, ndv) * ao * mix(0.35, 1.0, saturate(shadow + 0.45));
     if (s.coat > 0) {
         float fr = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
         c = c * (1.0 - fr * s.coat) + s.coat * (skyEnv(R, 0.03, u) * fr * ao + sun * min(ggx(ndh, ndl, ndv, 0.12), 80.0) * 0.05 * ndl);
@@ -334,7 +334,10 @@ Surf groundSurf(VOut in, float3 N, constant U& u, constant LayerInfo* li, textur
     float sd = inside ? g.r * M : 1000.0;                 // metres from the road edge
     float parcel = inside ? g.b * M : 1000.0;             // metres from the nearest building plot
     float lvl = g.g;
-    float n1 = fbm(m * 0.09, 4), n2 = vnoise(m * 0.9);
+    // A battlefield fills the screen with ground, so its noise layers are shared instead of drawn one by one.
+    bool field = u.gmap.z > 0.5; float broad = 0.0, mid = 0.0, fine = 0.0;
+    if (field) { broad = fbm(m * 0.011 + 40.0, 3) * 1.07; mid = fbm(m * 0.055 + 17.0, 3) * 1.07; fine = fbm(m * 0.60 + 3.0, 2) * 1.16; }
+    float n1 = field ? mid * 0.72 + fine * 0.28 : fbm(m * 0.09, 4), n2 = vnoise(m * 0.9);
     int biome = int(u.gmap.w + 0.5);
     // Open land.
     int la = 25, lb = 27; float3 ca = float3(0.078, 0.096, 0.034), cb = float3(0.115, 0.095, 0.050);
@@ -345,11 +348,11 @@ Surf groundSurf(VOut in, float3 N, constant U& u, constant LayerInfo* li, textur
     else if (biome == 9) { ca = float3(0.055, 0.115, 0.030); cb = float3(0.10, 0.075, 0.04); }
     Tex A = groundTex(la, m, li, ta, tn, s), Bt = groundTex(lb, m, li, ta, tn, s);
     A.alb = mix(float3(lum(A.alb)), A.alb, 0.62); float k = smoothstep(0.46, 0.66, n1 + (n2 - 0.5) * 0.16);
-    float3 grass = ca * u.grassTint.rgb * mix(0.78, 1.22, fbm(m * 0.021 + 3.0, 3));
+    float3 grass = ca * u.grassTint.rgb * mix(0.78, 1.22, field ? broad : fbm(m * 0.021 + 3.0, 3));
     Surf o = makeSurf(mix(grass * A.alb, cb * Bt.alb, k), N, mix(A.rough, Bt.rough, k)); float3 nt = mix(A.nt, Bt.nt, k);
     float slope = 1.0 - N.y;
     if (slope > 0.10) { Tex R = groundTex(32, m, li, ta, tn, s); float r = smoothstep(0.12, 0.30, slope + (n2 - 0.5) * 0.06); o.alb = mix(o.alb, float3(0.24, 0.22, 0.19) * R.alb, r); nt = mix(nt, R.nt, r); }
-    if (inside) {
+    if (inside && u.gmap.z < 0.5) {
         float wob = (n2 - 0.5) * 1.2 + (vnoise(m * 0.25) - 0.5) * 2.5;
         // Trodden earth or paving around the buildings.
         float paved = smoothstep(1.3, 1.9, lvl);
@@ -382,6 +385,23 @@ Surf groundSurf(VOut in, float3 N, constant U& u, constant LayerInfo* li, textur
                 rc = mix(rc, float3(0.40, 0.33, 0.12) * (0.7 + 0.4 * n2), 0.75 * line * step(0.30, n2) * step(1.9, lvl));
             }
             o.alb = mix(o.alb, rc, road); nt = mix(nt, Rd.nt, road); o.rough = mix(o.rough, asp ? 0.86 : Rd.rough, road);
+        }
+    }
+    if (u.gmap.z > 0.5) {
+        // Open country is never one even green: hollows stay lush, rises are thin and dry, and feet, hooves and wheels wear it down.
+        o.alb *= mix(0.50, 0.96, smoothstep(0.28, 0.62, broad * 0.55 + mid * 0.45)) * mix(0.74, 1.14, smoothstep(0.25, 0.65, fine)) * mix(0.80, 1.14, smoothstep(0.30, 0.62, vnoise(m * 4.3 + 8.0) * 0.92));
+        if (biome == 8) { float rp = sin((m.x * 0.8 + m.y * 0.45 + fbm(m * 0.13, 3) * 7.0) * 2.1); o.alb *= 0.66 + 0.07 * rp * smoothstep(0.4, 0.6, mid); nt.x += rp * 0.12; }
+        if (biome > 2 && biome != 8) o.alb = mix(o.alb, o.alb * float3(1.30, 1.08, 0.72), smoothstep(0.50, 0.68, mid) * 0.65);
+        float lane = fbm(float2(m.x * 0.035, m.y * 0.42) + 60.0, 2) * 1.16, worn = smoothstep(0.50, 0.66, lane * 0.7 + mid * 0.3) * (1.0 - smoothstep(1.9, 3.6, abs(in.wp.z))) * (1.0 - smoothstep(5.0, 7.5, abs(in.wp.x)));
+        Tex D = groundTex(28, m, li, ta, tn, s);
+        { Tex T = D; float3 tc = biome <= 2 ? float3(0.55, 0.58, 0.64) : biome == 8 ? float3(0.36, 0.25, 0.15) : float3(0.150, 0.112, 0.072); o.alb = mix(o.alb, tc * T.alb, worn * 0.62); nt = mix(nt, T.nt, worn * 0.7); }
+        // Turf churned to mud where the armies meet, and a beach along the sea.
+        float2 q = in.wp.xz * float2(0.30, 0.42); float churn = (1.0 - smoothstep(0.35, 1.25, length(q))) * smoothstep(0.40, 0.72, mid * 0.75 + fine * 0.28 + (n2 - 0.5) * 0.10);
+        bool icy = biome <= 2; float3 mc = icy ? float3(0.50, 0.53, 0.58) : biome == 8 ? float3(0.34, 0.23, 0.135) : float3(0.165, 0.118, 0.074);
+        o.alb = mix(o.alb, mc * D.alb * mix(0.60, 1.25, smoothstep(0.28, 0.66, fine * 0.6 + broad * 0.4)), churn * 0.80); nt = mix(nt, D.nt * float3(1.4, 1.4, 1), churn);
+        if (u.water.w > 1.5) {
+            float d = (u.water.z - dot(in.wp.xz, u.water.xy)) * M + (n1 - 0.5) * 9.0, b = 1.0 - smoothstep(9.0, 17.0, d); Tex S = groundTex(icy ? 31 : 30, m, li, ta, tn, s);
+            float damp = 1.0 - smoothstep(0.0, 4.5, d); o.alb = mix(o.alb, (icy ? float3(0.72, 0.80, 0.90) : float3(0.40, 0.33, 0.225)) * S.alb * mix(1.0, 0.52, damp), b); nt = mix(nt, S.nt, b); o.rough = mix(o.rough, mix(S.rough, 0.35, damp), b);
         }
     }
     o.n = normalize(float3(nt.x, 0, -nt.y) + N * nt.z);
@@ -444,6 +464,17 @@ vertex VOut propVS(uint vid [[vertex_id]], uint iid [[instance_id]], const devic
 vertex DOut propDepthVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device VIn* v [[buffer(0)]], constant U& u [[buffer(1)]], const device PropInst* in [[buffer(3)]], constant int& casc [[buffer(4)]]) {
     DOut o; float4 p = float4(propPos(v[vid].pos.xyz, in[iid]), 1); o.position = casc < 0 ? u.viewProj * p : u.shadowVP[casc] * p; return o;
 }
+// Weapons, armour, engines of war, ships and aircraft: metres in their own frame, placed by a full matrix.
+struct ItemInst { float4x4 m; float4 color; float4 misc; };          // misc: charred, flutter, phase
+float3 itemPos(float3 p, ItemInst I, float t) { if (I.misc.y > 0) { float k = p.z * I.misc.y; p.x += sin(p.z * 3.4 - t * 7.0 + I.misc.z + p.y * 0.8) * 0.13 * k; p.y -= p.z * p.z * 0.05; } return p; }
+vertex VOut itemVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device VIn* v [[buffer(0)]], constant U& u [[buffer(1)]], const device ItemInst* in [[buffer(3)]]) {
+    VIn i = v[vid]; ItemInst I = in[iid]; VOut o; float3 p = itemPos(i.pos.xyz, I, u.params.x); o.wp = (I.m * float4(p, 1)).xyz; o.position = u.viewProj * float4(o.wp, 1);
+    float3 n = i.normal.xyz; if (I.misc.y > 0) n = normalize(n + float3(0, 0, -n.x) * cos(p.z * 3.4 - u.params.x * 7.0 + I.misc.z + p.y * 0.8) * 0.42 * I.misc.y);
+    o.n = normalize((I.m * float4(n, 0)).xyz); o.code = i.normal.w + (I.misc.w > 0 ? 131072.0 * I.misc.w : 0.0); o.color = i.color.a < -1.5 ? float4(I.color.rgb, 0) : i.color; o.color = mix(o.color, float4(0.018, 0.016, 0.015, 0), I.misc.x); o.uv = float4(i.pos.xyz / M, 1.0 + i.uv.z); return o;
+}
+vertex DOut itemDepthVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device VIn* v [[buffer(0)]], constant U& u [[buffer(1)]], const device ItemInst* in [[buffer(3)]], constant int& casc [[buffer(4)]]) {
+    DOut o; float4 p = in[iid].m * float4(itemPos(v[vid].pos.xyz, in[iid], u.params.x), 1); o.position = casc < 0 ? u.viewProj * p : u.shadowVP[casc] * p; return o;
+}
 float aoAt(float4 pos, constant U& u, texture2d<float> ao) {
     constexpr sampler s(filter::linear, address::clamp_to_edge); return ao.sample(s, pos.xy / u.screen.xy).r;
 }
@@ -489,8 +520,26 @@ fragment float4 sceneFS(VOut in [[stage_in]], bool front [[front_facing]], const
         else if (mat == 69) { o.metal = 0.9; o.rough = 0.35; }
         else if (mat == 71) { float2 m = in.wp.xz * M; float wear = smoothstep(0.30, 0.55, fbm(m * 1.7, 4)); o.alb = mix(float3(0.075), in.color.rgb, wear); o.rough = 0.7; }
         else if (mat == 72) { float2 uv; float3 T, B; planar(in.wp, G, uv, T, B); float f = fbm(uv * 5.0, 4); o.alb *= 0.35 + 1.3 * f; o.rough = 0.85; o.trans = o.alb * 0.4; o.n = normalize(N + (float3(vnoise(uv * 9.0), vnoise(uv * 9.0 + 7.0), vnoise(uv * 9.0 + 13.0)) - 0.5) * 1.1); }
+        else if (mat == 74) { float2 m = in.wp.xz * M; float t = u.params.x * 0.6; o.rough = 0.17; o.alb *= 0.7 + 0.6 * fbm(m * 0.35, 3); o.n = normalize(float3(vnoise(m * 2.3 + t) - 0.5, 14.0, vnoise(m * 2.3 + 40.0 - t) - 0.5)); }      // shallow muddy water
         else if (mat == 73) { o.rough = 0.38; o.metal = 0.25; o.coat = 1; }
         else if (mat == 68) { float2 uv; float3 T, B; planar(in.wp, G, uv, T, B); o.alb *= mix(0.85, 1.08, fbm(uv * 1.3, 3)); o.rough = 0.6; }
+    }
+    if ((code >> 17) > 0) {      // vehicles in the field: blotched paint, dust on the flanks and caked mud lower down
+        int k = code >> 17; float3 q = in.uv.xyz * M; q.y += k > 2 ? 1.5 : 0.0; float f = fbm(q.xz * 1.3 + q.y * 1.7, 4), g = fbm(q.zy * 3.1 + q.x * 2.3 + 9.0, 4);
+        if (mat == 68) { if (k == 2 || k == 4) o.alb = mix(o.alb, o.alb * float3(0.50, 0.45, 0.42), smoothstep(0.49, 0.53, fbm(q.xz * 0.55 + q.y * 0.8 + 4.0, 3)) * 0.85); o.alb *= 0.72 + 0.56 * g; o.rough = 0.62 + 0.25 * f;
+            // Welded plates, rows of bolts, chipped edges and streaks of rust and dust.
+            float3 Q = in.uv.xyz * M, gl = normalize(cross(dfdx(Q), dfdy(Q)) + 1e-9); float2 e = abs(gl.y) > 0.62 ? Q.xz : abs(gl.x) > 0.55 ? Q.zy : Q.xy; float2 w = max(fwidth(e), 1e-4); float vis = saturate(1.6 - max(w.x, w.y) * 55.0);
+            if (vis > 0.01) {
+                float2 cell = float2(1.24, 0.58), c = (fract(e / cell + float2(0.31, 0.17)) - 0.5) * cell, d = cell * 0.5 - abs(c); float l = min(d.x, d.y), seam = 1.0 - smoothstep(0.006, 0.010 + w.x, l), lip = (1.0 - smoothstep(0.012, 0.034, l)) * (1.0 - seam);
+                float2 b = float2(fract(e.x / 0.155) - 0.5, fract(e.y / 0.145) - 0.5) * float2(0.155, 0.145); float bolt = (abs(d.y - 0.045) < 0.02 ? 1.0 - smoothstep(0.013, 0.016 + w.x, length(float2(b.x, d.y - 0.045))) : 0.0) + (abs(d.x - 0.045) < 0.02 ? 1.0 - smoothstep(0.013, 0.016 + w.x, length(float2(d.x - 0.045, b.y))) : 0.0);
+                float chip = smoothstep(0.60, 0.70, fbm(e * 9.0 + 3.0, 3) + lip * 0.16), run = smoothstep(0.55, 0.85, vnoise(float2(e.x * 13.0, e.y * 0.9))) * 0.30 * step(abs(gl.y), 0.62);
+                o.alb *= 1.0 - vis * (0.62 * seam + 0.35 * saturate(bolt) * step(b.y, 0.0) + run); o.alb = mix(o.alb, float3(0.10, 0.058, 0.036), chip * vis * 0.75); o.alb += o.alb * lip * vis * 0.28; o.rough = mix(o.rough, 0.5, chip * vis);
+            } }
+        float mud = smoothstep(1.7, 0.25, q.y + (f - 0.5) * 1.6) * 0.72 + 0.12 * smoothstep(0.4, 0.7, g); o.alb = mix(o.alb, float3(0.150, 0.112, 0.074) * (0.7 + 0.6 * g), mud); o.rough = mix(o.rough, 0.95, mud); o.metal *= 1.0 - mud;
+    }
+    else if (u.gmap.z > 0.5 && mat != 70 && in.uv.w > 0.9) {      // arms and gear that have been used: dull metal, stains and dust
+        float3 q = in.uv.xyz * M; float g = fbm(q.xy * 7.0 + q.z * 5.0, 4), h = fbm(q.zy * 19.0 + q.x * 11.0 + 5.0, 3), k = smoothstep(0.32, 0.64, g) * 0.68;
+        o.rough = clamp(o.rough + 0.10 + 0.30 * (g - 0.35) + 0.15 * h, 0.12, 1.0); o.alb = mix(o.alb, float3(0.120, 0.090, 0.060) * (0.6 + 0.9 * h), k); o.metal *= 1.0 - k * 0.8; o.alb *= 0.80 + 0.36 * h;
     }
     if (mat != 66 || in.n.y > 0.4) weather(o, in.wp, N.y, u);
     return float4(fogged(shade(o, in.wp, V, shadow, aoAt(in.position, u, aoT), u, gm), in.wp, u), 1);
@@ -498,7 +547,7 @@ fragment float4 sceneFS(VOut in [[stage_in]], bool front [[front_facing]], const
 
 // ---------------------------------------------------------------- people
 struct PV { packed_float3 p; packed_float3 n; packed_float2 uv; uint j; uint w; uint m; };
-struct PInst { float4x4 model; float4 skin; float4 hair; float4 cloth; float4 cloth2; float4 anim; };
+struct PInst { float4x4 model; float4 skin; float4 hair; float4 cloth; float4 cloth2; float4 anim; float4 cover; float4 legs; };
 struct POut { float4 position [[position]]; float3 wp; float3 n; float2 uv; float3 lp; uint m [[flat]]; uint i [[flat]]; };
 float3x4 boneAt(const device packed_float4* pal, uint f, uint b, uint nb) {
     uint k = (f * nb + b) * 3; return float3x4(float4(pal[k]), float4(pal[k + 1]), float4(pal[k + 2]));
@@ -514,16 +563,25 @@ void skinIt(PV v, PInst I, const device packed_float4* pal, uint nb, thread floa
         n += w[k] * float3(dot(r0.xyz, Nn), dot(r1.xyz, Nn), dot(r2.xyz, Nn));
     }
 }
+/// Hose, stockings and bare legs: what the scan wears as loose trousers is drawn in to the leg (legs = knee x, knee z, ankle x, knee height).
+void hose(thread PV& v, PInst I) {
+    if (I.legs.w <= 0.0 || v.m != 0) return; float K = I.legs.w; float3 p = float3(v.p); if (p.y < 0.065 || p.y > K * 1.42 || abs(p.x) > 0.34) return;
+    float t = saturate((p.y - 0.08) / (K - 0.08)), k = K / 0.5; float2 c = float2(mix(I.legs.z, I.legs.x, t) * (p.x < 0.0 ? -1.0 : 1.0), I.legs.y - 0.040 * k * (1.0 - t)), d = p.xz - c; float r = length(d);
+    float want = p.y < K ? 0.036 + 0.022 * smoothstep(0.05, 0.62, t) - 0.006 * smoothstep(0.70, 1.0, t) : 0.052 + 0.10 * (p.y - K); want *= k; float s = smoothstep(0.065, 0.10, p.y) * (1.0 - smoothstep(K * 1.15, K * 1.42, p.y));
+    if (r > want) { p.xz = c + d / r * mix(r, want + (r - want) * 0.10, s); v.p = packed_float3(p); }
+}
+/// Parts of the scan well inside period clothes are not drawn at all.
+bool unseen(PV v, PInst I) { return (v.m == 0 && I.cover.x > 0.0 && v.p[1] > I.cover.x + 0.06 && abs(v.p[0]) < I.cover.y - 0.04) || (v.m == 2 && I.cover.z > 0.0 && v.p[1] > I.cover.z + 0.05); }
 vertex POut personVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device PV* v [[buffer(0)]], constant U& u [[buffer(1)]],
                      const device packed_float4* pal [[buffer(2)]], const device PInst* in [[buffer(3)]], constant uint& nb [[buffer(5)]]) {
-    PV i = v[vid]; PInst I = in[iid]; float3 p, n; skinIt(i, I, pal, nb, p, n);
-    POut o; float4 w = I.model * float4(p, 1); o.wp = w.xyz; o.position = u.viewProj * w; o.n = (I.model * float4(n, 0)).xyz; o.uv = float2(i.uv); o.m = i.m; o.i = iid; o.lp = float3(i.p); return o;
+    PV i = v[vid]; PInst I = in[iid]; float3 p, n; hose(i, I); skinIt(i, I, pal, nb, p, n);
+    POut o; float4 w = I.model * float4(p, 1); o.wp = w.xyz; o.position = u.viewProj * w; o.n = (I.model * float4(n, 0)).xyz; o.uv = float2(i.uv); o.m = i.m; o.i = iid; o.lp = float3(i.p); if (unseen(i, I)) o.position = float4(NAN); return o;
 }
 struct PDOut { float4 position [[position]]; float2 uv; };
 vertex PDOut personDepthVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device PV* v [[buffer(0)]], constant U& u [[buffer(1)]],
                           const device packed_float4* pal [[buffer(2)]], const device PInst* in [[buffer(3)]], constant int& casc [[buffer(4)]], constant uint& nb [[buffer(5)]]) {
-    PV i = v[vid]; PInst I = in[iid]; float3 p, n; skinIt(i, I, pal, nb, p, n);
-    PDOut o; float4 w = I.model * float4(p, 1); o.position = casc < 0 ? u.viewProj * w : u.shadowVP[casc] * w; o.uv = float2(i.uv); return o;
+    PV i = v[vid]; PInst I = in[iid]; float3 p, n; hose(i, I); skinIt(i, I, pal, nb, p, n);
+    PDOut o; float4 w = I.model * float4(p, 1); o.position = casc < 0 ? u.viewProj * w : u.shadowVP[casc] * w; o.uv = float2(i.uv); if (unseen(i, I)) o.position = float4(NAN); return o;
 }
 float3 bumpN(float3 N, float3 wp, float2 uv, float2 t) {
     float3 dx = dfdx(wp), dy = dfdy(wp); float2 ux = dfdx(uv), uy = dfdy(uv);
@@ -538,23 +596,61 @@ fragment float4 personFS(POut in [[stage_in]], bool front [[front_facing]], cons
     PInst I = inst[in.i]; float3 V = normalize(u.camPos.xyz - in.wp), N = normalize(in.n); if (in.m == 2 && !front) N = -N;
     float3 L = u.sunDir.xyz; float alpha = 1.0, skinK = 0.0; Surf o;
     float dist = length(u.camPos.xyz - in.wp) * M;
-    if (in.m == 2) {
+    // What is under period clothes, a hat or a hood is not there to poke through.
+    if (in.m == 0 && I.cover.x > 0.0 && in.lp.y > I.cover.x && abs(in.lp.x) < I.cover.y) discard_fragment();
+    if (I.cover.z > 0.0 && ((in.m == 2 && in.lp.y > I.cover.z) || (in.m == 1 && I.cover.z > 0.5 && in.lp.y > I.cover.z + 0.035) || (in.m == 1 && in.lp.z < I.cover.w))) discard_fragment();
+    if (in.m >= 4) {      // period clothes: cloth, fur, straw and felt
+        uint slot = in.m - 4; if (dot(N, V) < 0.0) N = -N;
+        float4 c = slot == 0 ? I.cloth : slot == 1 ? I.cloth2 : slot == 2 ? I.skin : slot == 4 ? float4(I.hair.rgb * 0.22, 0.0) : I.hair; int kind = int(c.w + 0.5); float seed = I.cloth.r * 91.0 + I.cloth2.g * 57.0;
+        float near = 1.0 - smoothstep(9.0, 26.0, dist), w1 = fbm(in.uv * float2(9.0, 3.2) + seed, 3), w2 = fbm(in.uv * float2(26.0, 9.0) + seed, 2);
+        float3 col = c.rgb; float rough = 0.86;
+        if (kind == 9) {      // bare skin torso / areola
+            skinK = 1.0; rough = 0.56;
+            col *= 0.93 + 0.12 * w1;
+            N = normalize(N + float3(w1 - 0.5, w2 - 0.5, 0.0) * 0.05 * near);
+        }
+        else if (kind == 1) col *= mix(0.55, 1.0, smoothstep(0.35, 0.45, abs(fract(in.uv.x * 14.0) - 0.5)));                       // stripes
+        else if (kind == 2) { float2 q = abs(fract(in.uv * 9.0) - 0.5); float a = step(0.30, q.x), b = step(0.30, q.y); col *= 0.55 + 0.28 * a + 0.28 * b; col = mix(col, col.bgr * 1.2, 0.35 * step(0.46, max(q.x, q.y))); }   // checks
+        N = bumpN(N, in.wp, in.uv, float2(w1 - 0.45, w2 - 0.38) * (kind == 0 || kind == 1 || kind == 2 ? 0.55 : 0.12));
+        if (kind == 3) {      // fur and hide
+            float2 q = in.uv * float2(230.0, 46.0); q.x += fbm(in.uv * 16.0, 2) * 6.0; float h = vnoise(q) * 0.6 + vnoise(q * 2.3) * 0.4, big = fbm(in.uv * 7.0 + seed, 3); col *= mix(1.0, 0.35 + 1.25 * h, 0.35 + 0.65 * near) * (0.55 + 0.95 * big); N = normalize(N + (float3(h, vnoise(q + 7.0), vnoise(q + 13.0)) - 0.5) * 0.7 * near); rough = 0.95;
+        } else if (kind == 5) { float2 q = in.uv * float2(60.0, 210.0); col *= mix(1.0, 0.62 + 0.62 * vnoise(q) , 0.3 + 0.7 * near) * (0.9 + 0.2 * w1); rough = 0.75; }      // straw
+        else if (kind == 6) { col *= 0.88 + 0.24 * vnoise(in.uv * 300.0); rough = 0.92; }                                              // felt
+        else if (kind == 4) {      // umbrella cloth, wet and stretched tight: beads of water run down it
+            float2 q = in.uv * float2(120.0, 210.0); float b = near * u.light.z * smoothstep(0.66, 0.80, vnoise(q)); N = normalize(N + (float3(vnoise(q + 0.4), vnoise(q + 9.4), vnoise(q + 17.4)) - 0.5) * 0.9 * b); col *= 0.92 + 0.16 * w1; rough = mix(0.48, 0.16, b);
+        } else if (kind == 10) { rough = 0.30; col *= 0.80 + 0.40 * vnoise(in.uv * float2(300.0, 9.0)); }      // polished wood and metal
+        else if (kind == 7) { rough = 0.42; if (slot == 0) { float side = smoothstep(0.118, 0.124, abs(in.lp.x) + 0.018 * sin(in.lp.y * 7.0)); col = mix(col, I.cloth2.rgb, side); float seam = 1.0 - smoothstep(0.0015, 0.0035, abs(abs(in.lp.x) + 0.018 * sin(in.lp.y * 7.0) - 0.121)); col = mix(col, I.skin.rgb, seam * 0.8 * near); col *= 0.94 + 0.12 * vnoise(in.uv * 260.0); } }                                                                                          // technical fabric
+        else {
+            float3 f = ta.sample(s, in.uv * 3.4, 36).rgb / max(li[36].avg.rgb, 0.02); col *= mix(float3(1), f, 0.75) * (0.80 + 0.42 * w1);
+            if (dist < 25.0) { float2 w = tn.sample(s, in.uv * 17.0, 36).xy * 2.0 - 1.0; N = normalize(mix(N, bumpN(N, in.wp, in.uv, w * 0.35), near)); }
+            // Hems pick up the dust of the street.
+            col = mix(col, float3(0.13, 0.10, 0.07), 0.45 * smoothstep(0.34, 0.03, in.lp.y + (w1 - 0.5) * 0.25));
+        }
+        o = makeSurf(col, N, rough); o.trans = col * (kind == 4 ? 0.45 : 0.10); if (kind == 8) { o.emis = c.rgb * (0.25 + 1.4 * u.light.x); o.rough = 0.3; }
+        o.emis += col * pow(1.0 - saturate(dot(N, V)), 4.0) * u.skyAmb.rgb * (kind == 3 ? 0.55 : (kind == 9 ? 0.0 : 0.30));
+    } else if (in.m == 2) {
         float4 h = hair.sample(s, in.uv); alpha = saturate((h.a - 0.42) / max(fwidth(h.a), 0.0001) + 0.5); if (alpha < 0.02) discard_fragment();
         o = makeSurf(min(h.rgb * I.hair.rgb, 0.62), N, 0.55); o.trans = o.alb * 0.35 * saturate(1.0 - lum(o.alb) * 3.0);
     } else if (in.m == 0) {
         float3 a = body.sample(s, in.uv).rgb; float3 nn = bodyN.sample(s, in.uv).rgb; skinK = smoothstep(0.35, 0.65, nn.z);
         float3 cl = a;
-        float3 dyeC = in.lp.y > I.cloth2.w ? I.cloth.rgb : I.cloth2.rgb; float strength = dyeC.r < 0.0 ? 0.0 : I.cloth.w;
+        float3 dyeC = in.lp.y > I.cloth2.w ? I.cloth.rgb : I.cloth2.rgb; int bits = (I.cover.x > 0.0 || I.cover.x < -0.001) ? int(I.cloth.w * 0.5) : 0; bool leg = in.lp.y <= I.cloth2.w; float strength = dyeC.r < 0.0 ? 0.0 : I.cloth.w - 2.0 * float(bits); bool bare = (bits & (leg ? 2 : 1)) != 0;
         if (strength > 0.001) {
             // Re-dye the cloth, and weave it in period fabric.
             float y = lum(a); float3 dye = dyeC;
             float2 fuv = in.uv * 5.5; float3 f = ta.sample(s, fuv, 36).rgb / max(li[36].avg.rgb, 0.02);
-            float fold = clamp(pow(max(y, 0.004) / max(I.anim.w, 0.02), 0.55), 0.45, 1.5);
-            cl = mix(a, dye * fold * f, strength);
+            float fold = clamp(pow(max(y, 0.004) / max(I.anim.w, 0.02), 0.55), 0.45, u.gmap.z > 0.5 ? 1.08 : 1.5);
+            cl = bare ? mix(a * I.skin.rgb, dye * mix(1.0, fold, 0.22), 1.0 - skinK) : mix(a, dye * fold * f, strength); if (bare) { a = cl / max(I.skin.rgb, 0.01); nn.xy = mix(float2(0.5), nn.xy, skinK > 0.5 ? 1.0 : 0.35); skinK = 1.0; }
         }
+        if ((I.cover.x > 0.0 || I.cover.x < -0.001) && in.lp.y < 0.085) { cl = float3(0.055, 0.036, 0.024) * (0.6 + 0.9 * smoothstep(0.02, 0.35, lum(a))); skinK = 0.0; }      // plain leather shoes
         float3 N2 = bumpN(N, in.wp, in.uv, (nn.xy * 2.0 - 1.0) * 1.15);
         o = makeSurf(mix(cl, a * I.skin.rgb, skinK), N2, mix(0.80, 0.46, skinK));
         if (dist < 25.0) { float2 w = tn.sample(s, in.uv * 34.0, 36).xy * 2.0 - 1.0; o.n = normalize(mix(bumpN(N2, in.wp, in.uv, w * 0.35), o.n, max(skinK, smoothstep(8.0, 25.0, dist)))); }
+        if (u.gmap.z > 0.5) {      // days in the field: muddy boots and hems, dust and sweat on the rest
+            int bi = int(u.gmap.w + 0.5); float3 dirt = bi <= 2 ? float3(0.30, 0.30, 0.31) : bi == 8 ? float3(0.30, 0.215, 0.13) : float3(0.105, 0.078, 0.050);
+            float g = fbm(in.uv * 15.0 + I.cloth.r * 91.0 + I.skin.g * 7.0, 4), low = smoothstep(0.72, 0.08, in.lp.y + (g - 0.45) * 0.7), grime = saturate(low * 0.80 + smoothstep(0.36, 0.66, g) * 0.62) * (1.0 - skinK * 0.45);
+            o.alb = mix(float3(lum(o.alb)), o.alb, 0.80) * 0.88; o.alb = mix(o.alb, dirt * (0.65 + 0.8 * g), grime); o.rough = mix(o.rough, 0.93, grime * 0.8);
+        }
         // Fuzz along the silhouette of cloth.
         o.emis = o.alb * pow(1.0 - saturate(dot(N, V)), 4.0) * u.skyAmb.rgb * 0.30 * (1.0 - skinK);
     } else {
@@ -588,13 +684,21 @@ fragment float4 personFS(POut in [[stage_in]], bool front [[front_facing]], cons
 }
 
 // ---------------------------------------------------------------- trees
-struct TV { packed_float3 p; packed_float3 n; packed_float2 uv; uint m; float ao; };
+struct TV { packed_float3 p; packed_float3 n; packed_float2 uv; uint m; float ao; packed_float2 c; };
 struct TInst { float4 posScale; float4 rot; };          // rot: cos, sin, tint, lean seed
+// What a crop instance says about itself (see CityCrops.swift): how tall or leafy it is, what it lacks, how ripe it is.
+struct CropNow { float size; uint lacks; float ripe; bool flower; bool leafy; };
+CropNow cropNow(float w) { uint k = uint(w) >> 6; CropNow c; c.size = float(uint(w) & 63) / 32.0; c.lacks = k & 3; c.ripe = float((k >> 2) & 7) / 7.0; c.flower = (k & 32) != 0; c.leafy = (k & 64) != 0; return c; }
+bool cropGone(uint m, float w, uint vid) {
+    if (m < 7) return false; CropNow c = cropNow(w); if (m == 13) return !c.flower; if (m == 11 || m == 12) return c.lacks > 0;
+    return m == 8 && (c.lacks > 1 || (c.leafy && c.size > 0.0 && fract(float(vid / 4) * 0.618 + w) > c.size));
+}
 struct TOut { float4 position [[position]]; float3 wp; float3 n; float2 uv; float3 tint; float ao; uint m [[flat]]; };
 float3 treePos(TV v, TInst I, constant U& u, thread float3& n) {
     float3 p = float3(v.p), q = float3(v.n);
-    float t = u.params.x, h = p.y; float sway = sin(t * 0.9 + I.posScale.x * 9.0 + I.rot.w * 6.0) * 0.012 * h * u.params.w;
-    float fl = v.m >= 2 ? sin(t * 3.1 + dot(p, float3(7, 5, 9)) + I.rot.w * 20.0) * 0.010 * u.params.w : 0.0;
+    if (I.rot.w >= 1.0) { CropNow k = cropNow(I.rot.w); if (k.size > 0.0 && !k.leafy) { float2 c = float2(v.c); p.xz = c + (p.xz - c) * min(1.0, 0.18 + 0.82 * k.size); p.y *= k.size; } }      // young plants, each on its own root
+    float t = u.params.x, h = p.y; float sway = sin(t * 0.9 + I.posScale.x * 9.0 + fract(I.rot.w) * 6.0) * 0.012 * h * u.params.w;
+    float fl = v.m >= 2 ? sin(t * 3.1 + dot(p, float3(7, 5, 9)) + fract(I.rot.w) * 20.0) * 0.010 * u.params.w : 0.0;
     p.x += sway + fl; p.z += sway * 0.6 + fl * 0.7;
     float c = I.rot.x, s = I.rot.y;
     n = float3(q.x * c + q.z * s, q.y, -q.x * s + q.z * c);
@@ -602,22 +706,24 @@ float3 treePos(TV v, TInst I, constant U& u, thread float3& n) {
 }
 vertex TOut treeVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device TV* v [[buffer(0)]], constant U& u [[buffer(1)]], const device TInst* in [[buffer(3)]]) {
     TV i = v[vid]; TInst I = in[iid]; TOut o; o.wp = treePos(i, I, u, o.n); o.position = u.viewProj * float4(o.wp, 1); o.uv = float2(i.uv); o.m = i.m; o.ao = i.ao;
-    o.tint = i.m >= 2 ? u.leafTint.rgb * mix(float3(0.80, 0.86, 0.72), float3(1.22, 1.12, 1.05), I.rot.z) : float3(1);
+    o.tint = i.m >= 2 ? u.leafTint.rgb * mix(float3(0.80, 0.86, 0.72), float3(1.22, 1.12, 1.05), I.rot.z > 1.0 ? fract(I.rot.w) : I.rot.z) : float3(1);
     if (i.m == 3) o.tint = mix(o.tint, float3(1), 0.75) * float3(0.62, 0.62, 0.66);
     if (i.m == 6) o.tint *= float3(0.70, 0.62, 0.72);
-    if (i.m >= 7) { uint c = uint(I.rot.z); o.tint = float3(c >> 16, (c >> 8) & 255, c & 255) / 255.0; }      // crops carry their own colour
+    if (i.m >= 7) { uint c = uint(I.rot.z); o.tint = float3(c >> 16, (c >> 8) & 255, c & 255) / 255.0;      // crops carry their own colour
+        if (i.m >= 9) { uint q = uint(i.uv[0]); float3 k = float3(q >> 16, (q >> 8) & 255, q & 255) / 255.0; k *= k; o.tint = i.m == 9 ? k * o.tint * 5.0 : i.m == 11 ? k * o.tint * 1.15 : (i.m == 12 ? mix(float3(0.17, 0.27, 0.05), k, cropNow(I.rot.w).ripe) : k) * (0.85 + 0.3 * fract(I.rot.w)); } }
+    if (cropGone(i.m, I.rot.w, vid)) o.position = float4(0, 0, -1, 0);
     if (i.m == 2 && fract(float(vid / 4) * 0.618 + I.rot.w) > u.leafTint.w) o.position = float4(0, 0, -1, 0);
     return o;
 }
 uint leafLayer(uint m) { return m == 7 ? 4 : m == 8 ? 3 : m - 2; }
 struct TDOut { float4 position [[position]]; float2 uv; uint m [[flat]]; };
 vertex TDOut treeDepthVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device TV* v [[buffer(0)]], constant U& u [[buffer(1)]], const device TInst* in [[buffer(3)]], constant int& casc [[buffer(4)]]) {
-    TV i = v[vid]; float3 n; float4 w = float4(treePos(i, in[iid], u, n), 1); TDOut o; o.position = casc < 0 ? u.viewProj * w : u.shadowVP[casc] * w; o.uv = float2(i.uv); o.m = i.m;
+    TV i = v[vid]; float3 n; float4 w = float4(treePos(i, in[iid], u, n), 1); TDOut o; o.position = casc < 0 ? u.viewProj * w : u.shadowVP[casc] * w; o.uv = float2(i.uv); o.m = i.m; if (cropGone(i.m, in[iid].rot.w, vid)) { o.position = float4(0, 0, -1, 0); return o; }
     if (i.m == 2 && fract(float(vid / 4) * 0.618 + in[iid].rot.w) > u.leafTint.w) o.position = float4(0, 0, -1, 0);
     return o;
 }
 fragment void treeDepthFS(TDOut in [[stage_in]], texture2d_array<float> leaf [[texture(10)]], sampler s [[sampler(0)]]) {
-    if (in.m >= 2 && leaf.sample(s, in.uv, leafLayer(in.m)).a < 0.40) discard_fragment();
+    if (in.m >= 2 && in.m < 9 && leaf.sample(s, in.uv, leafLayer(in.m)).a < 0.40) discard_fragment();
 }
 fragment float4 treeFS(TOut in [[stage_in]], bool front [[front_facing]], constant U& u [[buffer(0)]], constant LayerInfo* li [[buffer(1)]],
                        texture2d_array<float> ta [[texture(0)]], texture2d_array<float> tn [[texture(1)]], depth2d_array<float> sm [[texture(2)]],
@@ -627,10 +733,13 @@ fragment float4 treeFS(TOut in [[stage_in]], bool front [[front_facing]], consta
     if (in.m < 2) {
         int l = in.m == 0 ? 23 : 24; float3 a = ta.sample(s, in.uv, l).rgb; float2 n = tn.sample(s, in.uv, l).xy * 2.0 - 1.0;
         o = makeSurf(a * 0.8, bumpN(N, in.wp, in.uv, n), 0.9);
+    } else if (in.m >= 9) {      // crops built leaf by leaf: a pale midrib, light glowing through the blade
+        o = makeSurf(in.tint, N, 0.68);
+        if (in.m == 9) { float3 q = in.wp * M; o.alb *= mix(1.30, 0.70, smoothstep(0.01, 0.07, abs(in.uv.y - 0.5))) * (0.72 + 0.56 * fbm(q.xz * 9.0 + q.y * 7.0, 3)); o.trans = o.alb * float3(0.75, 0.85, 0.25); }
     } else {
         float4 t = leaf.sample(s, in.uv, leafLayer(in.m));
         float lod = leaf.calculate_clamped_lod(s, in.uv); alpha = saturate((t.a * (1.0 + lod * 0.22) - 0.45) / max(fwidth(t.a), 0.0001) + 0.5); if (alpha < 0.02) discard_fragment();
-        float3 lc = in.m >= 7 ? float3(lum(t.rgb) * 1.9 + 0.18) : t.rgb; if (in.m == 2 || in.m == 5) lc = mix(float3(lum(lc)), lc, 0.80) * float3(0.40, 0.42, 0.40); o = makeSurf(lc * in.tint, N, 0.62); o.trans = o.alb * float3(0.70, 0.85, 0.30);
+        float3 lc = in.m >= 7 ? float3(lum(t.rgb) * 1.9 + 0.18) : t.rgb; if (in.m == 2 || in.m == 5) lc = mix(float3(lum(lc)), lc, 0.80) * float3(0.40, 0.42, 0.40); if (u.gmap.z > 0.5 && in.m == 6) lc = mix(float3(lum(lc)), lc, 0.75) * float3(0.70, 0.76, 0.56) * u.grassTint.rgb; else if (u.gmap.z > 0.5) lc *= float3(0.80, 0.74, 0.62); o = makeSurf(lc * in.tint, N, 0.62); o.trans = o.alb * float3(0.70, 0.85, 0.30);
     }
     o.ao = in.ao; weather(o, in.wp, N.y * 0.75, u);
     float shadow = shadowAt(in.wp, N, u, sm, ss);
@@ -693,6 +802,31 @@ float3 aces(float3 c) {
     const float3x3 B = float3x3(float3(1.60475, -0.10208, -0.00327), float3(-0.53108, 1.10813, -0.07276), float3(-0.07367, -0.00605, 1.07602));
     c = A * c; c = (c * (c + 0.0245786) - 0.000090537) / (c * (0.983729 * c + 0.4329510) + 0.238081); return saturate(B * c);
 }
+// A real lens over a battlefield: what lies well behind or before the point looked at goes soft. p: focus distance, near plane, strength in pixels.
+fragment float4 lensDownFS(FOut in [[stage_in]], texture2d<float> t [[texture(0)]], depth2d<float> dt [[texture(1)]], constant float4& p [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge), n(filter::nearest, address::clamp_to_edge);
+    float z = dt.sample(n, in.uv), d = z > 1e-7 ? p.y / z : 1e4, k = (d - p.x) / d; k = sign(k) * max(abs(k) - 0.17, 0.0) / 0.83;
+    return float4(min(t.sample(s, in.uv).rgb, 40.0), clamp(k * p.z, -p.z * 1.3, p.z * 1.3));
+}
+fragment float4 lensBlurFS(FOut in [[stage_in]], texture2d<float> t [[texture(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge); float2 px = 1.0 / float2(t.get_width(), t.get_height()); float4 c = t.sample(s, in.uv); float R = abs(c.a);
+    if (R < 0.3) return float4(c.rgb, R);
+    float a0 = 6.2831 * fract(52.9829189 * fract(dot(floor(in.position.xy), float2(0.06711056, 0.00583715)))); float3 sum = c.rgb; float W = 1.0;
+    for (int i = 0; i < 20; ++i) {
+        float r = sqrt((float(i) + 0.6) / 20.0) * R, a = a0 + float(i) * 2.39996; float4 q = t.sample(s, in.uv + float2(cos(a), sin(a)) * r * px);
+        float size = q.a > c.a ? min(abs(q.a), R * 1.5) : abs(q.a), w = smoothstep(r - 1.0, r + 0.4, size) + 0.02; sum += q.rgb * w; W += w;      // what is sharp does not bleed into the blur
+    }
+    return float4(sum / W, R);
+}
+fragment float4 finalLensFS(FOut in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> t [[texture(0)]], texture2d<float> bl [[texture(1)]], texture2d<float> soft [[texture(2)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge); float2 px = 1.0 / u.screen.xy; float3 c = t.sample(s, in.uv).rgb;
+    float3 n = (t.sample(s, in.uv + px * float2(0.75, 0.25)).rgb + t.sample(s, in.uv - px * float2(0.75, 0.25)).rgb + t.sample(s, in.uv + px * float2(-0.25, 0.75)).rgb + t.sample(s, in.uv - px * float2(-0.25, 0.75)).rgb) * 0.25;
+    float4 d = soft.sample(s, in.uv); c = mix(mix(c, n, 0.45), d.rgb, smoothstep(0.35, 1.5, d.a));
+    c = (c + bl.sample(s, in.uv).rgb * 0.22) * u.params.y; float2 q = in.uv - 0.5; c *= 1.0 - dot(q, q) * 0.52;
+    c = aces(c * 1.35); float l = lum(c); c = mix(float3(l), c, 0.95);
+    c = select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c < 0.0031308);
+    return float4(c + (h21(in.position.xy + fract(u.params.x) * 91.0) - 0.5) * (1.6 + 3.0 * (1.0 - l)) / 255.0, 1);
+}
 fragment float4 finalFS(FOut in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> t [[texture(0)]], texture2d<float> bl [[texture(1)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge); float2 px = 1.0 / u.screen.xy; float3 c = t.sample(s, in.uv).rgb;
     float3 n = (t.sample(s, in.uv + float2(px.x, 0)).rgb + t.sample(s, in.uv - float2(px.x, 0)).rgb + t.sample(s, in.uv + float2(0, px.y)).rgb + t.sample(s, in.uv - float2(0, px.y)).rgb) * 0.25;
@@ -702,6 +836,34 @@ fragment float4 finalFS(FOut in [[stage_in]], constant U& u [[buffer(0)]], textu
     c = aces(c * 1.35); float l = lum(c); c = mix(float3(l), c, 1.06);
     c = select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c < 0.0031308);
     return float4(c + (h21(in.position.xy) - 0.5) / 255.0, 1);
+}
+
+// ---------------------------------------------------------------- smoke, fire and marks on the ground
+struct Sprite { float4 pos; float4 color; float4 misc; float4 axis; };      // size in pos.w; misc: kind, age 0…1, turn, seed
+struct SOut { float4 position [[position]]; float3 wp; float2 uv; float4 color; float4 misc [[flat]]; float size [[flat]]; };
+vertex SOut spriteVS(uint vid [[vertex_id]], uint iid [[instance_id]], constant U& u [[buffer(1)]], const device Sprite* sp [[buffer(3)]]) {
+    const float2 q[6] = { {-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1} }; Sprite S = sp[iid]; float2 c = q[vid]; SOut o; int kind = int(S.misc.x + 0.5);
+    float3 P = S.pos.xyz, F = normalize(u.camPos.xyz - P); float lift = 0;
+    if (kind < 2) { float3 N = S.axis.xyz, T = normalize(cross(N, float3(0.03, 0, 1))), B = cross(N, T); o.wp = P + (T * c.x + B * c.y) * S.pos.w; lift = 0.0022; }
+    else if (kind >= 7) { float L = length(S.axis.xyz); float3 A = S.axis.xyz / max(L, 1e-6), W = normalize(cross(A, F)); float w = max(S.pos.w, length(u.camPos.xyz - P) * 0.00055); o.wp = P + A * (c.y * L * 0.5) + W * c.x * w; }
+    else { float3 R = normalize(cross(float3(0, 1, 0), F)), Up = cross(F, R); float s = sin(S.misc.z), k = cos(S.misc.z); float2 r = float2(c.x * k - c.y * s, c.x * s + c.y * k); o.wp = P + (R * r.x + Up * r.y) * S.pos.w; }
+    o.position = u.viewProj * float4(o.wp, 1); o.position.z *= 1.0 + lift; o.uv = c; o.color = S.color; o.misc = S.misc; o.size = S.pos.w; return o;
+}
+fragment float4 spriteFS(SOut in [[stage_in]], constant U& u [[buffer(0)]], depth2d<float> dt [[texture(11)]], texture2d<float> gm [[texture(3)]]) {
+    constexpr sampler s(filter::nearest, address::clamp_to_edge); int kind = int(in.misc.x + 0.5); float age = in.misc.y, seed = in.misc.w; float2 p = in.uv; float r = length(p);
+    if (kind == 0) { float w = fwidth(r) * 1.2, e = smoothstep(0.86 - w, 0.86, r) * (1.0 - smoothstep(0.97 - w, 0.97, r)) + 0.07 * (1.0 - smoothstep(0.86 - w, 0.86, r)); float3 c = in.color.rgb * (u.skyAmb.rgb + u.sunColor.rgb * u.sunDir.w * 0.35 + 0.10); return float4(c, 1) * (e * in.color.a * mix(0.18, 1.0, smoothstep(0.25, 1.3, length(u.camPos.xyz - in.wp)))); }
+    if (kind >= 7) { float a = (1.0 - p.x * p.x) * (kind == 8 ? smoothstep(1.0, 0.7, abs(p.y)) : 1.0) * (1.0 - age * age); return float4(in.color.rgb * a * in.color.a, 0); }
+    float n = fbm(p * 1.7 + seed * 37.0 + float2(0, age * 0.6), 4);
+    if (kind == 1) { float a = smoothstep(1.0, 0.35, r + (n - 0.5) * 0.9) * smoothstep(1.0, 0.8, r) * in.color.a * smoothstep(1.0, 0.85, age); return float4(in.color.rgb * (u.skyAmb.rgb + u.sunColor.rgb * u.sunDir.w * saturate(u.sunDir.y) * 0.8), 1) * a; }
+    float soft = 1.0; { float z = dt.sample(s, in.position.xy / u.screen.xy); float far = z > 1e-7 ? u.screen.z / z : 1e4, here = u.screen.z / max(in.position.z, 1e-7); soft = saturate((far - here) / max(in.size * 0.6, 0.004)); }
+    if (kind == 6) { float a = max(0.0, 1.0 - r * (0.8 + 0.5 * n)); return float4(in.color.rgb * a * a * a * soft, 0); }
+    if (kind == 5) { float a = smoothstep(1.0, 0.15, r + (n - 0.45) * 1.5) * smoothstep(1.0, 0.75, r) * (1.0 - age * age) * soft; float3 c = mix(in.color.rgb, in.color.rgb * float3(1.0, 0.35, 0.10), smoothstep(0.1, 0.9, age + r * 0.5)); return float4(c * a, a * 0.35 * age); }
+    float d = smoothstep(1.0, 0.05, r + (n - 0.42) * 1.35) * smoothstep(1.0, 0.75, r), a = d * in.color.a * soft * smoothstep(0.0, 0.06, age) * pow(1.0 - age, 1.3); if (a < 0.003) discard_fragment();
+    // Lit like a cloud: a rounded front, brighter towards the sun.
+    float3 V = normalize(u.camPos.xyz - in.wp), R = normalize(cross(float3(0, 1, 0), V)), Up = cross(V, R); float2 g = p * (0.7 + (n - 0.5)); float sn = sin(in.misc.z), cs = cos(in.misc.z); g = float2(g.x * cs - g.y * sn, g.x * sn + g.y * cs); float3 N = normalize(R * g.x + Up * g.y + V * sqrt(max(0.05, 1.0 - dot(g, g))));
+    float wrap = saturate(dot(N, u.sunDir.xyz) * 0.6 + 0.4), through = pow(saturate(dot(-V, u.sunDir.xyz)), 6.0) * (1.0 - d * 0.7);
+    float3 light = mix(u.gndAmb.rgb, u.skyAmb.rgb, N.y * 0.5 + 0.5) + u.sunColor.rgb * u.sunDir.w * (wrap * 0.62 + through * 0.6); if (u.light.x > 0.01) light += float3(1.0, 0.62, 0.32) * lampField(in.wp, u, gm) * u.light.x * 0.5;
+    return float4(fogged(in.color.rgb * light * mix(0.72, 1.08, n), in.wp, u), 1) * a;
 }
 
 // ---------------------------------------------------------------- compute
