@@ -904,7 +904,9 @@ final class AppController: NSObject, NSWindowDelegate {
             state.cityMapLayout = CityMapLayout.make(seed: info.seed, sizeClass: info.size, foundingEra: info.foundingEra,
                                                      waterKind: info.waterKind, waterSide: info.waterSide, biome: info.biome,
                                                      population: c.population, mountains: mountains,
-                                                     terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness, farming: fields.known, crops: fields.crops, markets: civ.cityHasMarket(id: id))
+                                                     terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness, farming: fields.known, crops: fields.crops, markets: civ.cityHasMarket(id: id),
+                                                     course: renderer.sim.shoreCourse(forCellIndex: c.cellIndex, kind: info.waterKind, side: info.waterSide),
+                                                     modern: c.ownerIndex >= 0 && c.ownerIndex < civ.nations.count && civ.nations[c.ownerIndex].era >= 10)
 
             let w = cityMapWindowIfNeeded()
             w.title = "City Map — \(c.name)"
@@ -1403,15 +1405,16 @@ final class AppController: NSObject, NSWindowDelegate {
                 let nominal = CityMapLayout.nominalRadius(forSizeClass: info.size)
                 let desired = CityMapLayout.dwellingTarget(forPopulation: c.population, radius: nominal)
                 let desiredFarms = CityMapLayout.farmTarget(forPopulation: c.population, radius: nominal)
-                let desiredClass = SettlementClass.classify(c.population)
+                let desiredClass = SettlementClass.classify(c.population), modern = c.ownerIndex >= 0 && c.ownerIndex < civ.nations.count && civ.nations[c.ownerIndex].era >= 10, reach = CityMapLayout.homeReach(forPopulation: c.population, modern: modern)
                 let layout = state.cityMapLayout, fields = civ.cityFarming(id: id)
-                if layout == nil || layout?.farming != fields.known || layout?.cropMix != fields.crops || layout?.markets != civ.cityHasMarket(id: id) || layout?.dwellingTarget != desired || layout?.farmTarget != desiredFarms || layout?.settlementClass != desiredClass {
+                if layout == nil || layout?.farming != fields.known || layout?.cropMix != fields.crops || layout?.markets != civ.cityHasMarket(id: id) || layout?.dwellingTarget != desired || layout?.farmTarget != desiredFarms || layout?.settlementClass != desiredClass || layout?.homeReach != reach {
                     let mountains = renderer.sim.nearbyMountains(forCellIndex: c.cellIndex)
                     let tprof = renderer.sim.cityTerrainProfile(forCellIndex: c.cellIndex)
                     state.cityMapLayout = CityMapLayout.make(seed: info.seed, sizeClass: info.size, foundingEra: info.foundingEra,
                                                              waterKind: info.waterKind, waterSide: info.waterSide, biome: info.biome,
                                                              population: c.population, mountains: mountains,
-                                                             terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness, farming: fields.known, crops: fields.crops, markets: civ.cityHasMarket(id: id))
+                                                             terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness, farming: fields.known, crops: fields.crops, markets: civ.cityHasMarket(id: id),
+                                                     course: renderer.sim.shoreCourse(forCellIndex: c.cellIndex, kind: info.waterKind, side: info.waterSide), modern: modern)
                 }
             }
         }
@@ -2167,7 +2170,7 @@ final class AppController: NSObject, NSWindowDelegate {
                 if tradeResult.hasPrefix("Trade deal agreed") {
                     outcome = "Defused by a deal — \(tradeResult)"
                 } else {
-                    let tribute = floor(civ.nations[bi].treasury * 0.15)
+                    let tribute = civ.nations[ai].hasTreasury ? floor(civ.nations[bi].gold * 0.15) : 0
                     if tribute >= 1 {
                         let tA = civ.nations[ai].treasury, tB = civ.nations[bi].treasury
                         civ.setTreasury(nationID: targetID, amount: max(0, tB - tribute))
@@ -2381,6 +2384,7 @@ final class AppController: NSObject, NSWindowDelegate {
         var techLines: [String] = []
         for t in available.prefix(12) {
             let eff = t.effects.summary()
+            if t.index == TechTree.taxation { techLines.append("- \(t.name) (\(Int(t.cost)) RP): opens taxes, the treasury, public buildings and further towns, and leads to all Trade & Economy technologies"); continue }
             techLines.append(eff.isEmpty ? "- \(t.name) (\(Int(t.cost)) RP)" : "- \(t.name) (\(Int(t.cost)) RP): \(eff)")
         }
         if techLines.isEmpty { techLines.append("- (no new technologies available right now)") }
@@ -2389,7 +2393,7 @@ final class AppController: NSObject, NSWindowDelegate {
         let cityLines: [String] = civ.cities.enumerated().compactMap { ci, c in
             guard c.ownerIndex == idx else { return nil }
             let cap = civ.cityCapacity(cityID: c.id)
-            let taxPct = Int(((c.taxRate ?? n.effectiveTaxRate) * 100).rounded())
+            let taxPct = Int((n.taxRate(in: c) * 100).rounded())
             return "- \(c.name): \(Int(c.population.rounded()))/\(Int(cap.rounded())) (crowding \(String(format: "%.2f", c.population / max(cap, 40.0)))), happiness \(Int(c.happiness.rounded()))%, crime \(Int(((c.crimeRate ?? 0) * 100).rounded()))%, tax \(taxPct)%"
         }
         let cityText = cityLines.isEmpty ? "- (no cities yet)" : cityLines.joined(separator: "\n")
@@ -2404,17 +2408,20 @@ final class AppController: NSObject, NSWindowDelegate {
         let otherNationsBlock = includeNationList
             ? "Other living nations you may open trade talks with: \(otherNationsList.isEmpty ? "(none)" : otherNationsList)\n"
             : ""
+        let accounts = n.hasTreasury
+            ? "Budget (gold/day): income \(r0(income)) (taxes \(r0(b?.taxIncome)), gold \(r0(b?.goldMining)), resource trade \(r0(b?.resourceTrade)), manufactured trade \(r0(b?.manufacturingTrade))); expenses \(r0(expenses)) (cities \(r0(b?.cityMaintenance)), facility upkeep \(r0(infra)), military/policy \(r0(armyAndPolicy)), construction \(r0(construction))); net \(r0(b?.netBalance))/day; treasury \(r0(n.treasury)) — every payment must come from the treasury and unpaid upkeep closes facilities"
+            : "Budget: none. \(n.name) has no taxes, no treasury and no upkeep" + (n.knowsTaxation ? " while it holds a single city" : (n.cityTally ?? 0) < 2 ? "; it needs a second city, and then Taxation" : " until it researches Taxation") + ". tax_rate, city_taxes and spending have no effect now; farms and the second city cost no gold"
         let user = """
         Year: \(civilYearLabel(elapsedDays: civ.elapsedDayCount))
         NATION: \(n.name) — \(n.government.displayName), \(era)
-        People: population \(Int(n.population.rounded())), growth \(growth >= 0 ? "+" : "")\(String(format: "%.2f", growth * 100))%/yr, happiness \(Int(n.happiness.rounded()))%, stability \(Int(n.stability.rounded()))%, food security \(pct(n.foodSecurity)), treasury \(Int(n.treasury.rounded())) gold, GDP \(Int(n.gdp.rounded())) gold/yr, tax rate \(Int((n.effectiveTaxRate * 100).rounded()))%
+        People: population \(Int(n.population.rounded())), growth \(growth >= 0 ? "+" : "")\(String(format: "%.2f", growth * 100))%/yr, happiness \(Int(n.happiness.rounded()))%, stability \(Int(n.stability.rounded()))%, food security \(pct(n.foodSecurity)), \(n.hasTreasury ? "treasury \(Int(n.treasury.rounded())) gold" : "no treasury"), GDP \(Int(n.gdp.rounded())) gold/yr, tax rate \(Int((n.effectiveTaxRate * 100).rounded()))%
         Ruler (0-100): hard-working \(Int(a.hardWork * 100)), intelligence \(Int(a.intelligence * 100)), strength \(Int(a.strength * 100)), creativity \(Int(a.creativity * 100)), discipline \(Int(a.discipline * 100)), cooperation \(Int(a.cooperation * 100)), aggression \(Int(a.aggression * 100)), fertility \(Int(a.fertility * 100))
         Realm: \(n.territoryCount) regions, \(civ.citiesOwned(by: idx).count) cities, military strength \(Int(myPower.rounded())), standing army \(Int((n.standingArmy ?? 0).rounded()))\(CivilizationSimulation.branchFacts(n).map { ", " + $0 } ?? "") (upkeep \(Int((n.standingArmyCost ?? 0).rounded())) gold/day), \(n.researchedCount)/\(TechTree.count) technologies known\(CivilizationSimulation.armyFacts(n).map { "\n        Army: " + $0 } ?? "")
         Cities (population/capacity, crowding, happiness, crime, city tax):
         \(cityText)
         Life expectancy \(Int((n.lifeExpectancy ?? 0).rounded())) years; health knowledge \(Int(n.bonuses.health.rounded()))
         Spending (% of GDP): military \(String(format: "%.2f", (n.spendingPolicy?.military ?? 0) * 100)), administration \(String(format: "%.2f", (n.spendingPolicy?.administration ?? 0) * 100)), education \(String(format: "%.2f", (n.spendingPolicy?.education ?? 0) * 100)), health \(String(format: "%.2f", (n.spendingPolicy?.health ?? 0) * 100)), culture \(String(format: "%.2f", (n.spendingPolicy?.culture ?? 0) * 100)), law_order \(String(format: "%.2f", (n.spendingPolicy?.lawOrder ?? 0) * 100)), welfare \(String(format: "%.2f", (n.spendingPolicy?.welfare ?? 0) * 100)), science \(String(format: "%.2f", (n.spendingPolicy?.science ?? 0) * 100))
-        Budget (gold/day): income \(r0(income)) (taxes \(r0(b?.taxIncome)), gold \(r0(b?.goldMining)), resource trade \(r0(b?.resourceTrade)), manufactured trade \(r0(b?.manufacturingTrade))); expenses \(r0(expenses)) (cities \(r0(b?.cityMaintenance)), facility upkeep \(r0(infra)), military/policy \(r0(armyAndPolicy)), construction \(r0(construction))); net \(r0(b?.netBalance))/day; treasury \(r0(n.treasury)) — every payment must come from the treasury and unpaid upkeep closes facilities
+        \(accounts)
         Farms: \(n.farms ?? 0) built, \(max(0, CivilizationSimulation.farmIdeas(for: n) - (n.farms ?? 0))) ideas/plots available; next costs \(Int(CivilizationSimulation.farmCost(for: n).rounded())) gold
         Education: literacy \(Int(((n.literacyRate ?? 0) * 100).rounded()))%, \(n.schools ?? 0) schools, \(n.colleges ?? 0) colleges, \(n.universities ?? 0) universities; hospitals \(n.publicFacilities?.hospitals ?? 0), water level \(n.publicFacilities?.water ?? 0), power level \(n.publicFacilities?.power ?? 0), quality of life \(Int(((n.facilityQuality ?? 0) * 100).rounded()))%, facility upkeep funding \(Int(((n.facilityFunding ?? 1.0) * 100).rounded()))%
         Wars: \(wars.isEmpty ? "at peace" : wars.joined(separator: "; "))
@@ -2446,7 +2453,8 @@ final class AppController: NSObject, NSWindowDelegate {
         - Research: literacy and research points grow with population, literacy, universities, creativity, intelligence, communication, government, contentment and research technologies. "research" redirects scholars to any currently available technology; otherwise the one that can be finished soonest is studied. A technology far ahead of its real-world historical date is researched many times more slowly, so rushing one line far ahead wastes scholars. Prerequisites are already applied in the available list.
         - Towns: "found_city": true lets your people found towns when ready; false pauses founding. A town is founded only after about a year, if cities are below capacity (about 2 + population/500 + government bonus) and the treasury can pay the expedition cost (cheap in the Stone Age, very expensive in modern ages); settlers come from the largest city. Every city pays daily maintenance; small new cities may run a loss until they grow. City sites are chosen automatically from the best legal land/coastal locations: the AI looks for good growing weather and fertile/moist ground and prefers sites on or moving toward a river with water available, along with food, resources and sensible spacing — never a random location.
         - Farms and taxes: you alone set "build_farm" (true spends gold and one farm idea/plot to build a farm now) and "tax_rate" (percent of GDP collected into the treasury, 3-45%). "city_taxes" sets individual city rates (3-45%): higher-taxed cities lose people and births, lower-tax cities attract immigrants. Omitted cities follow your tax_rate and automatic balancing.
-        - Facilities, upkeep and spending: everything costs money from the treasury. Cities and towns build and maintain schools, colleges, universities, hospitals, roads, footpaths, water supply, electrical grids, docks, defences, parks, banks and civic buildings; each has a one-off construction cost and daily upkeep. Only the treasury can pay: city maintenance and facility upkeep are paid first, then policy spending, and only the remaining surplus funds new construction. If the treasury is short, policies are underfunded and unpaid facility upkeep closes facilities (and missing facilities lower literacy/research, life expectancy, health and happiness). The AI spending shares (% of GDP/day, 0-25 each; payments cannot exceed the treasury) are: military (soldiers' daily pay and upkeep first; what is left equips new soldiers, re-equips units with old weapons and buys ships and aircraft — too little and the army shrinks, ages and loses strength), administration (tax collection, stability), education (schools/colleges/universities wanted, literacy), health (hospitals wanted, life expectancy, deaths, happiness), culture (happiness, stability), law_order (crime, stability), welfare (happiness, stability), science (research speed). Hoarding gold instead of funding education/health/facilities makes progress slower and the population poorer and shorter-lived. Income comes from GDP taxes, mined gold and resource/manufactured trade; income minus paid expenses is added to the treasury.
+        - The state: a nation of one city has no taxes, treasury, upkeep or public buildings. With a second city it can research Taxation, which opens them all; until then it cannot found a third city. Falling back to one city suspends them.
+        - Facilities, upkeep and spending: once there is a treasury, everything costs money from the treasury. Cities and towns build and maintain schools, colleges, universities, hospitals, roads, footpaths, water supply, electrical grids, docks, defences, parks, banks and civic buildings; each has a one-off construction cost and daily upkeep. Only the treasury can pay: city maintenance and facility upkeep are paid first, then policy spending, and only the remaining surplus funds new construction. If the treasury is short, policies are underfunded and unpaid facility upkeep closes facilities (and missing facilities lower literacy/research, life expectancy, health and happiness). The AI spending shares (% of GDP/day, 0-25 each; payments cannot exceed the treasury) are: military (soldiers' daily pay and upkeep first; what is left equips new soldiers, re-equips units with old weapons and buys ships and aircraft — too little and the army shrinks, ages and loses strength), administration (tax collection, stability), education (schools/colleges/universities wanted, literacy), health (hospitals wanted, life expectancy, deaths, happiness), culture (happiness, stability), law_order (crime, stability), welfare (happiness, stability), science (research speed). Hoarding gold instead of funding education/health/facilities makes progress slower and the population poorer and shorter-lived. Income comes from GDP taxes, mined gold and resource/manufactured trade; income minus paid expenses is added to the treasury.
         - Diplomacy and trade: "trade" names another living nation for talks; its AI ruler answers AGREE or DECLINE in one line for its own interests. Agreement creates or strengthens a trade link (+GDP up to 7% per full link, +happiness, resource/manufactured trade); war breaks links. Links grow over years and make war between neighbours very unlikely.
         - Territory expands automatically with population on land with food potential.
         - War: only you can declare war while you rule. You may attack one listed land neighbour if not already at war, the target is a land neighbour, and neither side is within a 2-year truce after a previous war. Aggression 60+ readily attacks weaker neighbours; below 40 prefers peace and trade. Aggressive neighbours may threaten you; your reply decides whether war follows. Strength depends on population, ruler strength and discipline, military technology, government, treasury and morale. A coastal nation with Maritime Trade keeps a navy and one with Automobiles and Alloy Steels an air force; both grow over years with the army, guard your cities, and rule of the sea (near coasts) and of the sky helps a side in war, the defender most. The stronger side slowly takes frontier regions and must besiege frontier cities; fighting kills soldiers and people daily. Wars end by automatic peace after at least a month (more likely as they drag on), when a side loses its last city, or when you set "peace": true (white peace with all current wars). Losing your last city destroys the nation.
@@ -2528,7 +2536,8 @@ final class AppController: NSObject, NSWindowDelegate {
             }
         }
         // Tax rate.
-        if let tr = d.taxRate {
+        let managed = civ.nations[idx].hasTreasury
+        if managed, let tr = d.taxRate {
             let rate = clampd(tr / 100.0, 0.02, 0.45)
             civ.setTaxRate(nationID: nationID, rate: rate)
             parts.append("Tax: set to \(Int((rate * 100).rounded()))%")
@@ -2537,7 +2546,7 @@ final class AppController: NSObject, NSWindowDelegate {
         // policy; higher city taxes push people out, lower taxes pull them in.
         let cityTaxChanges = civ.applyAICityTaxRates(nationID: nationID, overrides: d.cityTaxes ?? [:])
         let citiesOwnedCount = civ.cities.filter { $0.ownerIndex == idx }.count
-        if citiesOwnedCount > 0 {
+        if managed, citiesOwnedCount > 0 {
             if let explicit = d.cityTaxes, !explicit.isEmpty {
                 parts.append("City taxes: \(explicit.count) chosen, \(citiesOwnedCount) cities balanced")
             } else {
@@ -2547,7 +2556,7 @@ final class AppController: NSObject, NSWindowDelegate {
         // Policy spending: explicit model rates (percent → share of GDP) merged
         // with the AI need-based proposal for any omitted category.
         let spendOverrides: [String: Double] = (d.spending ?? [:]).mapValues { clampd($0 / 100.0, 0.0, 0.25) }
-        if let policy = civ.applyAISpendingPolicy(nationID: nationID, overrides: spendOverrides) {
+        if managed, let policy = civ.applyAISpendingPolicy(nationID: nationID, overrides: spendOverrides) {
             let pct = { (v: Double) in String(format: "%.1f%%", v * 100) }
             if let raw = d.spending, !raw.isEmpty {
                 parts.append("Spending: education \(pct(policy.education)) · health \(pct(policy.health)) · military \(pct(policy.military)) · science \(pct(policy.science)) (GDP shares)")

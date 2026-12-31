@@ -207,7 +207,7 @@ enum ManufacturingCatalog {
         out.reserveCapacity(2500)
         var usedNames = Set<String>()
         for tech in TechTree.technologies {
-            let count = tech.index < 260 ? 5 : 4
+            let count = tech.index == TechTree.taxation ? 0 : tech.index < 260 ? 5 : 4
             let cat = tech.category
             let st = stage(forEra: tech.era)
             let pool = nounPools[cat]?[st] ?? ["Crafted Good"]

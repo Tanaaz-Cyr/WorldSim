@@ -96,6 +96,64 @@ extension CityMapSnapshot {
     }
 }
 
+/// Where the city lies and what it is like there right now: weather, temperature, local time and season.
+struct CityConditionsCard: View {
+    let lat: Double, lon: Double
+    let snapshot: CityMapSnapshot
+    let region: RegionInfo?
+
+    private var season: (name: String, symbol: String, tint: Color) {
+        switch snapshot.season {
+        case .winter: return ("Winter", "snowflake", Theme.cyan)
+        case .spring: return ("Spring", "leaf.fill", Theme.green)
+        case .summer: return ("Summer", "sun.max.fill", Theme.amber)
+        case .autumn: return ("Autumn", "wind", Theme.coral)
+        }
+    }
+
+    var body: some View {
+        let now = region.map(displayCondition) ?? (title: snapshot.condition.displayName, symbol: snapshot.condition.symbolName, tint: Theme.text)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: now.symbol).font(.system(size: 24, weight: .semibold)).foregroundColor(now.tint).frame(width: 34)
+                VStack(alignment: .leading, spacing: 1) {
+                    caption("CURRENT CONDITIONS")
+                    Text(now.title).font(.system(size: 15, weight: .heavy, design: .rounded)).foregroundColor(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                Spacer(minLength: 4)
+                Text(String(format: "%.1f°C", snapshot.temperatureC)).font(.system(size: 20, weight: .heavy, design: .rounded)).monospacedDigit().foregroundColor(Theme.text)
+            }
+            Divider().overlay(Color.white.opacity(0.08))
+            HStack(alignment: .top, spacing: 8) {
+                fact("LOCAL TIME", formatLocalClock(snapshot.localSeconds, withSeconds: false), "clock.fill", Theme.cyan)
+                fact("SEASON", season.name, season.symbol, season.tint)
+            }
+            HStack(alignment: .top, spacing: 8) {
+                fact("LATITUDE", formatCoordinate(lat, positive: "N", negative: "S"), "arrow.up.and.down", Theme.dim)
+                fact("LONGITUDE", formatCoordinate(lon, positive: "E", negative: "W"), "arrow.left.and.right", Theme.dim)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.cyan.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.cyan.opacity(0.18), lineWidth: 0.8))
+    }
+
+    private func caption(_ s: String) -> some View {
+        Text(s).font(.system(size: 8.2, weight: .bold, design: .rounded)).tracking(1.25).foregroundColor(Theme.faint)
+    }
+    private func fact(_ label: String, _ value: String, _ symbol: String, _ tint: Color) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol).font(.system(size: 11, weight: .bold)).foregroundColor(tint).frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                caption(label)
+                Text(value).font(.system(size: 13, weight: .bold, design: .rounded)).monospacedDigit().foregroundColor(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 // MARK: - City map window content (3D city view + live details)
 
 struct CityMapWindowView: View {
@@ -116,8 +174,8 @@ struct CityMapWindowView: View {
 
     private func orderTier(_ orderliness: Double) -> String {
         if orderliness >= 0.78 { return "High — people walk in tidy lanes and steady streams" }
-        if orderliness >= 0.58 { return "Moderate — mostly orderly with some wandering" }
-        return "Low — people wander freely across streets and squares"
+        if orderliness >= 0.58 { return "Moderate — mostly orderly, with some loitering" }
+        return "Low — many people loiter in the streets and squares"
     }
 
     private func sideName(_ side: Int, for3D: Bool = true) -> String {
@@ -138,11 +196,12 @@ struct CityMapWindowView: View {
                 let founder: Nation? = (c.founderIndex >= 0 && c.founderIndex < app.nations.count) ? app.nations[c.founderIndex] : nil
                 let snap = CityMapSnapshot(city: c, nation: nation, region: app.cityMapRegion)
                 let ownerColor = nation?.color.uiColor ?? Theme.cyan
-                let cityTaxRate = c.taxRate ?? nation?.effectiveTaxRate ?? 0.12
+                let cityTaxRate = nation?.taxRate(in: c) ?? 0, taxed = nation?.hasTreasury ?? false
                 let crime = snap.crime
                 let crimeT = crimeTier(crime)
                 let wealthT = wealthTier(snap.wealthPerCapita)
                 let eraName = TechTree.eraName(min(max(snap.era, 0), TechTree.eras.count - 1))
+                let (harbourName, harbourText) = CityHarbour.about(layout: layout, development: snap.development, population: snap.population)
                 let foundingEraName = TechTree.eraName(min(max(layout.foundingEra, 0), TechTree.eras.count - 1))
                 let styleCounts: (current: Int, older: Int, newer: Int) = {
                     var older = 0, current = 0, newer = 0
@@ -228,7 +287,7 @@ struct CityMapWindowView: View {
                                             if snap.carsAllowed { legend(col(0.80, 0.82, 0.86), "cars") }
                                             if loiterCount > 0 { legend(col(0.42, 0.22, 0.22), "loiterers") }
                                             if !layout.farms.isEmpty { legend(col(0.80, 0.66, 0.30), "farms") }
-                                            if waterKind > 0 { legend(col(0.20, 0.52, 0.70), "fishing harbour") }
+                                            if waterKind > 0 { legend(col(0.20, 0.52, 0.70), "harbour") }
                                             if stationActive { legend(col(0.86, 0.84, 0.70), "railway") }
                                             if airportActive { legend(col(0.70, 0.78, 0.90), "airport") }
                                         }
@@ -251,11 +310,7 @@ struct CityMapWindowView: View {
                                     .foregroundColor(Theme.faint)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.7)
-                                Text("Settlement: \(layout.settlementClass.title) · \(layout.dwellingTarget) houses · \(layout.farms.count) farm plot\(layout.farms.count == 1 ? "" : "s") · \(layout.fieldNote)")
-                                    .font(.system(size: 9.0, weight: .bold, design: .rounded))
-                                    .foregroundColor(settlementColor)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.65)
+                                CitySettlementLine(layout: layout, snapshot: snap, color: settlementColor)
                             }
                             .padding(.horizontal, 2)
                         }
@@ -269,12 +324,13 @@ struct CityMapWindowView: View {
                         // City details column.
                         ScrollView(.vertical, showsIndicators: true) {
                             VStack(alignment: .leading, spacing: 9) {
+                                CityConditionsCard(lat: c.lat, lon: c.lon, snapshot: snap, region: app.cityMapRegion)
                                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                                     CivStatTile(label: "Population", value: formatCompactNumber(c.population), sub: "level \(c.level) · \(formatAnnualGrowth((c.birthRate ?? 0) - (c.deathRate ?? 0)))")
                                     CivStatTile(label: "Crime rate", value: "\(Int((crime * 100).rounded()))%", sub: crimeT.0, tint: crimeT.1)
                                     CivStatTile(label: "Wealth", value: String(format: "%.2f", snap.wealthPerCapita), sub: "gold per person/day · \(wealthT.0)", tint: wealthT.1)
                                     CivStatTile(label: "City GDP", value: formatCompactNumber(c.gdp), sub: "gold per year", tint: Theme.amber)
-                                    CivStatTile(label: "City tax", value: "\(Int((cityTaxRate * 100).rounded()))%", sub: c.taxRate != nil ? "own rate set by AI" : "national rate", tint: Theme.amber)
+                                    CivStatTile(label: "City tax", value: taxed ? "\(Int((cityTaxRate * 100).rounded()))%" : "None", sub: !taxed ? "no taxation yet" : c.taxRate != nil ? "own rate set by AI" : "national rate", tint: Theme.amber)
                                     CivStatTile(label: "Happiness", value: "\(Int(c.happiness.rounded()))%", sub: c.happiness > 68 ? "content" : (c.happiness > 42 ? "restless" : "unhappy"), tint: c.happiness > 68 ? Theme.green : (c.happiness > 42 ? Theme.text : Theme.coral))
                                     CivStatTile(label: "Food supply", value: String(format: "%.1f", c.foodShare), sub: "food per day")
                                     CivStatTile(label: "Defense", value: formatCompactNumber(c.defense ?? (80.0 + c.population * 0.16 + (nation.map { min($0.bonuses.military, 6.0) * 45.0 + $0.attributes.strength * 80.0 } ?? 0))), sub: c.wallsName ?? "garrison · no walls")
@@ -287,6 +343,7 @@ struct CityMapWindowView: View {
                                         .font(.system(size: 8.2, weight: .bold, design: .rounded))
                                         .tracking(1.25)
                                         .foregroundColor(Theme.faint)
+                                    if taxed {
                                     let cityTax = c.taxIncomePerDay ?? 0
                                     let cityMaint = c.maintenancePerDay ?? 0
                                     let infra = c.infrastructureExpenses ?? InfrastructureExpenses()
@@ -317,6 +374,7 @@ struct CityMapWindowView: View {
                                             .monospacedDigit()
                                             .foregroundColor(cityNet >= 0 ? Theme.green : Theme.coral)
                                     }
+                                    }
                                     if let mig = c.netMigrationPerDay {
                                         HStack(spacing: 6) {
                                             Text("NET MIGRATION FROM TAXES & LIVING CONDITIONS")
@@ -330,7 +388,7 @@ struct CityMapWindowView: View {
                                                 .foregroundColor(mig >= 0 ? Theme.green : Theme.coral)
                                         }
                                     }
-                                    Text("Taxes from this city go into the national treasury; its maintenance and built facilities (footpaths, roads, water, power, defences, schools, colleges, universities, hospitals, parks, banks, civic buildings and docks) are paid from the national treasury through daily upkeep and one-off construction costs. New facilities are built only when the treasury can pay; unpaid upkeep closes them. Higher city taxes push residents out (emigration) and lower births; lower taxes attract immigrants and raise births — the AI sets each city's rate to balance population between crowded and roomy cities. National expenses — military, administration, education, health care, religion/culture, law and order, welfare and science — are shown in the nation's Government Budget.")
+                                    Text(taxed ? "Taxes from this city go into the national treasury; its maintenance and built facilities (footpaths, roads, water, power, defences, schools, colleges, universities, hospitals, parks, banks, civic buildings and docks) are paid from the national treasury through daily upkeep and one-off construction costs. New facilities are built only when the treasury can pay; unpaid upkeep closes them. Higher city taxes push residents out (emigration) and lower births; lower taxes attract immigrants and raise births — the AI sets each city's rate to balance population between crowded and roomy cities. National expenses — military, administration, education, health care, religion/culture, law and order, welfare and science — are shown in the nation's Government Budget." : nation.map(noTreasuryText) ?? "")
                                         .font(.system(size: 8.7, weight: .medium))
                                         .foregroundColor(Theme.faint)
                                         .lineSpacing(1.15)
@@ -381,19 +439,19 @@ struct CityMapWindowView: View {
                                     Text("WATERFRONT & TRANSPORT")
                                         .font(.system(size: 8.2, weight: .bold, design: .rounded)).tracking(1.25).foregroundColor(Theme.faint)
                                     if waterKind == 1 {
-                                        Text("Fishing quarter — riverside city")
+                                        Text("\(harbourName) — riverside")
                                             .font(.system(size: 10.0, weight: .bold, design: .rounded))
                                             .foregroundColor(Theme.cyan)
-                                        Text("Water runs along the \(sideName(layout.waterSide)) edge: wooden jetties, stilt fishing huts, net racks and small boats. In the industrial age the bank becomes a stone quay with warehouses and trawlers.")
+                                        Text("The river bends past the \(sideName(layout.waterSide)) side, following its course on the world map. \(harbourText)")
                                             .font(.system(size: 8.9, weight: .medium))
                                             .foregroundColor(Theme.faint)
                                             .lineSpacing(1.15)
                                             .fixedSize(horizontal: false, vertical: true)
                                     } else if waterKind == 2 {
-                                        Text("Fishing harbour — sea coast")
+                                        Text("\(harbourName) — sea coast")
                                             .font(.system(size: 10.0, weight: .bold, design: .rounded))
                                             .foregroundColor(Theme.cyan)
-                                        Text("The sea lies along the \(sideName(layout.waterSide)) edge: a beach and quay, jetties with moored fishing boats, stilt huts, drying nets and a lighthouse. In later ages a concrete quay, warehouses and trawlers replace them.")
+                                        Text("The sea lies to the \(sideName(layout.waterSide)), with the bays and headlands of this coast on the world map. \(harbourText)")
                                             .font(.system(size: 8.9, weight: .medium))
                                             .foregroundColor(Theme.faint)
                                             .lineSpacing(1.15)
@@ -441,6 +499,8 @@ struct CityMapWindowView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.04)))
                                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.06), lineWidth: 0.8))
+
+                                CityJobsCard(layout: layout, snap: snap)
 
                                 // Population & origins.
                                 VStack(alignment: .leading, spacing: 4) {
@@ -584,5 +644,33 @@ struct CityMapWindowView: View {
 
     private func col(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> Color {
         Color(red: Double(r), green: Double(g), blue: Double(b))
+    }
+}
+
+/// What the people of a place do for a living.
+struct CityJobsCard: View {
+    let layout: CityMapLayout, snap: CityMapSnapshot
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            let jobs = CityJobs.summary(layout: layout, era: min(13, max(layout.foundingEra, Int(snap.development))), population: snap.population)
+            Text("PROFESSIONS")
+                .font(.system(size: 8.2, weight: .bold, design: .rounded)).tracking(1.25).foregroundColor(Theme.faint)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], alignment: .leading, spacing: 2.5) {
+                ForEach(jobs, id: \.name) { j in
+                    HStack(spacing: 4) {
+                        Text(j.name).foregroundColor(Theme.text).lineLimit(1).minimumScaleFactor(0.8)
+                        Spacer(minLength: 2)
+                        Text(j.count.formatted()).monospacedDigit().foregroundColor(Theme.amber)
+                    }
+                    .font(.system(size: 9.0, weight: .semibold, design: .rounded))
+                }
+            }
+            Text("Zoom in on a person to see their trade and what they are doing.")
+                .font(.system(size: 8.6, weight: .medium)).foregroundColor(Theme.faint).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.06), lineWidth: 0.8))
     }
 }

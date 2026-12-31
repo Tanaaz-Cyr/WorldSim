@@ -85,8 +85,8 @@ final class CityUmbrellaHold {
             }
         }
         // The same motions, with the arm carried steadily from the moving shoulder.
-        let frames = a.palette.length / (80 * 48); guard let p = device.makeBuffer(length: a.palette.length, options: .storageModeShared) else { return nil }
-        memcpy(p.contents(), a.palette.contents(), a.palette.length); let rows = p.contents().bindMemory(to: SIMD4<Float>.self, capacity: frames * 240)
+        let frames = min(a.workStart, a.palette.length / (80 * 48)), bytes = frames * 80 * 48; guard let p = device.makeBuffer(length: bytes, options: .storageModeShared) else { return nil }
+        memcpy(p.contents(), a.palette.contents(), bytes); let rows = p.contents().bindMemory(to: SIMD4<Float>.self, capacity: frames * 240)
         for f in 0..<frames {
             func at(_ b: Int, _ v: V) -> V { let k = (f * 80 + b) * 3, q = SIMD4(v, 1); return V(simd_dot(rows[k], q), simd_dot(rows[k + 1], q), simd_dot(rows[k + 2], q)) }
             let s = at(Int(Self.clavicle), S), k = (f * 80 + Self.spine) * 3, m = simd_float3x3(rows: [V(rows[k].x, rows[k].y, rows[k].z), V(rows[k + 1].x, rows[k + 1].y, rows[k + 1].z), V(rows[k + 2].x, rows[k + 2].y, rows[k + 2].z)])

@@ -33,6 +33,9 @@ final class CityAvatar {
     private(set) var palette: MTLBuffer
     /// Where hands, head, chest and hips are in every battle motion (3×4 matrices, five per frame), from `trackStart` on.
     private(set) var tracks: [SIMD4<Float>] = [], trackStart = 0
+    /// Working motions follow the everyday ones from `workStart` on, with where the tool (first) and the load (second) are in every frame.
+    private(set) var workStart = Int.max
+    private var held: [SIMD4<Float>] = [], headRest = SIMD3<Float>.zero
     private let device: MTLDevice, wearLock = NSLock()
     private var wears: [CityWear: CityGarment?] = [:], asked: Set<CityWear> = []
     private var hold: CityUmbrellaHold??, holdAsked = false
@@ -62,7 +65,38 @@ final class CityAvatar {
               let hd = tex("_head.jpg", true, 2048), let hn = tex("_headn.jpg", false, 1024) else { return nil }
         body = b; bodyN = bn; head = hd; headN = hn
         hair = tex("_hair.png", true, 1024) ?? materials.solid(0, 0, 0, 0)
-        if motions { addMotions(dir.appendingPathComponent(name + ".wsa"), frames: h.frames, device: materials.device) }
+        if motions { addMotions(dir.appendingPathComponent(name + ".wsa"), frames: h.frames, device: materials.device) } else { addWork(dir.appendingPathComponent(name + ".wsw"), frames: h.frames) }
+    }
+
+    private struct Work: Decodable { var bones: Int, frames: Int, parents: [Int], rest: [Float], clips: [Clip] }
+    /// Hoeing, hammering, weaving, carrying: stored as joint turns and laid out as bone matrices here.
+    private func addWork(_ url: URL, frames base: Int) {
+        guard let d = try? Data(contentsOf: url, options: .mappedIfSafe), d.count > 8, d.prefix(4) == Data("WSW1".utf8) else { return }
+        let n = Int(d.subdata(in: 4..<8).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }), size = 12 + bones * 8 + 56
+        guard d.count >= 8 + n, let w = try? JSONDecoder().decode(Work.self, from: d.subdata(in: 8..<(8 + n))), w.bones == bones, w.parents.count == bones, w.rest.count == bones * 3, d.count >= 8 + n + w.frames * size, zip(w.parents.indices, w.parents).allSatisfy({ $1 < $0 }),
+              w.clips.allSatisfy({ $0.start >= 0 && $0.frames > 0 && $0.start + $0.frames <= w.frames }), let p = device.makeBuffer(length: (base + w.frames) * bones * 48, options: .storageModeShared) else { return }
+        memcpy(p.contents(), palette.contents(), base * bones * 48)
+        let rest = (0..<bones).map { SIMD3(w.rest[$0 * 3], w.rest[$0 * 3 + 1], w.rest[$0 * 3 + 2]) }, rows = p.contents().bindMemory(to: SIMD4<Float>.self, capacity: (base + w.frames) * bones * 3); held = [SIMD4<Float>](repeating: .zero, count: w.frames * 4)
+        d.withUnsafeBytes { raw in
+            var turn = [simd_float3x3](repeating: matrix_identity_float3x3, count: bones), at = [SIMD3<Float>](repeating: .zero, count: bones)
+            for f in 0..<w.frames { let o = 8 + n + f * size; func x(_ i: Int) -> Float { raw.loadUnaligned(fromByteOffset: o + i, as: Float.self) }
+                for b in 0..<bones { let k = o + 12 + b * 8; func q(_ i: Int) -> Float { Float(raw.loadUnaligned(fromByteOffset: k + i * 2, as: Int16.self)) }
+                    turn[b] = simd_float3x3(simd_normalize(simd_quatf(ix: q(0), iy: q(1), iz: q(2), r: q(3)))); let u = w.parents[b]; at[b] = u < 0 ? SIMD3(x(0), x(4), x(8)) : at[u] + turn[u] * (rest[b] - rest[u])
+                    let t = at[b] - turn[b] * rest[b], m = turn[b], r = ((base + f) * bones + b) * 3; for i in 0..<3 { rows[r + i] = SIMD4(m[0][i], m[1][i], m[2][i], t[i]) } }
+                for s in 0..<2 { let i = 12 + bones * 8 + s * 28; held[f * 4 + s * 2] = SIMD4(x(i), x(i + 4), x(i + 8), 1); held[f * 4 + s * 2 + 1] = SIMD4(x(i + 12), x(i + 16), x(i + 20), x(i + 24)) }
+            }
+        }
+        palette = p; workStart = base; headRest = rest[5]; for var c in w.clips { c.start += base; clips[c.name] = c }
+    }
+    /// Where the hands hold something in a working motion, between two frames: slot 0 the tool, slot 1 the load.
+    func hold(_ slot: Int, _ a: Int, _ b: Int, _ t: Float) -> simd_float4x4? {
+        guard a >= workStart, b >= workStart else { return nil }; let i = (a - workStart) * 4 + slot * 2, j = (b - workStart) * 4 + slot * 2; guard j + 1 < held.count, i + 1 < held.count, simd_length_squared(held[i + 1]) > 0.5, simd_length_squared(held[j + 1]) > 0.5 else { return nil }
+        let q = simd_slerp(simd_quatf(vector: held[i + 1]), simd_quatf(vector: held[j + 1]), t), p = held[i] + (held[j] - held[i]) * t; var m = simd_float4x4(q); m.columns.3 = SIMD4(p.x, p.y, p.z, 1); return m
+    }
+    /// The head of a frame of any motion, for what is worn on it.
+    func headFrame(_ a: Int, _ b: Int, _ t: Float) -> simd_float4x4? {
+        guard workStart != Int.max else { return nil }; let r = palette.contents().assumingMemoryBound(to: SIMD4<Float>.self), i = (a * bones + 5) * 3, j = (b * bones + 5) * 3
+        let k = (0..<3).map { r[i + $0] + (r[j + $0] - r[i + $0]) * t }, h = SIMD4(headRest, 1); return simd_float4x4(rows: [SIMD4(k[0].x, k[0].y, k[0].z, simd_dot(k[0], h)), SIMD4(k[1].x, k[1].y, k[1].z, simd_dot(k[1], h)), SIMD4(k[2].x, k[2].y, k[2].z, simd_dot(k[2], h)), SIMD4(0, 0, 0, 1)])
     }
 
     /// Scans whose cap is part of the hair: under period clothes it comes off.

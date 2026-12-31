@@ -10,7 +10,7 @@ frequency all respond.
 
 On top of the weather runs a civilisation layer that begins in **3000 BC**: you create nations with
 their own colour, government and people, settle them on the globe, and watch them farm the land,
-expand their borders, found cities, trade and research through a 560-technology tree, and go to war
+expand their borders, found cities, trade and research through a 561-technology tree, and go to war
 over territory, resources and ambition.
 
 ![WorldSim](docs/screenshot.png)
@@ -335,7 +335,8 @@ over territory, resources and ambition.
   by about **0.2–0.6 % a year** (5× slower than before), slowing further as cities approach
   capacity or famine sets in; better food, medical research and farms widen the surplus. A new city
   is founded by settlers who **move out of a mother city**, never created out of nothing.
-- **560-technology research tree** — 14 eras (Stone Age to Orbital Age) × 10 categories × 4 tiers.
+- **561-technology research tree** — 14 eras (Stone Age to Orbital Age) × 10 categories × 4 tiers,
+  and Taxation at the head of Trade & Economy.
   Research is done by people: output is based on **population size and growth** (with diminishing
   returns), scaled by talent, government and Research technologies, and gated by **communication** —
   writing, trade, roads, libraries, printing, schools, electronic media and the internet each
@@ -407,14 +408,35 @@ over territory, resources and ambition.
 - **Children.** Boys and girls, dressed for the same age as the adults, walk beside a parent (and
   take after them), stand by grown-ups who are talking, or chase each other along the street. They
   are about a quarter of the people outdoors in early ages and about a sixth in modern ones.
-- **Persistent residents tracked by identity, with purpose.** Every settlement stores a stable
-  roster of residents (`CityResident`): each has a fixed appearance seed, walking speed (slow
-  natural pace, ~0.028–0.046 world units/s), gait sway, phase and a **purposeful loop**
-  home → destination → second destination (market, workshop, civic/temple, park, plaza, dock) →
-  home, routed along the actual street graph (Dijkstra over street points and intersections).
-  At each stop they pause briefly and perform the matching activity (Idle, Talk/browse, Sit on
-  park stops, PickUp at markets/docks). Because movement is a pure function of time and identity,
-  the same person stays the same and never pops in or out randomly; people are persistent across
+- **Homes for everyone.** `CityWorld.housing()` estimates how many people live in each building (ten to a hut;
+  by floor area and storeys for houses, flats and towers) and builds from the centre outwards until there is a
+  bed for each inhabitant: 350 people get 35 huts. Towns add suburbs as they grow, and when the land runs out
+  the buildings gain storeys. The window shows the count; the largest modern cities cannot fit everyone in
+  the area drawn, and it then says how many have room.
+- **Everyone has a profession.** `CityJobs.swift` divides the working people of a settlement between
+  about forty trades by age, land, water, fields, markets and size, and the city window lists them with
+  their numbers. Zoom in on a person and a label names their trade and what they are doing.
+  - **Fields** (`CityFieldCrew`) follow the crop calendar: ploughing with an ox, sowing by hand,
+    transplanting rice, hoeing and weeding, reaping with flint or metal sickles, mowing with scythes
+    from the High Medieval age, carrying sheaves, raking and gleaning, picking and pruning orchards and
+    vines, and tractors from the Electric Age. In winter most field hands fetch wood instead.
+  - **Animals**: sheep, goats, cattle, pigs, hens, camels and reindeer by biome, in pens and on pastures
+    with a herder and a dog; deer with hunters stalking them until the High Medieval age.
+  - **Workshops** along the streets suit the age: hide yards with frames, scraping beams and tan pits,
+    flint knappers, basket makers, potters with wheel and kiln, looms and dye vats, bakeries, smithies,
+    carpenters, masons, cobblers, printers; later building sites, garages, kiosks and server yards.
+  - **Water**: anglers, net haulers, washers and water carriers work along the natural shore.
+  - **On foot**, people walk rounds of the street network (`CityRounds.swift`): from their own door to
+    work, market or customer and home again, carrying what their trade needs.
+  - **Each trade keeps its own hours** (`CityHours.swift`, sources in its header), reckoned from the sunrise and
+    sunset of that latitude and date. Farmers go out at sunrise, come home at midday and stop by 18:00; potters
+    start at sunrise; smiths forge from mid-morning to 14:00, sleep, and work again 16:00–18:00; school runs
+    9:00–14:00; bakers and fishers start before dawn; hunters and gatherers are back by early afternoon;
+    watchmen take the night; modern shifts follow the US time-use survey. People leave their own door,
+    walk to work, walk home when the work is done, and stay indoors until the next day.
+  - Working motions are in `Resources/City/People/*.wsw`, built by `scripts/assets/build_workers.py`; tools,
+    loads and animals are modelled in `CityTools.swift`. The day's plan follows from the date and identity,
+    so the same person stays the same and people are persistent across
   frames and city visits. **Per-person data is stored on disk** as one JSON record per resident
   in `~/Library/Application Support/WorldSim/Characters/<seed>.people.jsonl` with free parameters:
   heightScale, buildScale, female/male override, skinTint/hairTint/clothesTint, clothingPreference
@@ -434,46 +456,30 @@ over territory, resources and ambition.
   restyle in the last quarter of the previous era, the rest follow over the first three quarters of
   the new one, and each restyled building rises over a few seconds. The live counts of older /
   current / already-restyled parcels are shown in the window.
-- **Waterfront, docks, railway and airport** — a city beside a river or the sea (from the terrain
-  field) gets docks whose size follows **settlement population and live trade volume** (normalised
-  from national trade-link strength, city wealth/GDP and city population in
-  `CityMapSnapshot.tradeLevel`): a **village** gets at most a tiny fishing jetty (or no dock at
-  all when small/low-trade — no quay furniture, cranes, storehouses, breakwater or lighthouse),
-  a **trading town** gets a very small landing/wharf (one short narrow pier, at most a single
-  little storehouse or hand crane on busy later-era towns, no tanks/container stacks), and a
-  **city** gets a full harbour whose pier count/length/width, warehouses, cranes and terminals
-  grow larger with both population and trade. Within each class the dock type also follows the
-  era:
-  - **Stone/Classical ages:** a simple small timber landing — one or two narrow plank jetties on
-    timber posts, a couple of stilt fishing huts, net-drying racks and small boats; a busy town
-    may add one tiny thatched timber storehouse.
-  - **Early/High Medieval:** more timber trestle piers, a packed-earth/stone shore, wooden
-    storehouses and (for busy trade) a wooden hand crane.
-  - **Renaissance / Age of Sail / Enlightenment:** a stone quay with slab lines and bollards,
-    longer timber/stone wharves, stone/brick gable warehouses with hoist beams and loading doors,
-    wooden cranes and quay lamps; high trade adds more warehouses and cranes.
-  - **Industrial Age:** long wide wharves with curbs and fenders, brick saw-tooth/rail warehouses,
-    brick clock-tower docks, riveted iron/steam cranes, bulk fuel tanks and stacked cargo boxes.
-  - **Electric/Atomic and Information/Orbital:** wide concrete piers for large ships with lamp
-    posts and mooring bollards, portal **gantry container cranes** with booms over the berth,
-    stacked coloured shipping containers, white steel bulk tanks, and flat-roofed distribution
-    warehouses with loading bays, glass offices and rooftop solar panels.
-  Trade level also gates the number of piers, warehouses, cranes, tanks and container rows; old
-  or poor settlements have only a simple fishing landing while big modern trading cities have a
-  full container terminal. A village's tiny jetty is one short narrow timber pier with at most
-  one small boat; a town's landing is one (rarely two) short narrow piers with a single slot and
-  at most one small storehouse, hut or hand crane; only cities reach stone quays, breakwaters,
-  lighthouses, gantry cranes, tanks and container stacks. **Sea and river docks are built differently:** sea ports have longer, wider
-  ocean-ship piers with rubber fenders, curbs, pier lamps, a stone **breakwater arm with beacon**
-  and a lighthouse; river ports have smaller, shorter low landing stages and wharves (mostly
-  timber even into later ages), timber mooring piles for barges, stone/timber landing steps down
-  to the water on both sides, fewer cranes/tanks/container rows, smaller river boats, and no
-  lighthouse. Moored/drifting boats use the same pier positions.
-  **Water horizon:** the open sea is drawn as a huge plane extending far beyond the camera's
-  visible/fogged distance, so when the city view is panned or zoomed out the ocean looks
-  unending. A river is a bounded strip across its width that runs far along the valley, with an
-  explicit raised opposite-bank land strip, pale far shore lip and seasonal far-bank vegetation,
-  so panning across a river clearly shows the opposite shore.
+- **Natural shores and harbours** — no city stands on a straight shoreline. `CityShore.swift` reads the
+  coast or river around the city's cell off the world's own 4096 × 2048 terrain map, so the bays,
+  headlands and river bends beside the town are those of that place; coves, points and narrows too
+  small for the map are added on top. A river's course is turned so that it passes the side of the
+  town it lies on, and where the map shows no clear channel near the city its bends come from the
+  city's seed. Ground, water, streets, houses, boats and coastal battlefields all use this one line.
+  Banks slope down through grass, mud, shingle or sand to a bed that shows through the shallows,
+  with boulders, driftwood and reeds along them; in ice-cap country the water is frozen and has no boats.
+  The harbour (`CityHarbour.swift`, vessels in `CityShips.swift`) is built into that shore, takes the
+  sheltered coves first, and depends on the age and on whether the place is a village, town or city:
+  - **Stone Age:** a very small landing: boats drawn up on the bare shore, a few poles and planks.
+  - **Bronze and Iron Age:** one to three short plank jetties on piles, small boats, nets and fish racks.
+  - **Classical Age:** towns and cities build a stone mole with merchantmen; cities add a treadwheel
+    crane and a lighthouse. Villages keep a plank jetty.
+  - **Early Medieval:** narrow jetties on piles from a natural bank, longships, boat sheds, drying racks.
+  - **High Medieval:** timber platforms at several heights joined by stairs, jib cranes, barrels and cogs.
+  - **Renaissance to Enlightenment:** short stone quays between natural banks, with warehouses and
+    carracks, later barques, and on the sea a stone lighthouse. Villages keep a timber wharf.
+  - **Industrial and Electric Age:** quays with brick sheds, steam cranes and iron lamps; cities add
+    finger piers and steamers, and river ports work barges.
+  - **Atomic Age onwards:** only now does a **city** get a flat concrete terminal, with ship-to-shore
+    gantry cranes, container stacks and container ships, a cruise pier and marinas. Towns and
+    villages keep a small modern harbour between natural banks.
+- **Markets, railway and airport**
   - **Markets** open only once the nation knows **Market Squares** (Bronze Age, Trade & Economy). Until
     then the site is open grass, nobody walks there to trade and the city lists no Market.
     After that they are determined by trade level and era: a poor ancient/medieval town gets
@@ -763,7 +769,7 @@ civilisation update reads the live rain, temperature, cloud and season at each c
 
 ![A nation sheet in the Classical Age](docs/screenshot-nation.png)
 
-![The 560-technology research tree](docs/screenshot-research.png)
+![The 561-technology research tree](docs/screenshot-research.png)
 
 **Creating and founding a nation.** Open the **Nations** tab in the lower-right panel and click
 `Random Nation`. A draft appears in the list with a generated name (for example *Aurelia*,
@@ -787,7 +793,7 @@ description), and set eight attributes on 0–100 sliders:
 | Fertility | population growth, happiness |
 
 Confirming with `Found Nation` creates the capital city, claims the compact 3 × 3 starting
-homeland around it, places the population, grants the ten Stone Age starting technologies (tier 0 of each category), switches the
+homeland around it, places the population, grants the nine Stone Age starting technologies (tier 0 of each category except Trade & Economy, which begins with Taxation), switches the
 globe to the **Political** layer and selects the new nation. Drafts can be abandoned with `Cancel`
 or `Esc`.
 
@@ -932,10 +938,11 @@ rate, wealth per person and the current era. The main panel is a live 3D Metal v
 that can be orbited and zoomed down to street level, with the legend and the sunlight/weather line
 underneath (condition, cloud, sun elevation, local clock, temperature) plus the settlement class
 chip and a line naming the settlement's houses, farm plots and the specific crops grown in its
-fields. The details column beside it lists population and settlement level (with birth/death rate), crime rate (with tier), wealth
+fields. The details column beside it opens with the city's current conditions (weather, temperature,
+local time, season, latitude and longitude, all live), then lists population and settlement level (with birth/death rate), crime rate (with tier), wealth
 per person, city GDP, happiness, food supply, defence and founding date; **Era & architecture**
 (era progress bar, live counts of older/current/already-restyled parcels, and the lighting note);
-**Waterfront & transport** (sea-coast or riverside fishing harbour, or inland; whether the railway
+**Waterfront & transport** (the harbour of the current age on its sea coast or river, or inland; whether the railway
 site and airfield site are reserved or open, with the age they open in); **People & movement**
 (discipline, orderliness and the walker/car note); **Population & origins** (current owner's share
 versus the original founder's share); and **Food, buildings & history** (crop basket, food mix,
@@ -976,7 +983,7 @@ How the city is built and updated:
   terrain height. Buildings and farm fields sit on levelled terraces/pads cut into the slope,
   with foundations extending into the hillside so nothing floats or is buried. Each parcel stores its own `variant` used both for the staggered
   era/street transitions and for shape variation. `CityMapLayout.population` stores the
-  population the layout was built for; docks read the live snapshot population directly.
+  population the layout was built for; harbours read the live snapshot population directly.
 - **Village, town and city.** Population decides the settlement class (`SettlementClass` in
   `CityMap.swift`): under 500 people is a **village**, 500–2,999 a **town**, and 3,000+ a **city**.
   The change is progressive, never a sudden rebuild: the dwelling target grows steadily with
@@ -1039,7 +1046,7 @@ How the city is built and updated:
 - **Crime and movement.** `cityCrimeRate` (crowding, discontent, unrest, indiscipline, poverty,
   era/stability order bonus and government `crimeMult`) is refreshed with the simulation.
   Orderliness = `clamp(0.15 + 0.65·discipline + 0.25·stability/100, 0.15, 1.0)` sets how tightly
-  walkers keep to sidewalk lanes and how much they wander or change pace; loiterers (in dark
+  the streets are kept, as the window's text describes it; loiterers (in dark
   clothes, idling around markets/plazas/the landmark) scale with the crime rate. Cars appear once
   development ≥ 9.45 and drive only on asphalt streets.
 - **Lighting.** `CitySceneRenderer` computes the sun direction from the city's latitude, local
@@ -1062,12 +1069,13 @@ Age, Classical Age, Early Medieval, High Medieval, Renaissance, Age of Sail, Enl
 Industrial Age, Electric Age, Atomic Age, Information Age and Orbital Age — each with 10
 categories (Agriculture, Construction, Metallurgy, Military, Writing & Science, Trade & Economy,
 Medicine, Transport, Energy & Industry, Culture & Governance) and 4 tiers (base, Improved,
-Advanced, Mastery), for **560 technologies**. A technology's prerequisites are the previous tier
+Advanced, Mastery), which with **Taxation**, the first technology of Trade & Economy, makes
+**561 technologies**. A technology's prerequisites are the previous tier
 of the same category, and across eras the top (Mastery) tier of the previous era plus one related
 discipline of the previous era.
 
-The dialog lays the whole tree out as a horizontal graph: **time runs left to right** — 56 columns
-(4 tiers per era × 14 eras, grouped under era headers with alternating bands) — and **each row is
+The dialog lays the whole tree out as a horizontal graph: **time runs left to right** — 57 columns
+(one for Taxation, then 4 tiers per era × 14 eras, grouped under era headers with alternating bands) — and **each row is
 one discipline**, with the discipline names pinned on the left. Every technology is a node card
 (name, state icon, RP cost, a coloured stripe for its discipline, percent when being researched,
 KNOWN / GRANTED tags) drawn at its era/tier column and discipline row. **Prerequisite lines** are
@@ -1099,7 +1107,7 @@ automatically, so
 research never stalls. Progress invested in an abandoned project is kept.
 
 **Granting a free technology.** The nation sheet's `Grant Technology…` button opens a searchable,
-era-filtered picker with all 560 technologies. Clicking one gives it to that nation for free. If
+era-filtered picker with all 561 technologies. Clicking one gives it to that nation for free. If
 every prerequisite is already known (including earlier grants) it takes effect at once. If the
 chain is incomplete, the nation *receives* it but cannot use it — the card is marked `GRANTED`
 (and the research tree card purple with a gift icon), and it waits: the instant the prerequisite
@@ -1378,7 +1386,18 @@ growing at the interval while waiting for a mother city with people to spare or 
 legal border or sea site is available the search retries after 30 days, and the budget resets
 after a founding.
 
-**City maintenance and infrastructure.** Every city costs gold every day, paid out of the
+**Taxation: from a people to a state.** A nation with a single city is not yet managed. It has no
+taxes, no treasury and no maintenance: nothing is owed for the city or its soldiers, no public
+buildings are put up, and mined gold and trade bring the state nothing. Warriors arm themselves,
+villagers clear farmland without gold, and the settlers of the **second city** set out without gold
+too. Holding two cities lets scholars research **Taxation** (8 RP), the first technology of
+Trade & Economy; Barter and everything after it in that discipline follow from it. From then on the
+nation has taxes, a treasury that starts empty, and all the costs below. Until it knows Taxation a
+nation cannot found a third city. If a nation that knows Taxation falls back to one city, taxes,
+upkeep and treasury rest until it holds two again. In saves from before this rule, nations with two
+or more cities know Taxation already.
+
+**City maintenance and infrastructure.** Once a nation has a treasury, every city costs gold every day, paid out of the
 nation's treasury. Each city's base upkeep is
 `24 × (1 + 0.04 × (cities − 1)) × (1 + 0.04 × era²) + 0.015 × cityGDP/365.2425` gold/day. The
 fixed overhead rises with the **number of cities** the nation runs (more cities means higher
@@ -1522,6 +1541,7 @@ Clicking a city on the globe opens its city map and details column, which now sh
 City Expenses** panel immediately: taxes generated by that city's GDP, city maintenance,
 footpaths, roads & transport, water supply, power plants & grid, defences, school/college/
 university/hospital/park/bank/civic/dock upkeep, and the city balance (gold per day). The city sheet (when opened) has the same **City Finances** panel.
+For a nation without a treasury both panels say what it still needs instead.
 The nation sheet's Treasury tile also shows tax rate and total daily upkeep (`upkeep X/day`).
 
 **Absorption is deliberately rare.** A nation's urban reach is
@@ -2133,7 +2153,7 @@ Sources/WorldSim/
   AppController.swift          Window, panel layout, input bridging, world generation, session save/restore
   AppState.swift               Observable UI state, gas sliders, seed name, pinned places, formatting
   Persistence.swift            Seed-name hashing, pinned places, session/sim/civilisation snapshots and storage
-  Technology.swift             560-technology tree: eras, categories, tiers, prerequisites, costs, effects
+  Technology.swift             561-technology tree: eras, categories, tiers, prerequisites, costs, effects
   Civilization.swift           Nations, cities, wars, government/attribute models and the civilisation simulation
   CivilizationIcons.swift      Procedural CoreGraphics atlas for city markers (capital, city, town)
   CivilizationUI.swift         Nations tab, nation founding dialog, research tree, nation sheet
@@ -2147,9 +2167,16 @@ Sources/WorldSim/
   BattleTool.swift             Developer tool: off-screen battle stills and timings (`--battle-shot`)
   CityScene.swift              City 3D shaders, geometry (buildings, terrain, waterfront, people, vehicles, boats, trains, planes)
   CityCrowd.swift              People of a city: cast, colouring, families, children at play, positions
+  CityJobs.swift               Trades of each age, how many follow them, and the workshops they work in
+  CityHours.swift              Working, school and rest hours of each trade, from the sun and the age
+  CityRounds.swift             Street routes, daily rounds from door to work and back, and field crews
+  CityTools.swift              Tools, loads, barrows, tractors and livestock as models
   CityPeople.swift             Scanned people: meshes, motions, textures and their period clothes
   CityClothes.swift            Tailor: cuts garments and hats to each scan's body
   CityCrops.swift              The crops of the fields: planting, seasons and plant models
+  CityShore.swift              Natural shoreline: the coast or river read off the world map, with coves and points added
+  CityHarbour.swift            Harbours of each age: landings, jetties, wharves, quays, container terminal, and boat traffic
+  CityShips.swift              Boats and ships of each age, from rowboats to container ships and liners
   CityHuts.swift               Stone Age homes for each climate, and the hearths and tools around them
   CityFashion.swift            What men, women and children wear in each age and climate
   CityUmbrella.swift           Umbrellas of each age, who owns one, and the raised arm that holds it

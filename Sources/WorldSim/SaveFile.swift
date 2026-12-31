@@ -272,7 +272,7 @@ enum SaveFile {
                 let cap = cities.first { $0.id == n.capitalCityID }?.name ?? "—"
                 w("- **Founded:** \(civilYearLabel(elapsedDays: fd)) (civil day \(f(fd, 2))) · **Capital:** \(cap)")
             }
-            w("- **Population:** \(formatCompactNumber(n.population)) · **GDP:** \(formatCompactNumber(n.gdp)) gold/year · **Treasury:** \(formatCompactNumber(n.treasury)) gold · **Tax rate:** \(Int((n.effectiveTaxRate * 100).rounded())) %")
+            w("- **Population:** \(formatCompactNumber(n.population)) · **GDP:** \(formatCompactNumber(n.gdp)) gold/year · **Treasury:** \(n.hasTreasury ? "\(formatCompactNumber(n.treasury)) gold" : "none yet") · **Tax rate:** \(n.hasTreasury ? "\(Int((n.effectiveTaxRate * 100).rounded())) %" : "no taxation yet")")
             w("- **Happiness:** \(Int(n.happiness.rounded())) % · **Stability:** \(Int(n.stability.rounded())) % · **Food security:** \(Int((n.foodSecurity * 100).rounded())) % (\(f(n.foodProduction, 1)) food/day) · **Annual growth:** \(String(format: "%+.2f", (n.annualGrowth ?? 0) * 100)) %/yr")
             w("- **Research output:** \(String(format: "%.4f", n.researchPerDay ?? 0)) RP/day · communication ×\(f(1.0 + n.bonuses.communication, 2)) · population \(formatCompactNumber(n.population))")
             w("- **Education:** literacy \(Int(((n.literacyRate ?? 0) * 100).rounded())) % · \(n.schools ?? 0) schools · \(n.universities ?? 0) universities · creativity \(Int((n.attributes.creativity * 100).rounded())) · intelligence \(Int((n.attributes.intelligence * 100).rounded()))")

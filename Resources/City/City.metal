@@ -19,7 +19,7 @@ struct U {
     float4 params;       // time, exposure, fog density, wind
     float4 light;        // lamps, cloud, wet, snow
     float4 shadowP;      // enabled, texel, map origin x, map origin z
-    float4 water;        // outward xz, start, mode
+    float4 water;        // outward xz, water level, mode
     float4 water2;       // along xz, half width, frozen
     float4 gmap;         // 1/size, sidewalk width, paved level, biome
     float4 screen;       // w, h, near, grow (0…1)
@@ -324,6 +324,21 @@ Surf facadeSurf(VOut in, float3 N, float3 V, int style, int wall, constant U& u,
 }
 
 // ---------------------------------------------------------------- ground
+// Sand, shingle, mud and wet rock along the water's edge; `in.uv.x` is the distance out from the bank in metres.
+void shoreSurf(thread Surf& o, thread float3& nt, VOut in, float2 m, float n1, float n2, int biome, constant U& u, constant LayerInfo* li, texture2d_array<float> ta, texture2d_array<float> tn, sampler s) {
+    float d = -in.uv.x; if (in.uv.w < 0.5 || d > 46.0) return;
+    bool sea = u.water.w > 1.5, icy = biome <= 2; float broad = fbm(m * 0.026 + 70.0, 3);
+    float reach = sea ? 5.0 + 26.0 * smoothstep(0.30, 0.72, broad) : 1.6 + 11.0 * smoothstep(0.36, 0.74, broad);
+    float b = 1.0 - smoothstep(reach * 0.72, reach + 1.6, d + (n1 - 0.5) * 9.0 + (n2 - 0.5) * 1.6); if (b < 0.004) return;
+    float up = (in.wp.y - u.water.z) * M, damp = 1.0 - smoothstep(0.10, 0.62, up + (n1 - 0.5) * 0.5);
+    float stony = smoothstep(0.52, 0.62, fbm(m * 0.055 + 12.0, 3) + (n2 - 0.5) * 0.12 + (sea ? 0.0 : 0.03));
+    Tex A = groundTex(icy ? 31 : sea ? 30 : 28, m, li, ta, tn, s), G = groundTex(33, m, li, ta, tn, s);
+    float3 fine = icy ? float3(0.72, 0.80, 0.90) : sea ? (biome == 3 || biome == 4 || biome == 10 ? float3(0.25, 0.225, 0.19) : float3(0.42, 0.345, 0.235)) : float3(0.185, 0.138, 0.088);
+    float3 alb = mix(fine * A.alb, float3(0.25, 0.235, 0.21) * G.alb, stony);
+    // A dark line of weed and drift left by the last high water.
+    float wrack = smoothstep(0.10, 0.0, abs(up - 0.62 - (n1 - 0.5) * 0.35)) * smoothstep(0.42, 0.62, fbm(m * 1.3, 3)); if (!icy) alb = mix(alb, float3(0.060, 0.050, 0.030), wrack * 0.75);
+    o.alb = mix(o.alb, alb * mix(1.0, 0.46, damp), b); nt = mix(nt, mix(A.nt, G.nt, stony), b); o.rough = mix(o.rough, mix(0.95, 0.30, damp), b);
+}
 Surf groundSurf(VOut in, float3 N, constant U& u, constant LayerInfo* li, texture2d_array<float> ta, texture2d_array<float> tn,
                 texture2d<float> gm, sampler s) {
     constexpr sampler gs(filter::linear, address::clamp_to_edge);
@@ -352,6 +367,7 @@ Surf groundSurf(VOut in, float3 N, constant U& u, constant LayerInfo* li, textur
     Surf o = makeSurf(mix(grass * A.alb, cb * Bt.alb, k), N, mix(A.rough, Bt.rough, k)); float3 nt = mix(A.nt, Bt.nt, k);
     float slope = 1.0 - N.y;
     if (slope > 0.10) { Tex R = groundTex(32, m, li, ta, tn, s); float r = smoothstep(0.12, 0.30, slope + (n2 - 0.5) * 0.06); o.alb = mix(o.alb, float3(0.24, 0.22, 0.19) * R.alb, r); nt = mix(nt, R.nt, r); }
+    if (u.gmap.z < 0.5 && u.water.w > 0.5) shoreSurf(o, nt, in, m, n1, n2, biome, u, li, ta, tn, s);
     if (inside && u.gmap.z < 0.5) {
         float wob = (n2 - 0.5) * 1.2 + (vnoise(m * 0.25) - 0.5) * 2.5;
         // Trodden earth or paving around the buildings.
@@ -400,8 +416,7 @@ Surf groundSurf(VOut in, float3 N, constant U& u, constant LayerInfo* li, textur
         bool icy = biome <= 2; float3 mc = icy ? float3(0.50, 0.53, 0.58) : biome == 8 ? float3(0.34, 0.23, 0.135) : float3(0.165, 0.118, 0.074);
         o.alb = mix(o.alb, mc * D.alb * mix(0.60, 1.25, smoothstep(0.28, 0.66, fine * 0.6 + broad * 0.4)), churn * 0.80); nt = mix(nt, D.nt * float3(1.4, 1.4, 1), churn);
         if (u.water.w > 1.5) {
-            float d = (u.water.z - dot(in.wp.xz, u.water.xy)) * M + (n1 - 0.5) * 9.0, b = 1.0 - smoothstep(9.0, 17.0, d); Tex S = groundTex(icy ? 31 : 30, m, li, ta, tn, s);
-            float damp = 1.0 - smoothstep(0.0, 4.5, d); o.alb = mix(o.alb, (icy ? float3(0.72, 0.80, 0.90) : float3(0.40, 0.33, 0.225)) * S.alb * mix(1.0, 0.52, damp), b); nt = mix(nt, S.nt, b); o.rough = mix(o.rough, mix(S.rough, 0.35, damp), b);
+            shoreSurf(o, nt, in, m, n1, n2, biome, u, li, ta, tn, s);
         }
     }
     o.n = normalize(float3(nt.x, 0, -nt.y) + N * nt.z);
@@ -417,12 +432,11 @@ float waveH(float2 p, float t) {
 float3 waterShade(VOut in, float3 V, float shadow, constant U& u) {
     float2 m = in.wp.xz * M; float t = u.params.x; float dist = length(in.wp - u.camPos.xyz) * M;
     float river = u.water.w < 1.5 ? 1.0 : 0.0;
-    float2 fm = m - u.water2.xy * t * river * 0.9;
+    bool banked = in.uv.w > 0.5; float2 fm = river > 0.5 && banked ? float2(in.uv.y - t * 0.9, in.uv.z) : m;      // a river's ripples follow its bends
     float e = 0.05 + dist * 0.0016, amp = mix(0.055, 0.03, river) / (1.0 + dist * 0.004);
     float h0 = waveH(fm, t), hx = waveH(fm + float2(e, 0), t), hz = waveH(fm + float2(0, e), t);
     float3 N = normalize(float3(-(hx - h0) / e * amp, 1.0, -(hz - h0) / e * amp));
-    float dOut = max(dot(in.wp.xz, u.water.xy) - u.water.z, 0.0) * M;
-    float edge = river > 0.5 ? min(dOut, max(u.water2.z * 2.0 * M - dOut, 0.0)) : dOut;
+    float edge = banked ? max(in.uv.x, 0.0) : 5.0;
     if (u.water2.w > 0.5) {
         float cr = smoothstep(0.03, 0.0, abs(fbm(m * 0.05, 4) - 0.48));
         Surf s = makeSurf(mix(float3(0.78, 0.86, 0.94), float3(0.18, 0.36, 0.46), cr * 0.7) * mix(0.85, 1.05, fbm(m * 0.2, 3)), float3(0, 1, 0), 0.35);
@@ -431,12 +445,14 @@ float3 waterShade(VOut in, float3 V, float shadow, constant U& u) {
     float ndv = max(dot(N, V), 0.02), fr = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
     float3 deep = mix(float3(0.006, 0.035, 0.060), float3(0.030, 0.045, 0.028), river), shal = mix(float3(0.05, 0.16, 0.16), float3(0.10, 0.10, 0.055), river);
     float3 body = mix(shal, deep, 1.0 - exp(-edge * 0.12)) * (u.skyAmb.rgb * 1.2 + u.sunColor.rgb * u.sunDir.w * saturate(u.sunDir.y) * shadow * 0.8);
+    // The bed shows through where it is shallow.
+    float3 bed = river > 0.5 ? float3(0.105, 0.085, 0.052) : float3(0.20, 0.185, 0.125); body = mix(body, bed * (u.skyAmb.rgb + u.sunColor.rgb * u.sunDir.w * saturate(u.sunDir.y) * shadow * 0.8), 0.62 * exp(-edge * (river > 0.5 ? 0.55 : 0.30)));
     float3 R = reflect(-V, N); R.y = abs(R.y);
     float3 c = mix(body, skyEnv(R, 0.06, u), fr);
     float3 H = normalize(u.sunDir.xyz + V);
     c += u.sunColor.rgb * u.sunDir.w * shadow * min(ggx(saturate(dot(N, H)), saturate(dot(N, u.sunDir.xyz)), ndv, 0.13), 60.0) * 0.03;
     float foam = smoothstep(2.2, 0.0, edge + sin(t * 0.6 + m.x * 0.3 + m.y * 0.2) * 0.7) * smoothstep(0.35, 0.75, fbm(m * 1.6 + t * 0.12, 4) + 0.12);
-    return mix(c, float3(0.72) * (u.skyAmb.rgb + u.sunColor.rgb * u.sunDir.w * saturate(u.sunDir.y) * shadow), foam * 0.75);
+    return mix(c, float3(0.72) * (u.skyAmb.rgb + u.sunColor.rgb * u.sunDir.w * saturate(u.sunDir.y) * shadow), foam * mix(0.75, 0.16, river));
 }
 
 // ---------------------------------------------------------------- static geometry
@@ -521,6 +537,12 @@ fragment float4 sceneFS(VOut in [[stage_in]], bool front [[front_facing]], const
         else if (mat == 71) { float2 m = in.wp.xz * M; float wear = smoothstep(0.30, 0.55, fbm(m * 1.7, 4)); o.alb = mix(float3(0.075), in.color.rgb, wear); o.rough = 0.7; }
         else if (mat == 72) { float2 uv; float3 T, B; planar(in.wp, G, uv, T, B); float f = fbm(uv * 5.0, 4); o.alb *= 0.35 + 1.3 * f; o.rough = 0.85; o.trans = o.alb * 0.4; o.n = normalize(N + (float3(vnoise(uv * 9.0), vnoise(uv * 9.0 + 7.0), vnoise(uv * 9.0 + 13.0)) - 0.5) * 1.1); }
         else if (mat == 74) { float2 m = in.wp.xz * M; float t = u.params.x * 0.6; o.rough = 0.17; o.alb *= 0.7 + 0.6 * fbm(m * 0.35, 3); o.n = normalize(float3(vnoise(m * 2.3 + t) - 0.5, 14.0, vnoise(m * 2.3 + 40.0 - t) - 0.5)); }      // shallow muddy water
+        else if (mat == 75) {      // the coat of an animal: hair lying back along the body, darker along the spine, dusty below
+            float3 q = in.uv.xyz * M; float px = length(fwidth(q)), fine = saturate(1.3 - px * 90.0), mid = saturate(1.3 - px * 14.0); float a = q.y * 1.0 + q.x * 0.8;
+            float hair = fbm(float2(q.z * 75.0 + a * 40.0, a * 150.0 - q.z * 12.0), 3) - 0.45, tuft = fbm(float2(q.z * 21.0 + q.x * 9.0 + 3.0, a * 27.0), 4) - 0.45, patch = fbm(q.zy * 2.3 + q.x * 1.7 + 11.0, 3) - 0.45;
+            o.alb *= clamp(1.0 + 0.9 * hair * fine + 0.45 * tuft * mid + 0.55 * patch, 0.35, 1.7) * mix(1.12, 0.80, saturate(N.y * 0.6 + 0.3)); o.alb = mix(o.alb, float3(0.150, 0.112, 0.074), smoothstep(0.45, 0.0, q.y + patch * 0.4) * 0.22 * step(0.0, q.y));
+            o.n = normalize(N + float3(hair * 0.45 * fine + tuft * 0.3 * mid, tuft * 0.2 * mid, hair * 0.35 * fine)); o.rough = 0.72; o.emis = o.alb * pow(1.0 - saturate(dot(N, V)), 3.0) * u.skyAmb.rgb * 0.45;
+        }
         else if (mat == 73) { o.rough = 0.38; o.metal = 0.25; o.coat = 1; }
         else if (mat == 68) { float2 uv; float3 T, B; planar(in.wp, G, uv, T, B); o.alb *= mix(0.85, 1.08, fbm(uv * 1.3, 3)); o.rough = 0.6; }
     }
@@ -872,7 +894,7 @@ struct Rect { float4 c; float4 r; };                      // centre xz, half siz
 struct GP { float4 origin; uint4 n; };                    // origin xz, texel size; segs, rects, lamps
 kernel void groundMapCS(uint2 gid [[thread_position_in_grid]], texture2d<float, access::write> o [[texture(0)]], constant GP& g [[buffer(0)]],
                         const device Seg* sg [[buffer(1)]], const device Rect* rc [[buffer(2)]], const device float4* lp [[buffer(3)]]) {
-    uint2 id = gid + uint2(0, g.n.w); float2 p = g.origin.xy + (float2(id) + 0.5) * g.origin.z; float sd = 1e3, lv = 0, best = 1e3;
+    uint2 id = gid + uint2(uint(g.origin.w), g.n.w); float2 p = g.origin.xy + (float2(id) + 0.5) * g.origin.z; float sd = 1e3, lv = 0, best = 1e3;
     for (uint i = 0; i < g.n.x; ++i) {
         float2 a = sg[i].ab.xy, b = sg[i].ab.zw, d = b - a; float t = saturate(dot(p - a, d) / max(dot(d, d), 1e-9));
         float q = length(p - a - d * t) - sg[i].p.x; if (q - sg[i].p.y * 0.004 < best) { best = q - sg[i].p.y * 0.004; lv = sg[i].p.y; }

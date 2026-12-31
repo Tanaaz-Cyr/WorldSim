@@ -120,25 +120,30 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
         init?(_ w: CityWorld, _ c: CityCrowd, device: MTLDevice, queue: MTLCommandQueue, pipe: MTLComputePipelineState) {
             world = w; crowd = c
             verts = w.vertices.isEmpty ? nil : device.makeBuffer(bytes: w.vertices, length: w.vertices.count * 64)
-            let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 2048, height: 2048, mipmapped: false); td.usage = [.shaderRead, .shaderWrite]; td.storageMode = .private
+            let side = w.mapHalf > 10.5 ? 4096 : 2048, td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: side, height: side, mipmapped: false); td.usage = [.shaderRead, .shaderWrite]; td.storageMode = .private
             guard let t = device.makeBuffer(bytes: w.terrain, length: w.terrain.count * 64), let i = device.makeBuffer(bytes: w.terrainIndex, length: w.terrainIndex.count * 4), let m = device.makeTexture(descriptor: td) else { return nil }
             terrain = t; index = i; map = m
-            // Streets, plots and lamp light are baked into one ground map.
+            // Streets, plots and lamp light are baked into one ground map, tile by tile: each tile looks only at what lies near it, and a big city never holds the GPU for long.
             struct GP { var o: SIMD4<Float>; var n: SIMD4<UInt32> }
-            let pad = [SIMD4<Float>(1e4, 1e4, 0, 0), .zero]
-            var gp = GP(o: SIMD4(-w.mapHalf, -w.mapHalf, w.mapHalf * 2 / 2048, 0), n: SIMD4(UInt32(w.segs.count / 2), UInt32(w.rects.count / 2), UInt32(w.lamps.count), 0))
-            func buf(_ a: [SIMD4<Float>]) -> MTLBuffer { let b = a.isEmpty ? pad : a; return device.makeBuffer(bytes: b, length: b.count * 16)! }
-            let bs = [buf(w.segs), buf(w.rects), buf(w.lamps)]
-            // In strips, so a big city never holds the GPU for long.
-            for y in stride(from: 0, to: 2048, by: 256) {
+            let tile = 256, n = side / tile, px = w.mapHalf * 2 / Float(side), size = px * Float(tile), reach: Float = 1.6
+            var segs = [[SIMD4<Float>]](repeating: [], count: n * n), rects = segs, lamps = segs
+            func near(_ lo: SIMD2<Float>, _ hi: SIMD2<Float>, _ r: Float, _ body: (Int) -> Void) { let a = simd_max((lo - r + w.mapHalf) / size, .zero), b = simd_min((hi + r + w.mapHalf) / size, SIMD2(repeating: Float(n) - 0.01)); if a.x > b.x || a.y > b.y { return }; for y in Int(a.y)...Int(b.y) { for x in Int(a.x)...Int(b.x) { body(y * n + x) } } }
+            for k in stride(from: 0, to: w.segs.count, by: 2) { let q = w.segs[k], a = SIMD2(q.x, q.y), b = SIMD2(q.z, q.w); near(simd_min(a, b), simd_max(a, b), reach) { segs[$0].append(q); segs[$0].append(w.segs[k + 1]) } }
+            for k in stride(from: 0, to: w.rects.count, by: 2) { let q = w.rects[k], c = SIMD2(q.x, q.y), r = simd_length(SIMD2(q.z, q.w)); near(c - r, c + r, reach) { rects[$0].append(q); rects[$0].append(w.rects[k + 1]) } }
+            for q in w.lamps { near(SIMD2(q.x, q.y), SIMD2(q.x, q.y), 0.9) { lamps[$0].append(q) } }
+            func buf(_ a: [SIMD4<Float>]) -> MTLBuffer { let b = a.isEmpty ? [SIMD4<Float>(1e4, 1e4, 0, 0), .zero] : a; return device.makeBuffer(bytes: b, length: b.count * 16)! }
+            for y in 0..<n {
                 guard let cmd = queue.makeCommandBuffer(), let e = cmd.makeComputeCommandEncoder() else { return nil }
-                e.setComputePipelineState(pipe); e.setTexture(m, index: 0); gp.n.w = UInt32(y); e.setBytes(&gp, length: 32, index: 0); for (k, b) in bs.enumerated() { e.setBuffer(b, offset: 0, index: k + 1) }
-                e.dispatchThreads(MTLSize(width: 2048, height: 256, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)); e.endEncoding(); cmd.commit(); cmd.waitUntilCompleted()
+                e.setComputePipelineState(pipe); e.setTexture(m, index: 0)
+                for x in 0..<n { let k = y * n + x; var gp = GP(o: SIMD4(-w.mapHalf, -w.mapHalf, px, Float(x * tile)), n: SIMD4(UInt32(segs[k].count / 2), UInt32(rects[k].count / 2), UInt32(lamps[k].count), UInt32(y * tile))); e.setBytes(&gp, length: 32, index: 0)
+                    for (j, b) in [segs[k], rects[k], lamps[k]].enumerated() { e.setBuffer(buf(b), offset: 0, index: j + 1) }
+                    e.dispatchThreads(MTLSize(width: tile, height: tile, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)) }
+                e.endEncoding(); cmd.commit(); if y == n - 1 { cmd.waitUntilCompleted() }
             }
         }
     }
     private var scene: Scene?
-    private var building = false, wantedKey = 0, builtKey = 0, growStart: CFTimeInterval = -100
+    private var building = false, wantedKey = 0, builtKey = 0, builtAt: CFTimeInterval = -100, growStart: CFTimeInterval = -100
     private let buildQueue = DispatchQueue(label: "worldsim.city.build", qos: .userInitiated)
 
     // Meshes shared by every city.
@@ -155,7 +160,7 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
     private(set) var lastGPUTime: Double = 0
     var liveState: String { "frames \(drawn) distance \(distance) follow \(follow.map(String.init) ?? "none")" }
     private var drawn = 0
-    var stats: String { let w = scene?.world; return "verts \(w?.vertices.count ?? 0) chunks \(w?.chunks.count ?? 0) trees \(w?.trees.map(\.count) ?? []) people \(scene?.crowd.count ?? 0) outside \(scene?.crowd.outside ?? 0) umbrellas \(scene?.crowd.sheltered ?? 0) lamps \(w?.lamps.count ?? 0) gpu \(String(format: "%.1f", lastGPUTime * 1000)) ms" }
+    var stats: String { let w = scene?.world; return "homes \(w?.homes ?? 0) beds \(w?.beds ?? 0) for \(Int(w?.input.population ?? 0)) verts \(w?.vertices.count ?? 0) chunks \(w?.chunks.count ?? 0) trees \(w?.trees.map(\.count) ?? []) people \(scene?.crowd.count ?? 0) outside \(scene?.crowd.outside ?? 0) umbrellas \(scene?.crowd.sheltered ?? 0) lamps \(w?.lamps.count ?? 0) gpu \(String(format: "%.1f", lastGPUTime * 1000)) ms" }
 
     private let startTime = CACurrentMediaTime()
     private var lastTime = CACurrentMediaTime()
@@ -218,11 +223,12 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
     /// Changes whenever the built city would look different.
     private func sceneKey(_ l: CityMapLayout, _ s: CityMapSnapshot) -> Int {
         if battle != nil { var h = Hasher(); h.combine(l.seed); h.combine(l.biome); h.combine(s.season); h.combine(Int((s.temperatureC + 60) / 9)); return h.finalize() | 1 }
-        var h = Hasher(); h.combine(l.seed); h.combine(l.sizeClass); h.combine(l.dwellingTarget); h.combine(l.farmTarget); h.combine(l.crops); h.combine(l.markets); h.combine(l.settlementClass.rawValue)
-        h.combine(Int(s.development * 8)); h.combine(Int(log10(max(s.population, 50)) * 6)); h.combine(Int(clampd(s.tradeLevel, 0, 1) * 5)); h.combine(s.season); h.combine(Int((s.temperatureC + 60) / 9)); return h.finalize() | 1
+        var h = Hasher(); h.combine(l.seed); h.combine(l.sizeClass); h.combine(l.dwellingTarget); h.combine(l.farmTarget); h.combine(l.crops); h.combine(l.markets); h.combine(l.settlementClass.rawValue); h.combine(l.homeReach)
+        h.combine(Int(s.development * 8)); h.combine(s.population < 400 ? Int((s.population / 10).rounded(.up)) : 100 + Int(log(s.population) * 30));      // a new hut for every ten people, then new houses with every three per cent
+         h.combine(Int(clampd(s.tradeLevel, 0, 1) * 5)); h.combine(s.season); h.combine(Int((s.temperatureC + 60) / 9)); return h.finalize() | 1
     }
     private func rebuildIfNeeded(_ l: CityMapLayout, _ s: CityMapSnapshot, now: CFTimeInterval) {
-        let key = sceneKey(l, s); guard key != builtKey, !building else { return }
+        let key = sceneKey(l, s); guard key != builtKey, !building, synchronous || scene == nil || now - builtAt > 4 else { return }
         building = true
         let prev = scene.flatMap { $0.world.input.layout.seed == l.seed ? $0.world.input.development : nil }
         var input = CityWorld.Input(layout: l, development: s.development, previousDevelopment: prev, population: s.population, trade: Float(clampd(s.tradeLevel, 0, 1)), season: s.season, seasonStrength: s.seasonStrength, growDay: s.growDay)
@@ -231,7 +237,7 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
         let (dev, q, pipe) = (device, queue, groundPipe!)
         let work = { [weak self] in
             let world = CityWorld(input), crowd = CityCrowd(world: world, climate: climate); let made = Scene(world, crowd, device: dev, queue: q, pipe: pipe); if first { fight!.prepare(world: world, materials: materials) }
-            let finish = { guard let self else { return }; self.building = false; self.builtKey = key; guard let made, self.layout?.seed == l.seed else { return }
+            let finish = { guard let self else { return }; self.building = false; self.builtKey = key; self.builtAt = CACurrentMediaTime(); if fight == nil { CityHomes.shared.set(l.seed, world.homes, world.beds) }; guard let made, self.layout?.seed == l.seed else { return }
                 self.scene = made; self.follow = nil; fight?.ready = true; if world.growing { self.growStart = CACurrentMediaTime() }
                 if fight == nil { CityAvatarStore.shared.keep(only: Set(crowd.cast)) } }
             if self?.synchronous == true { finish() } else { DispatchQueue.main.async(execute: finish) }
@@ -321,7 +327,7 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime(), dt = Float(min(max(now - lastTime, 0), 0.1)); lastTime = now
-        let time = debug["time"].flatMap(Float.init) ?? Float(now - startTime)
+        var time = debug["time"].flatMap(Float.init) ?? Float(now - startTime)
         let size = view.drawableSize, W = Int(size.width), H = Int(size.height); guard W > 8, H > 8 else { return }
         if let l = layout, let s = snapshot { rebuildIfNeeded(l, s, now: now) }
         resize(W, H)
@@ -334,7 +340,9 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
 
         // Camera eases towards its goal and keeps clear of the ground.
         let ease = synchronous ? 1 : 1 - expf(-dt * 9)
-        if synchronous, let k = debug["person"].flatMap(Int.init) { follow = k }
+        func live(_ c: CityCrowd, _ t: Float) { c.weather(rain: light.wet > 0.2 ? light.wet : 0, hour: Float(((snapshot?.localSeconds ?? 43200) / 3600).truncatingRemainder(dividingBy: 24)), day: snapshot?.growDay ?? 197, time: t, dt: synchronous ? -1 : dt) }
+        if synchronous, battle == nil, let c = scene?.crowd { live(c, time) }
+        if synchronous, let k = debug["person"].flatMap(Int.init) { follow = k }; if synchronous, let k = debug["job"]?.replacingOccurrences(of: "_", with: " ") { let t0 = time; for i in 0..<60 { time = t0 + Float(i) * 12; if let c = scene?.crowd { live(c, time) }; follow = scene?.crowd.find(k, time: time, skip: Int(debug["n"] ?? "0") ?? 0); if follow != nil { break } }; if follow == nil { print("nobody:", k) } }; if synchronous, drawn == 0, let n = debug["audit"].flatMap(Float.init), let c = scene?.crowd { print(c.audit(speed: n, from: snapshot?.growDay ?? 197)) }; if synchronous, debug["roll"] != nil, let c = scene?.crowd { print(c.roll(time: time)) }
         if synchronous, debug["ty"] == nil, let g = scene?.world.ground { target.y = g.height(SIMD2(target.x, target.z)) + 0.03; goalTarget = target }
         var headYaw: Float = 0
         if let f = follow, let (h, y) = battle != nil ? battle!.head(f) : scene?.crowd.head(f, time: time) { let low = min(1, goalDistance / 0.11); goalTarget = h - SIMD3(0, 0.016 * low, 0); headYaw = y; if !synchronous || debug["dist"] == nil { goalDistance = min(goalDistance, 0.9) } } else if follow != nil { follow = nil }
@@ -364,8 +372,8 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
         u.camPos = SIMD4(eye, 1); u.sunDir = SIMD4(light.sunDir, light.strength); u.sunColor = SIMD4(light.sun, 1); u.skyAmb = SIMD4(light.skyAmb, 1); u.gndAmb = SIMD4(light.gndAmb, 1); u.skyTop = SIMD4(light.top, light.stars); u.skyHorizon = SIMD4(light.horizon, light.disc)
         u.params = SIMD4(time, light.exposure * (debug["ev"].flatMap(Float.init) ?? 1), light.fog, 1 + light.wet); u.light = SIMD4(light.lamps, light.cloud, light.wet, light.snow)
         let mh = scene?.world.mapHalf ?? 1; u.shadowP = SIMD4(shadows ? 1 : 0, 1 / Float(shadowSize), -mh, -mh); u.gmap = SIMD4(0.5 / mh, (scene?.world.sidewalk ?? 0) * 40, battle != nil ? 1 : 0, Float(layout?.biome.rawValue ?? 6))
-        if let l = layout { let o = [SIMD2<Float>(0, 1), SIMD2(1, 0), SIMD2(0, -1), SIMD2(-1, 0)][((l.waterSide % 4) + 4) % 4], b = CitySceneBuilder.bucket(for: Int(snapshot?.development ?? 0)), ice = l.biome == .iceCap || l.biome == .seaIce
-            u.water = SIMD4(o.x, o.y, battle != nil ? l.shoreDistance : CitySceneBuilder.waterStart(l, bucket: b), Float(l.waterKind)); u.water2 = SIMD4(abs(o.y), abs(o.x), l.riverWidth * 0.5, ice ? 1 : 0) }
+        if let l = layout { let o = [SIMD2<Float>(0, 1), SIMD2(1, 0), SIMD2(0, -1), SIMD2(-1, 0)][((l.waterSide % 4) + 4) % 4], ice = l.biome == .iceCap || l.biome == .seaIce
+            u.water = SIMD4(o.x, o.y, l.shore?.level ?? 0, Float(l.waterKind)); u.water2 = SIMD4(abs(o.y), abs(o.x), l.riverWidth * 0.5, ice ? 1 : 0) }
         let grow = Float(min(1, max(0, (now - growStart) / 3.2))), g3 = 1 - powf(1 - grow, 3); u.screen = SIMD4(Float(W), Float(H), near, synchronous ? 1 : 0.05 + 0.95 * g3); u.grassTint = SIMD4(light.grass, 0); u.leafTint = light.leaf
 
         inflight.wait(); drawn += 1; frame = (frame + 1) % 3
@@ -378,6 +386,8 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
         treeScratch.removeAll(keepingCapacity: true); propScratch.removeAll(keepingCapacity: true)
         if let s = scene {
             if let day = snapshot?.growDay { s.world.grow(day: day) }
+            if let q = debug["herd"]?.split(separator: ":").compactMap({ Int($0) }), q.count == 2, s.world.plan.herds.indices.contains(q[0]), s.world.plan.herds[q[0]].beasts.indices.contains(q[1]) { let p = s.world.plan.herds[q[0]].beasts[q[1]].1; target = SIMD3(p.x, s.world.ground.height(p) + 0.02, p.y); goalTarget = target }
+            if let k = debug["site"], let p = s.world.plan.sites.filter({ "\($0.kind)" == k }).dropFirst(Int(debug["n"] ?? "0") ?? 0).first { let c = p.pos - SIMD2(sinf(p.yaw), cosf(p.yaw)) * CityWorkplan.size(p.kind).y * cityMetre; target = SIMD3(c.x, s.world.ground.height(c) + 0.025, c.y); goalTarget = target; yaw = p.yaw + (Float(debug["turn"] ?? "") ?? 0.45) }
             if debug["view"] == "farm", let q = s.world.input.layout.farms.dropFirst(Int(debug["n"] ?? "0") ?? 0).first { target = SIMD3(q.x, s.world.ground.height(SIMD2(q.x, q.z)) + 0.03, q.z); goalTarget = target }
             var moving: [[CityPropInstance]] = battle != nil ? Array(repeating: [], count: s.world.props.count) : movingCars(s, time); if battle == nil { movers(s, time, &moving) }
             for pass in 0..<4 {
@@ -397,9 +407,9 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
             }
             if debug["lineup"] != nil { s.crowd.lineup(at: SIMD2(target.x, target.z), dressed: debug["lineup"] != "1", clip: debug["clip"]) }
             if let b = battle, b.sim != nil { if !synchronous { b.sim.step(min(dt, 0.05)) }; (draws, items) = b.collect(eye: eye, planes: cam, sharpness: sharp, people: &peopleScratch, items: &itemScratch, sprites: &spriteScratch) }
-            else { s.crowd.weather(rain: light.wet > 0.2 ? light.wet : 0, dt: synchronous ? -1 : dt); draws = s.crowd.collect(time: time, eye: eye, planes: cam, materials: mats, wait: synchronous, sharpness: sharp, keep: follow, into: &peopleScratch) }
+            else { if !synchronous { live(s.crowd, time) }; draws = s.crowd.collect(time: time, eye: eye, planes: cam, materials: mats, wait: synchronous, sharpness: sharp, keep: follow, into: &peopleScratch, held: &itemScratch); items = s.crowd.items }
         }
-        let tb = upload(0, treeScratch), pb = upload(1, propScratch), hb = upload(2, peopleScratch), ib = battle != nil ? upload(3, itemScratch) : nil, fb = battle != nil ? upload(4, spriteScratch) : nil
+        let tb = upload(0, treeScratch), pb = upload(1, propScratch), hb = upload(2, peopleScratch), ib = upload(3, itemScratch), itemMeshes = battle?.itemMeshes ?? CityTool.meshes(device), fb = battle != nil ? upload(4, spriteScratch) : nil
 
         func geometry(_ e: MTLRenderCommandEncoder, _ dl: DrawList, cascade: Int32, z: Bool) {
             guard let s = scene else { return }; var c = cascade; e.setVertexBytes(&u, length: MemoryLayout<CityUniforms>.stride, index: 1); if z { e.setVertexBytes(&c, length: 4, index: 4) }
@@ -413,8 +423,8 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
                     if !z { for (i, t) in [a.body, a.bodyN, a.head, a.headN, a.hair].enumerated() { e.setFragmentTexture(t, index: 5 + i) }; e.setFragmentBuffer(hb, offset: 0, index: 3) }
                     if let w = d.wear { if !z { e.setRenderPipelineState(pipes["person"]!) }; e.setVertexBuffer(w.vertices, offset: 0, index: 0); let r = w.lods[l]; e.drawIndexedPrimitives(type: .triangle, indexCount: r.count, indexType: .uint32, indexBuffer: w.indices, indexBufferOffset: r.first * 4, instanceCount: d.count, baseVertex: 0, baseInstance: d.first); continue }
                     for part in 0..<3 { let r = a.lods[l][part]; if r[1] == 0 { continue }; if !z { e.setRenderPipelineState(pipes[part == 2 ? "hair" : "person"]!) }; e.drawIndexedPrimitives(type: .triangle, indexCount: r[1], indexType: .uint32, indexBuffer: a.indices, indexBufferOffset: r[0] * 4, instanceCount: d.count, baseVertex: 0, baseInstance: d.first) } } }
-            if let b = battle, !items.isEmpty { e.setRenderPipelineState(pipes[z ? "itemZ" : "item"]!); e.setVertexBuffer(ib, offset: 0, index: 3)
-                for i in items where !(i.small && cascade >= (distance > 1.5 ? 1 : 2)) { let m = b.itemMeshes[i.mesh]; e.setVertexBuffer(m.0, offset: 0, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: m.1, instanceCount: i.count, baseInstance: i.first) } }
+            if !items.isEmpty { e.setRenderPipelineState(pipes[z ? "itemZ" : "item"]!); e.setVertexBuffer(ib, offset: 0, index: 3)
+                for i in items where !(i.small && cascade >= (distance > 1.5 ? 1 : 2)) { let m = itemMeshes[i.mesh]; e.setVertexBuffer(m.0, offset: 0, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: m.1, instanceCount: i.count, baseInstance: i.first) } }
             e.setRenderPipelineState(pipes[z ? "treeZ" : "tree"]!); e.setVertexBuffer(tb, offset: 0, index: 3); if z { e.setFragmentTexture(mats.leaves, index: 10); e.setFragmentSamplerState(mats.sampler, index: 0) }
             for b in dl.trees { let m = treeMesh[b.mesh][b.lod]; e.setVertexBuffer(m.0, offset: 0, index: 0); e.drawIndexedPrimitives(type: .triangle, indexCount: m.2, indexType: .uint32, indexBuffer: m.1, indexBufferOffset: 0, instanceCount: b.count, baseVertex: 0, baseInstance: b.first) }
         }
@@ -453,7 +463,10 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
             full("lensDown", pass(lens), [hdr, half], SIMD4(f, near, k, 0)); full("lensBlur", pass(soft), [lens], .zero); full("finalLens", pass(drawable.texture), [hdr, targets.bloom[0], soft])
         } else { full("final", pass(drawable.texture), [hdr, targets.bloom[0]]) }
         cmd.present(drawable); cmd.commit()
+        person = battle == nil ? follow.flatMap { scene?.crowd.about($0, time: time) } : nil; (view as? CityMTKView)?.name(person)
     }
+    /// The person the camera is with: their trade, and what they are doing.
+    private(set) var person: (title: String, doing: String)?
 
     /// Traffic, as instances of the vehicle models.
     private func movingCars(_ s: Scene, _ time: Float) -> [[CityPropInstance]] {
@@ -471,14 +484,13 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
     private func movers(_ s: Scene, _ time: Float, _ out: inout [[CityPropInstance]]) {
         let i = s.world.input, l = i.layout; guard let n = snapshot, l.waterKind > 0 || i.development >= 8.7 else { return }
         func add(_ k: CityProp, _ p: SIMD3<Float>, _ yaw: Float, _ pitch: Float, _ scale: Float, _ c: SIMD3<Float>) { out[k.rawValue].append(CityPropInstance(posScale: SIMD4(p, scale * cityMetre), rot: SIMD4(cosf(yaw), sinf(yaw), sinf(pitch), 0), color: SIMD4(c, 1))) }
-        var boats = 0, list: [CityMover] = []; let hulls = [rgb(0.03, 0.10, 0.24), rgb(0.34, 0.035, 0.03), rgb(0.03, 0.20, 0.17), rgb(0.55, 0.56, 0.54), rgb(0.02, 0.02, 0.025)]
+        var list: [CityMover] = []; let hulls = [rgb(0.03, 0.10, 0.24), rgb(0.34, 0.035, 0.03), rgb(0.03, 0.20, 0.17), rgb(0.55, 0.56, 0.54), rgb(0.02, 0.02, 0.025)]
         _ = CitySceneBuilder.buildAgents(layout: l, development: i.development, foundingEra: l.foundingEra, population: i.population, crime: n.crime, orderliness: n.orderliness, carsAllowed: n.carsAllowed, time: time, trade: i.trade) { list.append($0) }
+        if let q = s.world.harbour { let lv = q.shore.level
+            for b in q.boats { let (p, yaw) = q.place(b, time), heavy: Float = [.boxShip, .liner, .steamer].contains(b.kind) ? 0.12 : 1; add(b.kind, SIMD3(p.x, lv + 0.0012 * heavy * sinf(time * 0.9 + b.phase), p.y), yaw, 0.018 * heavy * sinf(time * 1.1 + b.phase * 1.9), b.scale, b.color) } }
         for m in list {
             switch m {
-            case let .boat(base, yaw, size, modern, era, river, moored, _, _):
-                if let r = s.world.railway, abs(simd_dot(SIMD2(base.x, base.z) - r.origin, SIMD2(r.dir.y, -r.dir.x))) < 0.13 + 0.05 * size, abs(r.along(SIMD2(base.x, base.z))) < 1.0 { boats += 1; continue }      // the platform is there
-                let k: CityProp = modern ? (!moored && !river && boats % 2 == 0 ? .yacht : .trawler) : era <= 1 ? .canoe : .sailOld
-                add(k, base, yaw, 0.018 * sinf(time * 1.1 + Float(boats) * 1.9), size, hulls[(boats + Int(l.seed % 5)) % hulls.count]); boats += 1
+            case .boat: break      // the harbour keeps its own fleet
             case let .train(base, _, modern, livery):
                 guard let r = s.world.railway else { break }; let s0 = r.along(SIMD2(base.x, base.z)), yaw = atan2f(r.dir.x, r.dir.y)
                 func car(_ k: CityProp, _ back: Float, _ half: Float, reversed: Bool = false) {
@@ -492,6 +504,8 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
             }
         }
         if debug["models"] != nil { var x: Float = -0.4 * (1 + (Float(debug["models"]!) ?? 5)); for k in CityProp.trawler.rawValue...CityProp.jet.rawValue { let c = CityProp(rawValue: k)!; x += 0.4; add(c, target + SIMD3(x, c == .jet ? 0.034 * 1.9 : 0, 0), 0.5, 0, c == .jet ? 1.9 : 1, hulls[k % 5]) } }
+        if let names = debug["fleet"]?.split(separator: ":") { for (i, n) in names.enumerated() { if let c = CityProp.allCases.first(where: { "\($0)" == n }) { add(c, SIMD3(target.x + (Float(i) - Float(names.count - 1) / 2) * distance * 0.45, l.shore?.level ?? 0, target.z), Float(debug["turn"] ?? "") ?? 1.0, 0, 1, hulls[i % 5]) } } }
+        if let v = debug["dock"].flatMap({ Int($0) }), let q = s.world.harbour, !q.pieces.isEmpty { let c = q.pieces[min(v, q.pieces.count - 1)].at; target = SIMD3(c.x, 0.02, c.y); goalTarget = target }      // dock=N: look at the Nth landing
         if let v = debug["view"], v == "station", let r = s.world.railway { target = SIMD3(r.origin.x, r.height(0) + 0.05, r.origin.y); goalTarget = target }
         if let t = debug["track"]?.split(separator: ":"), let k = CityProp.allCases.first(where: { "\($0)" == t[0] }), let p = out[k.rawValue].dropFirst(t.count > 1 ? Int(t[1]) ?? 0 : 0).first { target = SIMD3(p.posScale.x, p.posScale.y + 0.05, p.posScale.z); goalTarget = target }
     }
@@ -502,6 +516,17 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
 final class CityMTKView: MTKView {
     var renderer: CitySceneRenderer?
     private var lastPoint = NSPoint.zero
+
+    private var plate: NSTextField?, shown = ""
+    /// Shows who the camera is following, in the corner of the view.
+    func name(_ p: (title: String, doing: String)?) {
+        let text = p.map { $0.title + "\n" + $0.doing } ?? ""; if text == shown { return }; shown = text
+        guard let p else { plate?.isHidden = true; return }
+        let t: NSTextField = plate ?? { let f = NSTextField(labelWithString: ""); f.wantsLayer = true; f.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.50).cgColor; f.layer?.cornerRadius = 7; f.maximumNumberOfLines = 2; f.alignment = .center; addSubview(f); plate = f; return f }()
+        func font(_ s: CGFloat, _ w: NSFont.Weight) -> NSFont { let f = NSFont.systemFont(ofSize: s, weight: w); return f.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: s) } ?? f }
+        let c = NSMutableParagraphStyle(); c.alignment = .center; c.paragraphSpacingBefore = 1; let s = NSMutableAttributedString(string: p.title, attributes: [.font: font(13, .bold), .foregroundColor: NSColor.white, .paragraphStyle: c]); s.append(NSAttributedString(string: "\n" + p.doing.prefix(1).uppercased() + p.doing.dropFirst(), attributes: [.font: font(11, .medium), .foregroundColor: NSColor.white.withAlphaComponent(0.78), .paragraphStyle: c]))
+        t.attributedStringValue = s; let z = t.intrinsicContentSize; t.frame = NSRect(x: 12, y: bounds.height - z.height - 18, width: z.width + 22, height: z.height + 8); t.autoresizingMask = [.minYMargin]; t.isHidden = false
+    }
 
     override var acceptsFirstResponder: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
@@ -600,6 +625,28 @@ final class CityMTKView: MTKView {
 }
 
 // MARK: - SwiftUI bridge
+
+/// What the last built city has to live in, for the city window.
+final class CityHomes: ObservableObject {
+    static let shared = CityHomes()
+    @Published private(set) var seed: UInt64 = 0
+    private(set) var homes = 0, beds = 0
+    func set(_ s: UInt64, _ h: Int, _ b: Int) { if s == seed, h == homes, b == beds { return }; homes = h; beds = b; seed = s }
+}
+/// "35 huts for 350 people": how the people of this place are housed.
+struct CitySettlementLine: View {
+    let layout: CityMapLayout, snapshot: CityMapSnapshot, color: Color
+    @ObservedObject private var built = CityHomes.shared
+    static func text(_ l: CityMapLayout, _ s: CityMapSnapshot, homes: Int, beds: Int) -> String {
+        let one = homes == 1, word = s.era == 0 ? (one ? "hut" : "huts") : l.settlementClass == .city ? (one ? "building to live in" : "buildings to live in") : one ? "house" : "houses", pop = Int(s.population.rounded())
+        let fields = l.farms.count == 1 ? "" : "s", room = beds + max(5, pop / 25) >= pop ? "for \(formatCompactNumber(s.population)) people" : "with room for \(formatCompactNumber(Double(beds))) of \(formatCompactNumber(s.population)) people"
+        return "Settlement: \(l.settlementClass.title) · \(homes) \(word) \(room) · \(l.farms.count) farm plot\(fields) · \(l.fieldNote)"
+    }
+    var body: some View {
+        Text(built.seed == layout.seed ? Self.text(layout, snapshot, homes: built.homes, beds: built.beds) : "Settlement: \(layout.settlementClass.title) · \(layout.fieldNote)")
+            .font(.system(size: 9.0, weight: .bold, design: .rounded)).foregroundColor(color).lineLimit(1).minimumScaleFactor(0.65)
+    }
+}
 
 struct CitySceneView: NSViewRepresentable {
     var layout: CityMapLayout

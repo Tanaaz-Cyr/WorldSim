@@ -321,7 +321,7 @@ struct NationsContent: View {
                         ))
                         .disabled(!sel.isAlive)
                         .frame(width: 72)
-                        .help("Open the 560-technology research tree")
+                        .help("Open the 561-technology research tree")
                 }
             }
             .padding(.top, 6)
@@ -609,6 +609,15 @@ struct NationDraftDialog: View {
     }
 }
 
+/// What stands in the place of the accounts while a nation has no treasury.
+func noTreasuryText(_ n: Nation) -> String {
+    let why = !n.knowsTaxation
+        ? ((n.cityTally ?? 0) < 2 ? "With a single city \(n.name) is not yet managed as a state. Once it has a second city its scholars can research Taxation, the first technology of Trade & Economy."
+            : "\(n.name) has the cities to be managed as a state, but has not yet researched Taxation, the first technology of Trade & Economy.")
+        : "\(n.name) knows Taxation but is down to a single city, so taxes, upkeep and the treasury rest until it holds two again."
+    return why + " Until then nobody pays taxes, nothing is owed for cities or soldiers, and no public buildings are put up. Warriors arm themselves, villagers clear their own farmland, and settlers found the second city without gold."
+}
+
 // MARK: - Research tree dialog
 
 func researchDisplayRows(nation: Nation, search: String, eraFilter: Int) -> [ResearchDisplayRow] {
@@ -619,7 +628,9 @@ func researchDisplayRows(nation: Nation, search: String, eraFilter: Int) -> [Res
         if eraFilter >= 0 && era != eraFilter { continue }
         var indices: [Int] = []
         let start = era * perEra
-        for i in start..<(start + perEra) {
+        // Taxation leads the Trade & Economy technologies.
+        let trade = start + TechCategory.trade.rawValue * TechTree.tiersPerCategory
+        for i in Array(start..<trade) + (era == 0 ? [TechTree.taxation] : []) + Array(trade..<(start + perEra)) {
             let t = TechTree.technologies[i]
             if !q.isEmpty {
                 let hay = (t.name + " " + t.category.title + " " + TechTree.eraName(era)).lowercased()
@@ -629,7 +640,7 @@ func researchDisplayRows(nation: Nation, search: String, eraFilter: Int) -> [Res
         }
         if indices.isEmpty { continue }
         let shown = indices.count
-        rows.append(.header(era: era, shown: shown, total: perEra))
+        rows.append(.header(era: era, shown: shown, total: perEra + (era == 0 ? 1 : 0)))
         var k = 0
         while k < indices.count {
             let a = indices[k]
@@ -728,7 +739,7 @@ struct NationDetailsDialog: View {
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
                                 CivStatTile(label: "Population", value: formatCompactNumber(n.population), sub: "\(ownedCities.count) \(ownedCities.count == 1 ? "city" : "cities") · \(formatAnnualGrowth(n.annualGrowth ?? 0))")
                                 CivStatTile(label: "GDP", value: formatCompactNumber(n.gdp), sub: "gold per year · gross domestic production", tint: Theme.amber)
-                                CivStatTile(label: "Treasury", value: formatCompactNumber(n.treasury), sub: "tax \(Int((n.effectiveTaxRate * 100).rounded()))% · upkeep \(formatCompactNumber(n.cityMaintenance ?? 0))/day")
+                                CivStatTile(label: "Treasury", value: n.hasTreasury ? formatCompactNumber(n.treasury) : "None", sub: !n.hasTreasury ? (n.knowsTaxation ? "needs a second city" : "Taxation not known") : "tax \(Int((n.effectiveTaxRate * 100).rounded()))% · upkeep \(formatCompactNumber(n.cityMaintenance ?? 0))/day")
                                 CivStatTile(label: "Happiness", value: "\(Int(n.happiness.rounded()))%", sub: n.happiness > 70 ? "content" : (n.happiness > 45 ? "restless" : "unhappy"), tint: n.happiness > 70 ? Theme.green : (n.happiness > 45 ? Theme.text : Theme.coral))
                                 CivStatTile(label: "Food security", value: "\(Int((n.foodSecurity * 100).rounded()))%", sub: String(format: "%.1f food/day", n.foodProduction), tint: n.foodSecurity >= 0.9 ? Theme.green : Theme.coral)
                                 CivStatTile(label: "Stability", value: "\(Int(n.stability.rounded()))%", sub: wars.isEmpty ? "at peace" : "\(wars.count) active \(wars.count == 1 ? "war" : "wars")")
@@ -742,7 +753,24 @@ struct NationDetailsDialog: View {
                             }
                             }
 
-                            if app.nationDetailSectionIsVisible(.budget) {
+                            if app.nationDetailSectionIsVisible(.budget), !n.hasTreasury {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("NO TREASURY YET")
+                                        .font(.system(size: 8.4, weight: .bold, design: .rounded))
+                                        .tracking(1.2)
+                                        .foregroundColor(Theme.amber)
+                                    Text(noTreasuryText(n))
+                                        .font(.system(size: 8.8, weight: .medium))
+                                        .foregroundColor(Theme.dim)
+                                        .lineSpacing(1.2)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Theme.amber.opacity(0.05)))
+                                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Theme.amber.opacity(0.18), lineWidth: 0.8))
+                            }
+                            if app.nationDetailSectionIsVisible(.budget), n.hasTreasury {
                             // Treasury editor.
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
@@ -1417,7 +1445,7 @@ struct NationDetailsDialog: View {
                                             CivStatTile(label: "Weapons in service", value: "\(m.weapons.count)", sub: "types across the army", tint: Theme.ar)
                                         }
 
-                                        if let l = n.armyLedger {
+                                        if n.hasTreasury, let l = n.armyLedger {
                                             Text("PAY, UPKEEP & PURCHASES")
                                                 .font(.system(size: 7.6, weight: .heavy, design: .rounded))
                                                 .tracking(1.0)
@@ -1688,7 +1716,7 @@ struct CityDetailsDialog: View {
             let ownerColor = owner?.color.uiColor ?? Theme.cyan
             let founderColor = founder?.color.uiColor ?? Theme.dim
             let occupied = c.founderIndex != c.ownerIndex
-            let cityTaxRate = c.taxRate ?? owner?.effectiveTaxRate ?? 0.12
+            let cityTaxRate = owner?.taxRate(in: c) ?? 0, taxed = owner?.hasTreasury ?? false
             let foodBasket = owner?.crops ?? []
             let defense = c.defense ?? (80.0 + c.population * 0.16 + (owner.map { min($0.bonuses.military, 6.0) * 45.0 + $0.attributes.strength * 80.0 } ?? 0))
             let prevNation: Nation? = {
@@ -1734,7 +1762,7 @@ struct CityDetailsDialog: View {
                             LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                                 CivStatTile(label: "Population", value: formatCompactNumber(c.population), sub: "\(SettlementClass.classify(c.population).title.lowercased()) · level \(c.level)\(c.birthRate != nil ? " · \(formatAnnualGrowth((c.birthRate ?? 0) - (c.deathRate ?? 0)))" : "")")
                                 CivStatTile(label: "City GDP", value: formatCompactNumber(c.gdp), sub: "gold per year", tint: Theme.amber)
-                                CivStatTile(label: "City tax", value: "\(Int((cityTaxRate * 100).rounded()))%", sub: c.taxRate != nil ? "own rate set by AI" : "national rate", tint: Theme.amber)
+                                CivStatTile(label: "City tax", value: taxed ? "\(Int((cityTaxRate * 100).rounded()))%" : "None", sub: !taxed ? "no taxation yet" : c.taxRate != nil ? "own rate set by AI" : "national rate", tint: Theme.amber)
                                 CivStatTile(label: "Happiness", value: "\(Int(c.happiness.rounded()))%", sub: occupied ? "under occupation" : "content", tint: c.happiness > 68 ? Theme.green : (c.happiness > 42 ? Theme.text : Theme.coral))
                                 CivStatTile(label: "Founded", value: civilYearLabel(elapsedDays: c.foundedDay), sub: "by \(founder?.name ?? "unknown founders")")
                                 CivStatTile(label: "Food supply", value: String(format: "%.1f", c.foodShare), sub: "food per day")
@@ -1747,6 +1775,7 @@ struct CityDetailsDialog: View {
                                     .font(.system(size: 8.4, weight: .bold, design: .rounded))
                                     .tracking(1.3)
                                     .foregroundColor(Theme.faint)
+                                if taxed {
                                 let cityTax = c.taxIncomePerDay ?? 0
                                 let cityMaint = c.maintenancePerDay ?? 0
                                 let infra = c.infrastructureExpenses ?? InfrastructureExpenses()
@@ -1777,6 +1806,7 @@ struct CityDetailsDialog: View {
                                         .monospacedDigit()
                                         .foregroundColor(cityNet >= 0 ? Theme.green : Theme.coral)
                                 }
+                                }
                                 if let mig = c.netMigrationPerDay {
                                     HStack(spacing: 6) {
                                         Text("NET MIGRATION FROM TAXES & LIVING CONDITIONS")
@@ -1790,7 +1820,7 @@ struct CityDetailsDialog: View {
                                             .foregroundColor(mig >= 0 ? Theme.green : Theme.coral)
                                     }
                                 }
-                                Text("This city's taxes go into the national treasury, and its maintenance and built facilities (footpaths, roads, water, power, defences, schools, colleges, universities, hospitals, parks, banks, civic buildings and docks) are paid from the national treasury through daily upkeep and one-off construction costs. New facilities are built only when the treasury can pay; unpaid upkeep closes them. Higher city taxes push residents out (emigration) and lower births; lower taxes attract immigrants and raise births — the AI sets each city's rate to balance population between crowded and roomy cities. Other government expenses — military, administration, education, health care, religion/culture, law and order, welfare and science — are paid nationally and listed in the nation's Government Budget.")
+                                Text(taxed ? "This city's taxes go into the national treasury, and its maintenance and built facilities (footpaths, roads, water, power, defences, schools, colleges, universities, hospitals, parks, banks, civic buildings and docks) are paid from the national treasury through daily upkeep and one-off construction costs. New facilities are built only when the treasury can pay; unpaid upkeep closes them. Higher city taxes push residents out (emigration) and lower births; lower taxes attract immigrants and raise births — the AI sets each city's rate to balance population between crowded and roomy cities. Other government expenses — military, administration, education, health care, religion/culture, law and order, welfare and science — are paid nationally and listed in the nation's Government Budget." : owner.map(noTreasuryText) ?? "")
                                     .font(.system(size: 8.7, weight: .medium))
                                     .foregroundColor(Theme.faint)
                                     .lineSpacing(1.2)
@@ -1977,10 +2007,7 @@ struct GrantCard: View {
         let tech = TechTree.technologies[techIndex]
         let known = techIndex < nation.researched.count && nation.researched[techIndex]
         let pending = !known && (nation.gifted?.contains(techIndex) ?? false)
-        let missing: [String] = tech.prereqs.compactMap { p in
-            if p >= 0, p < nation.researched.count, nation.researched[p] { return nil }
-            return TechTree.tech(p)?.name
-        }
+        let missing = TechTree.missing(for: tech, nation)
         let willActivate = missing.isEmpty
         let border: Color = known ? Theme.green.opacity(0.45) : (pending ? Theme.ar.opacity(0.7) : (willActivate ? Theme.cyan.opacity(0.35) : Color.white.opacity(0.07)))
         let bg: Color = known ? Theme.green.opacity(0.08) : (pending ? Theme.ar.opacity(0.13) : (willActivate ? Theme.cyan.opacity(0.07) : Color.white.opacity(0.032)))
@@ -2090,7 +2117,7 @@ struct GrantTechnologyDialog: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(Theme.faint)
-                            TextField("Search 560 technologies…", text: $app.grantSearch)
+                            TextField("Search 561 technologies…", text: $app.grantSearch)
                                 .civField()
                         }
                         .frame(width: 230)

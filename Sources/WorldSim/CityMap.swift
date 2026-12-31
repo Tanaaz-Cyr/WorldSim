@@ -303,6 +303,10 @@ struct CityMapLayout {
     var cropMix: [CityCrop] = []
     /// Whether the owning nation has markets; until then their sites stay open grass.
     var markets = false
+    /// How far out homes are needed for the people of today.
+    var homeReach: Float = 0
+    /// The natural water's edge (nil inland).
+    var shore: CityShore?
 
     /// The architecture era a parcel's buildings show for a given continuous
     /// development level (era + progress). Each parcel has its own threshold from
@@ -319,6 +323,13 @@ struct CityMapLayout {
     static func nominalRadius(forSizeClass sizeClass: Int) -> Float {
         let size = min(8, max(2, sizeClass))
         return 2.35 + Float(size - 2) * 0.90
+    }
+
+    /// How far from the centre homes for everyone reach (in steps, so the edge of town does not creep). A village gives every ten
+    /// people a hut with a yard; towns and cities build ever closer and higher. Small modern places spread out in gardens.
+    static func homeReach(forPopulation pop: Double, modern: Bool) -> Float {
+        let p = max(20, pop), old = p < 3000 ? 26 * p : 78_000 * pow(p / 3000, 0.6), area = modern ? max(old, min(p, 3000) * 60) : old
+        return min(12.5, ceilf((Float(sqrt(area / .pi)) * cityMetre + 0.35) * 4) / 4)
     }
 
     /// Number of ordinary dwelling/workshop parcels for a city's current
@@ -405,7 +416,7 @@ struct CityMapLayout {
         return min(1.0, max(0.22, r / max(radius, 0.01) * 1.02))
     }
 
-    static func make(seed: UInt64, sizeClass: Int, foundingEra: Int, waterKind: Int = 0, waterSide: Int = 0, biome: Biome = .grassland, population: Double = 800, mountains: [CityMountain] = [], terrainElevation: Float = 0.35, terrainRuggedness: Float = 0.18, farming: Bool = false, crops cropMix: [CityCrop] = [], markets: Bool = false) -> CityMapLayout {
+    static func make(seed: UInt64, sizeClass: Int, foundingEra: Int, waterKind: Int = 0, waterSide: Int = 0, biome: Biome = .grassland, population: Double = 800, mountains: [CityMountain] = [], terrainElevation: Float = 0.35, terrainRuggedness: Float = 0.18, farming: Bool = false, crops cropMix: [CityCrop] = [], markets: Bool = false, course: [Float] = [], modern: Bool = false) -> CityMapLayout {
         var rng = SplitMix64(seed: seed ^ 0x4349_5459_4D41_5031)   // "CITYMAP1"
         let size = min(8, max(2, sizeClass))
         let R: Float = Self.nominalRadius(forSizeClass: size)
@@ -423,6 +434,10 @@ struct CityMapLayout {
         let shoreHalfSpan: Float = wk > 0 ? sqrtf(max(R * R - shoreDist * shoreDist, 0.25)) + 0.4 : 0
         let landLimit: Float = wk > 0 ? shoreDist - 0.10 : 1e9
         let riverW: Float = wk == 1 ? (1.85 + 0.17 * Float(size)) : 0
+        // The real shore of this spot. Streets keep back from it and the waterfront lane bends with it.
+        let shore: CityShore? = wk > 0 ? CityShore(kind: wk, side: ws, base: shoreDist, radius: R, halfSpan: shoreHalfSpan, width: riverW, seed: seed, course: course) : nil
+        func laneShift(_ u: Float) -> Float { guard let s = shore else { return 0 }; let o = (s.near(u - 0.5) + s.near(u) + s.near(u + 0.5)) / 3 - shoreDist - 0.52; return 0.09 * tanhf(o * 4) }
+        let homes = Self.homeReach(forPopulation: population, modern: modern), outer = max(R, homes)      // the core keeps its plan for ever; growth is added round it
         let settlement = SettlementClass.classify(population)
         let isVillageSettlement = settlement == .village
         let isCitySettlement = settlement == .city
@@ -485,7 +500,7 @@ struct CityMapLayout {
         var layoutRadius: Float = R
         for k in 0..<72 {
             let a = Float(k) / 72.0 * 6.2832
-            let wp = warp(SIMD2<Float>(cosf(a), sinf(a)) * R)
+            let wp = warp(SIMD2<Float>(cosf(a), sinf(a)) * outer)
             footprint.append(wp)
             layoutRadius = max(layoutRadius, simd_length(wp))
         }
@@ -534,7 +549,7 @@ struct CityMapLayout {
             let ph = rng.nextFloat() * 6.28
             for j in 0..<nPts {
                 let u = (Float(j) / Float(nPts - 1) - 0.5) * 2 * (shoreHalfSpan + 0.15)
-                let d = shoreDist - 0.10 + 0.045 * sinf(u * 1.7 + ph) + (rng.nextFloat() - 0.5) * 0.03
+                let d = shoreDist - 0.10 + laneShift(u) + 0.045 * sinf(u * 1.7 + ph) + (rng.nextFloat() - 0.5) * 0.03
                 pts.append(alongV * u + outward * d)
             }
             streets.append(CityStreet(points: pts, width: 0.17, closed: false, kind: 4, variant: rng.nextFloat()))
@@ -558,7 +573,7 @@ struct CityMapLayout {
                 var p = warp(SIMD2<Float>(cosf(ang), sinf(ang)) * r)
                 if wk > 0 {
                     let dOut = simd_dot(p, outward)
-                    let lim = shoreDist - 0.10
+                    let lim = shoreDist - 0.10 + laneShift(simd_dot(p, alongV))
                     if dOut >= lim {
                         p -= outward * (dOut - lim)
                         pts.append(p)
@@ -714,7 +729,19 @@ struct CityMapLayout {
                 }
                 if bestScore >= 0.05 || (wk == 0 && bestIdx >= 0) { break }
             }
-            if bestIdx >= 0 {
+            // Beside water the station and its line keep to the landward side, so the shore stays free for the harbour.
+            var inland: SIMD2<Float>?
+            if wk > 0 {
+                search: for reach in [Float(0.84), 0.92, 1.0, 1.08, 1.16, 1.24] { for k in 0..<13 {
+                    let t = Float((k + 1) / 2) * 0.09 * (k % 2 == 0 ? 1 : -1), dir = -outward * cosf(t) + alongV * sinf(t), p = warp(dir * (R * reach))
+                    if clearOfStreets(p, radius: 0.38, margin: 0.02) && clearOfBlocks(p, radius: 0.38, margin: 0.03) { inland = p; break search }
+                } }
+            }
+            if let p = inland {
+                stationBlock = blocks.count
+                blocks.append(CityBlock(x: p.x, z: p.y, yaw: atan2f(p.x, p.y), halfW: 0.34, halfD: 0.29, kind: .dwellings,
+                                        variant: 0.30 + 0.45 * rng.nextFloat(), tint: rng.nextFloat(), richness: 0.5, transport: 1))
+            } else if bestIdx >= 0 {
                 let k = bestIdx
                 let a0 = radialAngles[k]
                 let a1 = radialAngles[(k + 1) % nRad]
@@ -747,7 +774,10 @@ struct CityMapLayout {
                 let a = rng.nextFloat() * 6.2832
                 dirA = SIMD2<Float>(cosf(a), sinf(a))
             }
-            let center = dirA * (layoutRadius + halfRunway + 0.55)
+            var center = dirA * (layoutRadius + halfRunway + 0.55)
+            if let s = shore {      // the whole runway stays on dry land
+                for turn in 0..<10 where (0...4).contains(where: { s.distance(center + dirA * (Float($0) / 2 - 1) * halfRunway) > -halfWidth - 0.3 }) { let a: Float = -0.12 * (simd_dot(dirA, alongV) > 0 ? 1 : -1) * (simd_dot(SIMD2(-alongV.y, alongV.x), outward) > 0 ? 1 : -1); dirA = SIMD2(dirA.x * cosf(a) - dirA.y * sinf(a), dirA.x * sinf(a) + dirA.y * cosf(a)); center = dirA * (layoutRadius + halfRunway + 0.55); _ = turn }
+            }
             let yaw = atan2f(dirA.x, dirA.y)
             airportBlocks = [blocks.count]
             blocks.append(CityBlock(x: center.x, z: center.y, yaw: yaw, halfW: halfWidth, halfD: halfRunway, kind: .dwellings,
@@ -804,14 +834,14 @@ struct CityMapLayout {
             while farms.count < farmTarget && tries < maxTries {
                 tries += 1
                 let ang = frnd() * 6.2832
-                let rr = R * (1.10 + 0.43 * frnd())
+                let rr = outer * (1.10 + 0.43 * frnd())
                 let p = warp(SIMD2<Float>(cosf(ang), sinf(ang)) * rr)
                 let hw = 0.33 + 0.32 * frnd()
                 let hd = 0.25 + 0.24 * frnd()
                 let rad = sqrtf(hw * hw + hd * hd)
                 let yaw = ang + 1.5708 + (frnd() - 0.5) * 0.55
                 if farmOverlapsFoot(p, yaw: yaw, hw: hw, hd: hd) { continue }
-                if wk > 0 && simd_dot(p, outward) > shoreDist - 0.28 { continue }
+                if wk > 0 && (simd_dot(p, outward) > shoreDist - 0.28 || shore!.distance(p) > -0.75) { continue }
                 if let ac = airportCenter, simd_distance(p, ac) < airportClear + rad { continue }
                 if farms.contains(where: { simd_distance(p, SIMD2<Float>($0.x, $0.z)) < rad + max($0.halfW, $0.halfD) + 0.18 }) { continue }
                 // Each new field goes to the crop furthest behind its share of the land.
@@ -873,6 +903,22 @@ struct CityMapLayout {
             placedDwell += 1
         }
 
+        // Suburbs: more rings and lanes round the old plan once the people no longer fit inside it.
+        if outer > R {
+            var sub = SplitMix64(seed: seed ^ 0x5355_4255_5242_5331)
+            func dry(_ p: SIMD2<Float>) -> Bool { if let k = stationBlock, simd_distance(p, SIMD2(blocks[k].x, blocks[k].z)) < 0.55 { return false }; guard let s = shore else { return true }; return s.distance(p) < -0.32 && simd_dot(p, outward) < shoreDist - 0.28 }
+            func lay(_ pts: [SIMD2<Float>], width: Float, closed: Bool, kind: UInt8) {
+                if closed, pts.allSatisfy(dry) { streets.append(CityStreet(points: pts, width: width, closed: true, kind: kind, variant: sub.nextFloat())); return }
+                var run: [SIMD2<Float>] = []; for p in (closed ? pts + [pts[0]] : pts) + [SIMD2(.infinity, 0)] { if p.x.isFinite, dry(p) { run.append(p) } else { if run.count > 1 { streets.append(CityStreet(points: run, width: width, closed: false, kind: kind, variant: sub.nextFloat())) }; run = [] } }
+            }
+            let last = max(0.62 + ringStep * Float(ringCount), R - 0.6), n = max(1, Int(((outer * 0.98 - last) / 0.95).rounded())), step = (outer * 0.98 - last) / Float(n)
+            for k in 1...n { let rk = last + step * Float(k), m = 24 + Int(rk * 5), ph = sub.nextFloat() * 6.28
+                lay((0..<m).map { j in let th = Float(j) / Float(m) * 6.2832; return warp(SIMD2(cosf(th), sinf(th)) * (rk + 0.10 * sinf(3 * th + ph) + 0.07 * sinf(5 * th + ph * 2) + (sub.nextFloat() - 0.5) * 0.06)) }, width: 0.135 + 0.02 * sub.nextFloat(), closed: true, kind: 3) }
+            // The old lanes run on outwards, with new ones between them as the gaps widen.
+            var lanes = radialAngles.map { ($0, R * 1.04 as Float) }, r = R * 1.04; while r < outer { r *= 1.55; let sorted = lanes.map(\.0).sorted(); for i in sorted.indices { let a = sorted[i], b = i + 1 < sorted.count ? sorted[i + 1] : sorted[0] + 6.2832; if (b - a) * r > 2.4 { lanes.append(((a + b) / 2, r / 1.55 * 0.97)) } } }
+            for (i, l) in lanes.enumerated() where l.1 < outer { let ph = sub.nextFloat() * 6.28; var pts: [SIMD2<Float>] = [], q = l.1; while q < outer * 1.02 { let a = l.0 + 0.10 / q * sinf(q * 1.3 + ph) * min(1, q - l.1); pts.append(warp(SIMD2(cosf(a), sinf(a)) * q)); q += 0.45 }; if pts.count > 1 { let main = i < nRad && i % 2 == 0; lay(pts, width: main ? 0.185 : 0.14, closed: false, kind: main ? 2 : 1) } }
+        }
+
         // ------------------------------------------------------------------
         // Only keep streets/paths where there are actually buildings. The full
         // seeded skeleton was used to place parcels (so house positions stay
@@ -886,6 +932,7 @@ struct CityMapLayout {
             let keepR = max(b.halfW, b.halfD) * 1.35 + 0.46
             builtCenters.append((SIMD2<Float>(b.x, b.z), keepR))
         }
+        builtCenters.append((.zero, homes))      // homes for everyone line the lanes this far out
         func nearBuilt(_ p: SIMD2<Float>) -> Bool {
             for c in builtCenters {
                 if simd_distance(p, c.p) < c.r { return true }
@@ -1284,6 +1331,6 @@ struct CityMapLayout {
                              shoreDistance: shoreDist, shoreHalfSpan: shoreHalfSpan,
                              riverWidth: riverW,
                              stationBlock: stationBlock, airportBlocks: airportBlocks,
-                             minX: minX, maxX: maxX, minZ: minZ, maxZ: maxZ, farming: farming, cropMix: cropMix, markets: markets)
+                             minX: minX, maxX: maxX, minZ: minZ, maxZ: maxZ, farming: farming, cropMix: cropMix, markets: markets, homeReach: homes, shore: shore)
     }
 }

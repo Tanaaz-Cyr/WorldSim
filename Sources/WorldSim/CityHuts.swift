@@ -26,14 +26,14 @@ extension CityArchitect {
         } }
     }
     /// A round, tapering branch, tusk or rope through a row of points.
-    private mutating func stick(_ path: [V], _ r0: Float, _ r1: Float, _ mat: Int, _ col: SIMD3<Float>, sides: Int = 5) {
+    mutating func stick(_ path: [SIMD3<Float>], _ r0: Float, _ r1: Float, _ mat: Int, _ col: SIMD3<Float>, sides: Int = 5) {
         var rings: [[(V, V)]] = []; for (i, q) in path.enumerated() {
             let t = simd_normalize(path[min(i + 1, path.count - 1)] - path[max(i - 1, 0)]), u = simd_normalize(simd_cross(t, abs(t.y) > 0.9 ? V(1, 0, 0) : V(0, 1, 0))), w = simd_cross(t, u), k = r0 + (r1 - r0) * Float(i) / Float(path.count - 1)
             rings.append((0..<sides).map { let a = Float($0) / Float(sides) * 2 * .pi, n = u * cosf(a) + w * sinf(a); return (q + n * k, n) }) }
         for i in 0..<(rings.count - 1) { for j in 0..<sides { let k = (j + 1) % sides; for (a, b) in [(i, j), (i, k), (i + 1, k), (i, j), (i + 1, k), (i + 1, j)] { f.v(rings[a][b].0, rings[a][b].1, mat, SIMD4(col, 0)) } } }
         for (e, h) in [(0, path[0] - path[1]), (path.count - 1, path[path.count - 1] - path[path.count - 2])] { for j in 1..<(sides - 1) { f.tri(rings[e][0].0, rings[e][j].0, rings[e][j + 1].0, mat, col * 1.25, hint: h) } }
     }
-    private mutating func stone(_ x: Float, _ y: Float, _ z: Float, _ s: Float, _ col: SIMD3<Float>? = nil) {
+    mutating func stone(_ x: Float, _ y: Float, _ z: Float, _ s: Float, _ col: SIMD3<Float>? = nil) {
         let c = col ?? rgb(0.27, 0.26, 0.24) * r(0.7, 1.2), n = 6, a0 = r(0, 6), k = (0..<18).map { _ in r(0.78, 1.18) }, fl = r(0.6, 0.9)
         func p(_ i: Int, _ j: Int) -> V { if i == 3 { return V(x, y + s * fl, z) }; let a = a0 + Float(j) / Float(n) * 2 * .pi, q = [Float(0.88), 1, 0.66][i] * s * k[i * n + j]; return V(x + cosf(a) * q, y + [Float(-0.3), 0.32, 0.78][i] * s * fl, z + sinf(a) * q) }
         for i in 0..<3 { for j in 0..<n { let b = (j + 1) % n, h = p(i, j) + p(i, b) - V(x, y, z) * 2 + V(0, s * (i == 2 ? 1 : 0.2), 0); f.tri(p(i, j), p(i, b), p(i + 1, b), Mat.rock, c, hint: h); if i < 2 { f.tri(p(i, j), p(i + 1, b), p(i + 1, j), Mat.rock, c, hint: h) } } }

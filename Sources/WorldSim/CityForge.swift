@@ -19,7 +19,7 @@ enum Mat {
     static let greyTiles = 16, slate = 17, thatch = 18, iron = 19, weathered = 20, planks = 21, timber = 22, bark = 23
     static let grass = 25, forest = 27, mud = 28, dry = 29, sand = 30, snow = 31, rock = 32, gravel = 33, marble = 34
     static let metalPlate = 35, linen = 36, soil = 37, concreteWorn = 38, beige = 39, denim = 40, cobble2 = 41
-    static let glass = 64, emissive = 65, facade = 66, water = 67, paint = 68, metal = 69, ground = 70, line = 71, foliage = 72, car = 73, paddy = 74
+    static let glass = 64, emissive = 65, facade = 66, water = 67, paint = 68, metal = 69, ground = 70, line = 71, foliage = 72, car = 73, paddy = 74, coat = 75
     static func facade(_ style: Int, _ wall: Int) -> Int { facade | style << 7 | wall << 11 }
 }
 
@@ -292,7 +292,8 @@ struct CityTreeBuilder {
 
 // MARK: - Vehicles and street furniture (instanced; colour alpha −2 takes the instance's paint)
 
-enum CityProp: Int, CaseIterable { case sedan, hatch, suv, van, bus, oldCar, cart, lampModern, lampOld, lampTorch, bench, bin, signal, bollard, stall, crate, barrel, planter, stallOld, trawler, yacht, sailOld, canoe, railExpress, railCoach, railSteam, railWagon, jet, basket, firewood }
+enum CityProp: Int, CaseIterable { case sedan, hatch, suv, van, bus, oldCar, cart, lampModern, lampOld, lampTorch, bench, bin, signal, bollard, stall, crate, barrel, planter, stallOld, trawler, yacht, sailOld, canoe, railExpress, railCoach, railSteam, railWagon, jet, basket, firewood,
+    rowboat, workBoat, longship, merchantman, cog, cogSail, carrack, carrackSail, barque, barqueSail, steamer, tug, boxShip, liner, barge }
 
 enum CityPropBuilder {
     static let rubber = rgb(0.018, 0.018, 0.019), chrome = rgb(0.62, 0.62, 0.62), dark = rgb(0.02, 0.021, 0.023)
@@ -358,6 +359,7 @@ enum CityPropBuilder {
             let w = rgb(0.24, 0.15, 0.08); f.cylinder(0, 0, 0, 0.45, 0.26, 0.33, 14, Mat.timber, w, closed: false); f.cylinder(0, 0, 0.45, 0.9, 0.33, 0.26, 14, Mat.timber, w)
             for y in [Float(0.12), 0.70] { f.cylinder(0, 0, y, y + 0.05, 0.312, 0.312, 14, Mat.metal, rgb(0.12, 0.11, 0.10), closed: false) }
         case .trawler, .yacht, .sailOld, .canoe, .railExpress, .railCoach, .railSteam, .railWagon, .jet: makeMover(kind, &f)
+        case .rowboat, .workBoat, .longship, .merchantman, .cog, .cogSail, .carrack, .carrackSail, .barque, .barqueSail, .steamer, .tug, .boxShip, .liner, .barge: makeShip(kind, &f)
         case .basket: var a = CityArchitect(); a.rng = SplitMix64(seed: 5); a.basket(-0.28, 0); a.basket(0.30, 0.10); f = a.f
         case .firewood: var a = CityArchitect(); a.rng = SplitMix64(seed: 9); a.firewood(0, 0); f = a.f
         case .planter: f.box(-0.8, 0.8, 0, 0.5, -0.35, 0.35, Mat.concreteWorn, rgb(0.36, 0.35, 0.33), top: Mat.soil, topCol: rgb(0.08, 0.05, 0.03))

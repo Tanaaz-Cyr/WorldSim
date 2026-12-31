@@ -187,7 +187,7 @@ enum NationCompareMetric: String, CaseIterable, Identifiable {
         case .growth: return (n.annualGrowth ?? 0) * 100.0
         case .gdp: return n.gdp
         case .gdpPerPerson: return n.population > 0.01 ? n.gdp / n.population : 0
-        case .treasury: return n.treasury
+        case .treasury: return n.gold
         case .happiness: return n.happiness
         case .stability: return n.stability
         case .foodSecurity: return n.foodSecurity * 100.0

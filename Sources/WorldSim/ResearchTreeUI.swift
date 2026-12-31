@@ -2,7 +2,8 @@ import SwiftUI
 
 // MARK: - Research tree metrics
 
-/// Geometry of the horizontal technology tree: 14 eras × 4 tiers form 56
+/// Geometry of the horizontal technology tree: Taxation, the first step of Trade
+/// & Economy, stands in a column of its own; after it 14 eras × 4 tiers form 56
 /// columns running left (Stone Age) to right (Orbital Age), and the 10
 /// disciplines form 10 rows. Every technology is a node at its era/tier column
 /// and its discipline's row; prerequisite edges run left → right between nodes.
@@ -14,7 +15,7 @@ enum RTMetrics {
     static let headerH: CGFloat = 26
     static let padLeft: CGFloat = 14
     static let padTop: CGFloat = 4
-    static let columns = TechTree.eras.count * TechTree.tiersPerCategory   // 56
+    static let columns = 1 + TechTree.eras.count * TechTree.tiersPerCategory   // 57
     static let rows = TechCategory.allCases.count                          // 10
     /// Width of the fixed discipline-label column and of the visible tree viewport.
     static let labelColumnW: CGFloat = 104
@@ -24,15 +25,17 @@ enum RTMetrics {
     static var contentH: CGFloat { padTop + headerH + CGFloat(rows) * pitchY + 2 }
     static var maxScroll: CGFloat { max(0, contentW - viewportW) }
 
-    static func col(of tech: Technology) -> Int { tech.era * TechTree.tiersPerCategory + tech.tier }
+    static func col(of tech: Technology) -> Int { tech.index == TechTree.taxation ? 0 : 1 + tech.era * TechTree.tiersPerCategory + tech.tier }
+    static func firstCol(era: Int) -> Int { era == 0 ? 0 : 1 + era * TechTree.tiersPerCategory }
+    static func lastCol(era: Int) -> Int { (era + 1) * TechTree.tiersPerCategory }
     static func nodeX(col: Int) -> CGFloat { padLeft + CGFloat(col) * pitchX }
     static func nodeY(row: Int) -> CGFloat { padTop + headerH + CGFloat(row) * pitchY }
     static func rect(of tech: Technology) -> CGRect {
         CGRect(x: nodeX(col: col(of: tech)), y: nodeY(row: tech.category.rawValue), width: nodeW, height: nodeH)
     }
     static func eraCenterX(_ era: Int) -> CGFloat {
-        let first = nodeX(col: era * TechTree.tiersPerCategory)
-        let last = nodeX(col: era * TechTree.tiersPerCategory + TechTree.tiersPerCategory - 1) + nodeW
+        let first = nodeX(col: firstCol(era: era))
+        let last = nodeX(col: lastCol(era: era)) + nodeW
         return (first + last) / 2
     }
     /// Horizontal scroll offset that centres a column in the viewport.
@@ -65,7 +68,7 @@ enum ResearchPalette {
         if tech.index < nation.researched.count && nation.researched[tech.index] { return .known }
         if nation.gifted?.contains(tech.index) ?? false { return .granted }
         if nation.currentTech == tech.index { return .current }
-        if tech.prereqs.allSatisfy({ $0 < nation.researched.count && nation.researched[$0] }) { return .available }
+        if TechTree.isReady(tech, for: nation) { return .available }
         return .locked
     }
 
@@ -199,7 +202,7 @@ struct ResearchTreeNodeView: View {
         case .current: parts.append("Currently being researched")
         case .available: parts.append("Available — click to direct scholars here; double-click to gift this research to the nation")
         case .granted: parts.append("Granted for free — unlocks once its prerequisites are known")
-        case .locked: parts.append("Locked — research its prerequisites first")
+        case .locked: parts.append(tech.needsCities > (nation.cityTally ?? 0) ? "Locked — a nation of one city is not managed as a state yet; it needs a second city first" : "Locked — research its prerequisites first")
         }
         if !tech.prereqs.isEmpty {
             let names = tech.prereqs.compactMap { TechTree.tech($0)?.name }
@@ -255,7 +258,7 @@ struct ResearchTreeDialog: View {
         let available = inEra.filter { ResearchPalette.state($0, nation: nation) == .available }.sorted { $0.cost < $1.cost }
         if let a = available.first { return a.index }
         if let cur = nation.currentTech, cur >= 0, cur < TechTree.count, TechTree.technologies[cur].era == era { return cur }
-        if let known = inEra.last(where: { $0.index < nation.researched.count && nation.researched[$0.index] }) { return known.index }
+        if let known = inEra.last(where: { $0.index != TechTree.taxation && $0.index < nation.researched.count && nation.researched[$0.index] }) { return known.index }
         return inEra.first?.index ?? 0
     }
 
@@ -348,7 +351,7 @@ struct ResearchTreeDialog: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(Theme.faint)
-                            TextField("Search 560 technologies…", text: $app.researchSearch)
+                            TextField("Search 561 technologies…", text: $app.researchSearch)
                                 .civField()
                         }
                         .frame(width: 215)
@@ -498,7 +501,7 @@ struct ResearchTreeDialog: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .onAppear {
                     let start = nation.currentTech
-                        ?? TechTree.technologies.last(where: { $0.index < nation.researched.count && nation.researched[$0.index] })?.index
+                        ?? TechTree.technologies.last(where: { $0.index != TechTree.taxation && $0.index < nation.researched.count && nation.researched[$0.index] })?.index
                         ?? TechTree.startingTechIndices.first
                     app.researchFocusIndex = start
                     if let s = start { slide(toTech: s, animated: false) }
@@ -535,6 +538,7 @@ struct ResearchTreeDialog: View {
         if let o = t.opens { parts.append(o.lowercased()) }
         let eff = t.effects.summary()
         if !eff.isEmpty { parts.append(eff) }
+        if t.needsCities > 0 { parts.append("needs \(t.needsCities) cities") }
         if !t.prereqs.isEmpty {
             let names = t.prereqs.compactMap { TechTree.tech($0)?.name }
             parts.append("needs " + names.joined(separator: " + "))
@@ -560,10 +564,9 @@ struct ResearchTreeDialog: View {
     /// Alternating era bands, era names above the four tier columns and light
     /// column separators.
     private func drawTreeBackground(_ ctx: inout GraphicsContext, size: CGSize) {
-        let tiers = TechTree.tiersPerCategory
         for era in 0..<TechTree.eras.count {
-            let x0 = RTMetrics.nodeX(col: era * tiers) - 7
-            let x1 = RTMetrics.nodeX(col: era * tiers + tiers - 1) + RTMetrics.nodeW + 7
+            let x0 = RTMetrics.nodeX(col: RTMetrics.firstCol(era: era)) - 7
+            let x1 = RTMetrics.nodeX(col: RTMetrics.lastCol(era: era)) + RTMetrics.nodeW + 7
             let rect = CGRect(x: x0, y: RTMetrics.padTop - 2, width: x1 - x0, height: size.height - RTMetrics.padTop - 2)
             let band = RoundedRectangle(cornerRadius: 10, style: .continuous).path(in: rect)
             ctx.fill(band, with: .color(Color.white.opacity(era % 2 == 0 ? 0.028 : 0.012)))

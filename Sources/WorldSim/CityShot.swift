@@ -1,5 +1,6 @@
 import AppKit
 import MetalKit
+import SwiftUI
 
 /// Developer tool: renders the 3D city off screen to PNG files, without opening
 /// the app or touching the saved session.
@@ -30,8 +31,9 @@ enum CityShot {
         let grow: [CityCrop] = o["crops"]?.split(separator: ",").map { CityCrop(name: String($0), share: 1) }
             ?? CivilizationSimulation.localCrops(biome: biome, temp: f("temp", 18), moisture: f("moist", biome == .rainforest ? 0.8 : biome == .savanna ? 0.4 : 0.5), rain: 0, river: f("water", 0) == 1 ? 0.6 : 0, irrigation: 0, agri: Int(d("agri", 1 + dev * 4)))
         let layout = CityMapLayout.make(seed: UInt64(d("seed", 77)), sizeClass: Int(d("size", 6)), foundingEra: Int(d("found", 0)),
-                                        waterKind: Int(d("water", 0)), waterSide: 0, biome: biome, population: pop,
-                                        terrainElevation: f("elev", 0.3), terrainRuggedness: f("rug", 0.12), farming: d("farming", 1) > 0, crops: grow, markets: d("market", dev >= 1 ? 1 : 0) > 0)
+                                        waterKind: Int(d("water", 0)), waterSide: Int(d("side", 0)), biome: biome, population: pop,
+                                        terrainElevation: f("elev", 0.3), terrainRuggedness: f("rug", 0.12), farming: d("farming", 1) > 0, crops: grow, markets: d("market", dev >= 1 ? 1 : 0) > 0, modern: dev >= 10)
+        if o["census"] != nil { for j in CityJobs.summary(layout: layout, era: min(13, Int(dev)), population: pop) { print(j.count, j.name) }; return }
         var snap = CityMapSnapshot.sample(population: pop, development: dev)
         snap.latitude = d("lat", 42)
         snap.longitude = d("lon", 0)
@@ -44,6 +46,12 @@ enum CityShot {
         snap.seasonStrength = f("strength", max(0.12, min(1, (abs(snap.latitude) - 8) / 55)))
         snap.season = CitySeason(rawValue: Int(d("season", Double([59, 151, 243, 334].firstIndex { Int(snap.growDay) % 365 < $0 } ?? 0)))) ?? .summer
 
+        if o["card"] != nil {      // the professions as the city window lists them, and the label of a person
+            MainActor.assumeIsolated { let v = NSHostingView(rootView: CityJobsCard(layout: layout, snap: snap).frame(width: 300).background(Color(red: 0.05, green: 0.08, blue: 0.14))); v.frame = NSRect(origin: .zero, size: v.fittingSize); v.layoutSubtreeIfNeeded()
+                let c = CityMTKView(frame: NSRect(x: 0, y: 0, width: 600, height: 300), device: nil); c.name(("Vine grower", "hoeing between the grapes")); c.name(("Blacksmith", "forging at the anvil"))
+                for (n, q) in [("", v as NSView), ("_plate", c.subviews[0])] { if let b = q.bitmapImageRepForCachingDisplay(in: q.bounds) { q.cacheDisplay(in: q.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: (o["out"] ?? "/tmp/card.png") .replacingOccurrences(of: ".png", with: n + ".png"))) } }; print("plate", c.subviews[0].frame) }
+            return
+        }
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let w = Int(d("w", 1600)), h = Int(d("h", 1000))
         if let n = o["reopen"].flatMap(Int.init) {      // leave and re-enter the city while frames are still being drawn
@@ -84,7 +92,7 @@ enum CityShot {
         r.draw(in: view)
         let done = r.queue.makeCommandBuffer()!; done.commit(); done.waitUntilCompleted()
         save(tex, w, h, o["out"] ?? "/tmp/city.png")
-        print("wrote", o["out"] ?? "", r.stats)
+        print("wrote", o["out"] ?? "", r.stats); if o["homes"] != nil { print(CitySettlementLine.text(layout, snap, homes: CityHomes.shared.homes, beds: CityHomes.shared.beds)) }; if let q = r.person { print("following:", q.title, "—", q.doing) }
     }
 
     static func save(_ tex: MTLTexture, _ w: Int, _ h: Int, _ out: String) {
@@ -116,6 +124,6 @@ enum CityShot {
         }
         RunLoop.main.add(timer, forMode: .common); app.run(); timer.invalidate()
         if let c = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(win.windowNumber), .bestResolution), let d = NSBitmapImageRep(cgImage: c).representation(using: .png, properties: [:]) { try? d.write(to: URL(fileURLWithPath: o["out"] ?? "/tmp/city.png")) }
-        print(String(format: "longest stall %.0f ms", worst * 1000), r.liveState, r.stats)
+        print("plate:", r.person as Any); print(String(format: "longest stall %.0f ms", worst * 1000), r.liveState, r.stats)
     }
 }

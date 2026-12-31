@@ -22,7 +22,13 @@ extension CityProp {
         case .trawler, .sailOld: return 0.36
         case .railExpress, .railCoach, .railSteam, .railWagon: return 0.24
         case .jet: return 0.30
-        case .canoe: return 0.12
+        case .canoe, .rowboat: return 0.12
+        case .workBoat: return 0.20
+        case .longship, .merchantman, .tug: return 0.36
+        case .cog, .cogSail, .barge: return 0.65
+        case .carrack, .carrackSail, .steamer: return 0.90
+        case .barque, .barqueSail: return 1.2
+        case .boxShip, .liner: return 2.3
         default: return 0.07
         }
     }

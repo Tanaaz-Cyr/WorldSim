@@ -617,7 +617,7 @@ struct Nation: Codable, Identifiable {
     var era: Int = 0
     var agriTech: Int = 0
 
-    var treasury: Double = 40
+    var treasury: Double = 0
     var gdp: Double = 0
     /// Total gold per day the nation's cities cost to maintain, as last computed.
     var cityMaintenance: Double? = nil
@@ -674,8 +674,21 @@ struct Nation: Codable, Identifiable {
     /// The tax rate actually charged: the AI ruler's chosen rate if set,
     /// otherwise the government's default.
     var effectiveTaxRate: Double {
-        clampd(taxRateOverride ?? government.taxRate, 0.02, 0.45)
+        hasTreasury ? clampd(taxRateOverride ?? government.taxRate, 0.02, 0.45) : 0
     }
+    /// The rate a city of this nation pays: its own, or the nation's.
+    func taxRate(in c: City) -> Double {
+        hasTreasury ? clampd(c.taxRate ?? effectiveTaxRate, 0.02, 0.45) : 0
+    }
+
+    /// Cities held, as last counted.
+    var cityTally: Int? = nil
+    var knowsTaxation: Bool { researched.indices.contains(TechTree.taxation) && researched[TechTree.taxation] }
+    /// A nation is managed as a state once it holds two cities and knows Taxation.
+    /// Before that it has no taxes, no treasury and nothing to maintain.
+    var hasTreasury: Bool { knowsTaxation && (cityTally ?? 0) >= 2 }
+    /// Gold the state can use.
+    var gold: Double { hasTreasury ? treasury : 0 }
     /// Migration: last rates in people per day and cumulative totals moved in/out.
     var immigrationRate: Double? = nil
     var emigrationRate: Double? = nil
@@ -1302,6 +1315,16 @@ final class CivilizationSimulation {
         nations = snapshot.nations
         // Older save files predate newer technology effects (such as communication);
         // rebuild every founded nation's bonuses from the technologies it knows.
+        for i in nations.indices {
+            // Saves from before Taxation: every nation taxed its people then. Those
+            // with two cities or more carry on; the others have yet to learn it.
+            let old = nations[i].researched.count
+            nations[i].cityTally = snapshot.cities.filter { $0.ownerIndex == i }.count
+            guard old < TechTree.count else { continue }
+            nations[i].researched += [Bool](repeating: false, count: TechTree.count - old)
+            nations[i].invested += [Float](repeating: 0, count: max(0, TechTree.count - nations[i].invested.count))
+            if nations[i].isFounded, nations[i].cityTally! >= 2 { nations[i].researched[TechTree.taxation] = true }
+        }
         for i in nations.indices where nations[i].isFounded {
             recomputeBonuses(for: &nations[i])
             var n = nations[i]
@@ -1586,7 +1609,8 @@ final class CivilizationSimulation {
         n.isAlive = true
         let day = civDay()
         n.foundedDay = day
-        n.treasury = 40
+        n.treasury = 0
+        n.cityTally = 1
         n.cityFoundBudget = 0
         n.expansionBudget = 0
 
@@ -1644,9 +1668,7 @@ final class CivilizationSimulation {
         let year = civYear()
         for tech in TechTree.technologies {
             if nation.researched[tech.index] { continue }
-            var ok = true
-            for p in tech.prereqs where !nation.researched[p] { ok = false; break }
-            guard ok else { continue }
+            guard TechTree.isReady(tech, for: nation) else { continue }
             let cost = tech.cost * TechTree.leadSlowdown(for: tech, year: year)
             if cost < bestCost {
                 bestCost = cost
@@ -1658,8 +1680,7 @@ final class CivilizationSimulation {
 
     func techIsAvailable(_ nation: Nation, index: Int) -> Bool {
         guard index >= 0, index < TechTree.count, !nation.researched[index] else { return false }
-        for p in TechTree.technologies[index].prereqs where !nation.researched[p] { return false }
-        return true
+        return TechTree.isReady(TechTree.technologies[index], for: nation)
     }
 
     enum ResearchSelectionResult {
@@ -1675,10 +1696,7 @@ final class CivilizationSimulation {
         if nations[idx].researched[techIndex] {
             return .message("\(tech.name) is already researched.")
         }
-        var missing: [String] = []
-        for p in tech.prereqs where !nations[idx].researched[p] {
-            if let pt = TechTree.tech(p) { missing.append(pt.name) }
-        }
+        let missing = TechTree.missing(for: tech, nations[idx])
         if let g = nations[idx].gifted, g.contains(techIndex) {
             return .message("\(tech.name) was granted for free — it unlocks instantly once its prerequisites are known" + (missing.isEmpty ? "." : ": " + missing.prefix(3).joined(separator: ", ") + (missing.count > 3 ? "…" : "")))
         }
@@ -1712,9 +1730,7 @@ final class CivilizationSimulation {
             for idx in gifted.sorted() {
                 guard idx >= 0, idx < TechTree.count, !n.researched[idx] else { continue }
                 let tech = TechTree.technologies[idx]
-                var ready = true
-                for p in tech.prereqs where !n.researched[p] { ready = false; break }
-                if ready {
+                if TechTree.isReady(tech, for: n) {
                     n.researched[idx] = true
                     n.invested[idx] = Float(tech.cost)
                     n.researchedCount += 1
@@ -1760,10 +1776,7 @@ final class CivilizationSimulation {
         if n.researched[techIndex] {
             return .grantedActive("\(tech.name) granted to \(n.name) — active immediately.")
         }
-        var missing: [String] = []
-        for p in tech.prereqs where !n.researched[p] {
-            if let pt = TechTree.tech(p) { missing.append(pt.name) }
-        }
+        let missing = TechTree.missing(for: tech, n)
         return .grantedPending("\(tech.name) granted to \(n.name) — it will activate automatically once its prerequisites are known (" + missing.prefix(3).joined(separator: ", ") + (missing.count > 3 ? "…" : "") + ").")
     }
 
@@ -2177,7 +2190,7 @@ final class CivilizationSimulation {
         let attr = 0.55 + 1.35 * a.strength + 0.75 * a.discipline + 0.55 * a.aggression + 0.25 * a.hardWork
         let tech = 1.0 + min(n.bonuses.military, 6.0) * 0.55
         let gov = n.government.militaryMult
-        let econ = 0.55 + 0.45 * clampd(n.treasury / max(180 + (n.gdp / 365.2425) * 0.6, 1), 0, 1)
+        let econ = 0.55 + 0.45 * clampd(n.gold / max(180 + (n.gdp / 365.2425) * 0.6, 1), 0, 1)
         let morale = 0.6 + 0.4 * clampd(n.happiness / 75.0, 0, 1.2)
         let warCount = wars.filter { $0.attacker == index || $0.defender == index }.count
         let wear = 1.0 / (1.0 + 0.10 * Double(max(0, warCount - 1)))
@@ -2838,7 +2851,7 @@ final class CivilizationSimulation {
             details.armedPersonnel += armed
             for w in t.weapons { weaponSet.insert(w) }
             details.units.append(MilitaryUnit(name: t.name, role: t.role, personnel: personnel, armed: armed, weapons: t.weapons.joined(separator: ", "), movement: t.movement, equipment: equipment,
-                                              upkeepEach: t.upkeep, kitCost: t.kit, kit: t.items.map { "\($0.name) \(goldText($0.cost))" }.joined(separator: " · "), outdated: old ? true : nil))
+                                              upkeepEach: n.hasTreasury ? t.upkeep : nil, kitCost: n.hasTreasury ? t.kit : nil, kit: t.items.map { "\($0.name) \(goldText($0.cost))" }.joined(separator: " · "), outdated: old ? true : nil))
         }
         details.unarmedPersonnel = max(0.0, details.personnel - details.armedPersonnel)
         details.weapons = weaponSet.sorted()
@@ -2895,8 +2908,9 @@ final class CivilizationSimulation {
     }
 
     /// Gold cost of the next farm (rises with the number already built).
+    /// Without a treasury the villagers clear the land themselves.
     static func farmCost(for n: Nation) -> Double {
-        40.0 + 25.0 * Double(max(0, n.farms ?? 0))
+        !n.hasTreasury ? 0 : 40.0 + 25.0 * Double(max(0, n.farms ?? 0))
     }
 
     /// Builds one farm for a nation, spending a new farming-research idea and gold
@@ -3039,7 +3053,7 @@ final class CivilizationSimulation {
     /// city name take priority; any other city gets the AI balancing suggestion.
     @discardableResult
     func applyAICityTaxRates(nationID: UUID, overrides: [String: Double]) -> Int {
-        guard let idx = nations.firstIndex(where: { $0.id == nationID }), nations[idx].isFounded else { return 0 }
+        guard let idx = nations.firstIndex(where: { $0.id == nationID }), nations[idx].isFounded, nations[idx].hasTreasury else { return 0 }
         var changed = 0
         for ci in cities.indices where cities[ci].ownerIndex == idx {
             let name = cities[ci].name
@@ -3060,7 +3074,7 @@ final class CivilizationSimulation {
 
     /// Sets a nation's treasury to any non-negative gold amount (player control).
     func setTreasury(nationID: UUID, amount: Double) {
-        guard let idx = nations.firstIndex(where: { $0.id == nationID }), nations[idx].isFounded else { return }
+        guard let idx = nations.firstIndex(where: { $0.id == nationID }), nations[idx].isFounded, nations[idx].hasTreasury else { return }
         nations[idx].treasury = max(0.0, amount)
         revision += 1
     }
@@ -3788,6 +3802,8 @@ final class CivilizationSimulation {
         guard !nations.isEmpty else { return }
         let hasLiving = nations.contains { $0.isFounded && $0.isAlive }
         guard hasLiving else { return }
+        countCities()
+        defer { countCities() }
         advanceContinuous(dtDays: dtDays, weather: w)
         pendingSpatialDays += dtDays
         // Spatial work normally runs in 0.125-day chunks. Very large steps (year
@@ -3801,6 +3817,12 @@ final class CivilizationSimulation {
             loops += 1
             spatialUpdate(dtDays: step, weather: w)
         }
+    }
+
+    private func countCities() {
+        var held = [Int](repeating: 0, count: nations.count)
+        for c in cities where nations.indices.contains(c.ownerIndex) { held[c.ownerIndex] += 1 }
+        for i in nations.indices where nations[i].cityTally != held[i] { nations[i].cityTally = held[i] }
     }
 
     private func advanceContinuous(dtDays: Double, weather w: WeatherSimulation) {
@@ -3882,7 +3904,7 @@ final class CivilizationSimulation {
             let popPace = 0.20                                  // 5× slower population growth
             let literacyF = max(0.35, 1.0 - 0.65 * clampd(n.literacyRate ?? 0.0, 0.0, 1.0))
             // City tax: heavier taxes lower births; low taxes raise them.
-            let cityTax = clampd(c.taxRate ?? n.effectiveTaxRate, 0.02, 0.45)
+            let cityTax = n.taxRate(in: c)
             let taxBirthF = clampd(1.0 - (cityTax - 0.12) * 1.4, 0.45, 1.25)
             let birthRate = 0.056 * popPace * fertF * foodBirthF * happyBirthF * crowdBirthF * literacyF * taxBirthF
             // Medical research (medicine and health technologies) lowers the death
@@ -4013,13 +4035,14 @@ final class CivilizationSimulation {
             let c = cities[ci]
             let o = c.ownerIndex
             guard o >= 0, o < count, alive[o] else { continue }
-            let m = cityMaintenancePerDay(c, nation: nations[o], cityCount: cityCount[o])
-            let inf = cityFacilityUpkeep(c: c, nation: nations[o])
+            let state = nations[o].hasTreasury      // before that nobody pays or is paid
+            let m = state ? cityMaintenancePerDay(c, nation: nations[o], cityCount: cityCount[o]) : 0
+            let inf = state ? cityFacilityUpkeep(c: c, nation: nations[o]) : InfrastructureExpenses()
             maintenance[o] += m
             infraTotal[o].add(inf)
             cities[ci].maintenancePerDay = m
             cities[ci].infrastructureExpenses = inf
-            let cityRate = clampd(c.taxRate ?? nations[o].effectiveTaxRate, 0.02, 0.45)
+            let cityRate = nations[o].taxRate(in: c)
             let cityTax = (c.gdp / 365.2425) * cityRate
             cities[ci].taxIncomePerDay = cityTax
             cityTaxTotal[o] += cityTax
@@ -4034,6 +4057,7 @@ final class CivilizationSimulation {
         let day = civDay()
         for i in 0..<count where alive[i] {
             var n = nations[i]
+            let state = n.hasTreasury      // taxes, a treasury and upkeep, or none of them
             n.population = pop[i]
             let resDay = i < lastResourceProductionValue.count ? lastResourceProductionValue[i] : 0.0
             let manDay = i < lastManufacturingProductionValue.count ? lastManufacturingProductionValue[i] : 0.0
@@ -4061,6 +4085,7 @@ final class CivilizationSimulation {
             // the step is spent as days rather than points.
             let rate = researchRate(n)
             let year = civYear()
+            if let cur = n.currentTech.flatMap({ TechTree.tech($0) }), cur.needsCities > (n.cityTally ?? 0) { n.currentTech = nil }
             if n.currentTech == nil {
                 n.currentTech = autoPickAvailable(&n)
             }
@@ -4106,7 +4131,8 @@ final class CivilizationSimulation {
             let cityD = Double(max(1, cityCount[i]))
             let atWarNow = activeWarIndices(for: n).count > 0
             let baselinePolicy = Self.baselineSpendingPolicy(for: n, dailyGDP: dailyGDP, cityCount: cityCount[i], atWar: atWarNow)
-            let policy = n.spendingPolicy ?? baselinePolicy
+            // Without a treasury custom takes the place of policy, and costs nothing.
+            let policy = state ? n.spendingPolicy ?? baselinePolicy : baselinePolicy
             let adminFund = Self.fundingRatio(policy.administration, baseline: baselinePolicy.administration)
             let healthFund = Self.fundingRatio(policy.health, baseline: baselinePolicy.health)
             let eduFund = Self.fundingRatio(policy.education, baseline: baselinePolicy.education)
@@ -4120,10 +4146,10 @@ final class CivilizationSimulation {
             // (resources, farming, fishing, manufacturing) uses the national rate.
             let nonCityGdp = max(0.0, n.gdp - gdp[i])
             let rawTax = cityTaxTotal[i] + (nonCityGdp / 365.2425) * n.effectiveTaxRate
-            let taxIncome = rawTax * collection
-            let goldIncome = i < lastGoldMiningIncome.count ? lastGoldMiningIncome[i] : 0.0
-            let resourceTrade = i < lastResourceTradeBalance.count ? lastResourceTradeBalance[i] : 0.0
-            let manufacturingTrade = i < lastManufacturingBalance.count ? lastManufacturingBalance[i] : 0.0
+            let taxIncome = state ? rawTax * collection : 0
+            let goldIncome = state && i < lastGoldMiningIncome.count ? lastGoldMiningIncome[i] : 0.0
+            let resourceTrade = state && i < lastResourceTradeBalance.count ? lastResourceTradeBalance[i] : 0.0
+            let manufacturingTrade = state && i < lastManufacturingBalance.count ? lastManufacturingBalance[i] : 0.0
             let infra = infraTotal[i]
             // Standing army: every nation keeps its own professional soldiers in the
             // unit types of its era. Their pay and upkeep is owed whatever the budget
@@ -4131,18 +4157,19 @@ final class CivilizationSimulation {
             // recruits, new weapons for old units, and ships and aircraft.
             let roster = Self.armyRoster(for: n), armyUnits = n.armyUnits ?? Self.foundingArmy(for: n)
             let armyScale = n.government.militaryMult * (atWarNow ? 1.5 : 1.0)
-            let armyKeep = Self.armyUpkeep(armyUnits, roster: roster, scale: armyScale)
+            let armyKeep = state ? Self.armyUpkeep(armyUnits, roster: roster, scale: armyScale) : 0      // warriors arm and feed themselves
             let orders = Self.armyOrders(for: n, units: armyUnits, roster: roster, budget: dailyGDP * clampd(policy.military, 0.0, 0.25),
                                          scale: armyScale, atWar: atWarNow, dtDays: dtDays)
             // Policy spending: the AI chooses each share of GDP; the actual
             // expense is paid from the treasury and linked to outcomes.
-            let admin = dailyGDP * clampd(policy.administration, 0.0, 0.25)
-            let education = dailyGDP * clampd(policy.education, 0.0, 0.25)
-            let healthCare = dailyGDP * clampd(policy.health, 0.0, 0.25)
-            let culture = dailyGDP * clampd(policy.culture, 0.0, 0.25)
-            let law = dailyGDP * clampd(policy.lawOrder, 0.0, 0.25)
-            let welfare = dailyGDP * clampd(policy.welfare, 0.0, 0.25)
-            let science = dailyGDP * clampd(policy.science, 0.0, 0.25)
+            let spendable = state ? dailyGDP : 0
+            let admin = spendable * clampd(policy.administration, 0.0, 0.25)
+            let education = spendable * clampd(policy.education, 0.0, 0.25)
+            let healthCare = spendable * clampd(policy.health, 0.0, 0.25)
+            let culture = spendable * clampd(policy.culture, 0.0, 0.25)
+            let law = spendable * clampd(policy.lawOrder, 0.0, 0.25)
+            let welfare = spendable * clampd(policy.welfare, 0.0, 0.25)
+            let science = spendable * clampd(policy.science, 0.0, 0.25)
             let policyPlanned = admin + education + healthCare + culture + law + welfare + science
 
             // Every payment must actually come from the treasury. Income arrives
@@ -4167,20 +4194,20 @@ final class CivilizationSimulation {
 
             // Weapons and armour are one policy among the others: short of gold, all are
             // cut alike. Nobody is taken on while the men already serving go unpaid.
-            let armsPlanned = armyPay > 0.985 ? orders.cost / max(dtDays, 1e-6) : 0
+            let armsPlanned = state && armyPay > 0.985 ? orders.cost / max(dtDays, 1e-6) : 0
             let policyAsked = (policyPlanned + armsPlanned) * dtDays
             let policyPaid = min(availableGold, policyAsked)
             availableGold -= policyPaid
             let policyPayRatio = policyAsked > 0.000001 ? clampd(policyPaid / policyAsked, 0, 1) : 1.0
 
-            let armsBought = armsPlanned > 0 ? policyPayRatio : 0, armsPaid = orders.cost * armsBought
+            let armsBought = !state ? 1 : armsPlanned > 0 ? policyPayRatio : 0, armsPaid = state ? orders.cost * armsBought : 0
 
             // Unpaid upkeep closes facilities and slows services; paid upkeep
             // clears disrepair. Surplus treasury is invested in new facilities
             // one project at a time per settlement.
             n.facilityFunding = infra.total > 0.000001 ? infraPayRatio : 1.0
             var constructionSpent = 0.0
-            for ci in citiesByOwner[i] {
+            if state { for ci in citiesByOwner[i] {
                 var c = cities[ci]
                 var fac = c.facilities ?? CityFacilities()
                 var cooldown = max(0.0, fac.buildCooldown - dtDays)
@@ -4224,7 +4251,7 @@ final class CivilizationSimulation {
                     }
                 }
                 cities[ci] = c
-            }
+            } }
             n.treasury = max(0.0, availableGold)
 
             // Actual paid expenses per day for the budget display and net balance.
@@ -4303,6 +4330,7 @@ final class CivilizationSimulation {
                 netBalance: netBalance
             )
             Self.runArmy(&n, units: armyUnits, roster: roster, orders: orders, upkeep: armyKeep, paid: armyPay, bought: armsBought, atWar: atWarNow, dtDays: dtDays)
+            if !state { n.armyLedger?.recruits = 0; n.armyLedger?.refits = 0; n.armyLedger?.craft = 0 }
             n.military = Self.militaryDetails(for: n)
 
             // Happiness and stability drift toward their targets.
@@ -4656,7 +4684,7 @@ final class CivilizationSimulation {
             for (k, ci) in owned.enumerated() {
                 let c = cities[ci]
                 caps[k] = cityPopulationCap(n, city: c)
-                rates[k] = clampd(c.taxRate ?? n.effectiveTaxRate, 0.02, 0.45)
+                rates[k] = n.taxRate(in: c)
                 scores[k] = cityAttractiveness(c, nation: n, taxRate: rates[k], capacity: caps[k])
                 pops[k] = c.population
                 totalPop += c.population
@@ -5128,8 +5156,10 @@ final class CivilizationSimulation {
             nations[index] = n
             return
         }
-        let cost = cityFoundingCost(n, existingCities: ownedCities, expectedPopulation: settlers)
-        guard n.treasury >= cost else {
+        // The second city is settled by the people's own effort, for a people of one
+        // city has no treasury. More than two take a state that can pay for them.
+        let cost = n.hasTreasury ? cityFoundingCost(n, existingCities: ownedCities, expectedPopulation: settlers) : 0
+        guard n.hasTreasury ? n.treasury >= cost : ownedCities < 2 else {
             nations[index] = n
             return
         }
@@ -6959,7 +6989,7 @@ final class CivilizationSimulation {
         let attr = 0.55 + 1.35 * a.strength + 0.75 * a.discipline + 0.55 * a.aggression + 0.25 * a.hardWork
         let tech = 1.0 + min(n.bonuses.military, 6.0) * 0.55
         let gov = n.government.militaryMult
-        let econ = 0.55 + 0.45 * clampd(n.treasury / max(180 + (n.gdp / 365.2425) * 0.6, 1), 0, 1)
+        let econ = 0.55 + 0.45 * clampd(n.gold / max(180 + (n.gdp / 365.2425) * 0.6, 1), 0, 1)
         let morale = 0.6 + 0.4 * clampd(n.happiness / 75.0, 0, 1.2)
         let warCount = wars.filter { $0.attacker == index || $0.defender == index }.count
         let wear = 1.0 / (1.0 + 0.10 * Double(max(0, warCount - 1)))

@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Technology tree (560 technologies)
+// MARK: - Technology tree (561 technologies)
 
 enum TechCategory: Int, CaseIterable {
     case agriculture = 0
@@ -122,7 +122,14 @@ struct Technology {
     let effects: TechEffects
 
     /// What the technology makes possible besides its bonuses.
-    var opens: String? { index == TechTree.marketSquares ? "Opens markets in villages, towns and cities" : nil }
+    var opens: String? {
+        if index == TechTree.taxation { return "Opens taxes, a treasury and paid upkeep, for a nation of two cities or more" }
+        return index == TechTree.marketSquares ? "Opens markets in villages, towns and cities" : nil
+    }
+
+    /// Cities a nation must hold before its scholars can take this up. A people of
+    /// one city has nothing to administer yet, so it cannot work out taxation.
+    var needsCities: Int { index == TechTree.taxation ? 2 : 0 }
 }
 
 enum TechTree {
@@ -181,7 +188,8 @@ enum TechTree {
     }
 
     /// Base technology names indexed by [era][category], each expanded into four
-    /// progressively advanced tiers, giving 14 × 10 × 4 = 560 technologies.
+    /// progressively advanced tiers, giving 14 × 10 × 4 = 560 technologies. Taxation is one more,
+    /// ahead of them all in Trade & Economy.
     private static let baseNames: [[String]] = [
         ["Foraging", "Shelter Building", "Stone Tools", "Hunting Parties", "Oral Tradition", "Barter", "Herbal Medicine", "Trails", "Fire Keeping", "Tribal Council"],
         ["Irrigation Ditches", "Mudbrick Walls", "Bronze Smelting", "Spear Formations", "Early Writing", "Market Squares", "Wound Care", "River Barges", "Charcoal Kilns", "Temple Rule"],
@@ -240,7 +248,9 @@ enum TechTree {
 
     static let technologies: [Technology] = buildTree()
 
-    static let startingTechIndices: [Int] = (0..<TechCategory.allCases.count).map { category in
+    /// What every people knows from the start: the first step of each discipline,
+    /// except Trade & Economy, which begins with Taxation and has to be earned.
+    static let startingTechIndices: [Int] = (0..<TechCategory.allCases.count).filter { $0 != TechCategory.trade.rawValue }.map { category in
         (0 * TechCategory.allCases.count + category) * tiersPerCategory
     }
 
@@ -248,6 +258,19 @@ enum TechTree {
 
     /// The technology that opens markets: no settlement holds one before its nation knows it.
     static let marketSquares = technologies.first { $0.name == "Market Squares" }!.index
+
+    /// The first technology of Trade & Economy. It stands after the regular 560 in
+    /// the list, so the numbering used by older saves still holds.
+    static let taxation = eras.count * TechCategory.allCases.count * tiersPerCategory
+
+    /// What still keeps a nation from researching a technology, in words.
+    static func missing(for tech: Technology, _ n: Nation) -> [String] {
+        (tech.needsCities > (n.cityTally ?? 0) ? ["a second city"] : [])
+            + tech.prereqs.filter { !(n.researched.indices.contains($0) && n.researched[$0]) }.map { technologies[$0].name }
+    }
+    static func isReady(_ tech: Technology, for n: Nation) -> Bool {
+        tech.needsCities <= (n.cityTally ?? 0) && tech.prereqs.allSatisfy { n.researched.indices.contains($0) && n.researched[$0] }
+    }
 
     private static func buildTree() -> [Technology] {
         var out: [Technology] = []
@@ -269,6 +292,8 @@ enum TechTree {
                     var prereqs: [Int] = []
                     if tier > 0 {
                         prereqs.append(index - 1)
+                    } else if era == 0, category == .trade {
+                        prereqs.append(taxation)
                     } else if era > 0 {
                         let prevGroup = (era - 1) * TechCategory.allCases.count + category.rawValue
                         prereqs.append(prevGroup * tiersPerCategory + (tiersPerCategory - 1))
@@ -313,6 +338,8 @@ enum TechTree {
                 }
             }
         }
+        var e = TechEffects(); e.administration = 0.02; e.stability = 0.01
+        out.append(Technology(index: taxation, name: "Taxation", era: 0, category: .trade, tier: 0, cost: 8, prereqs: [], effects: e))
         return out
     }
 

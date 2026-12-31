@@ -1997,14 +1997,11 @@ enum CitySceneBuilder {
             let ridge = sinf(x * inv * 0.55 + z * inv * 0.37 + s1 * 5.3) * 0.5 + 0.5
             h += smoothstepf(0.35, 0.95, ridge) * layout.terrainRuggedness * 0.24 * (0.35 + 0.65 * hills)
         }
-        // Water, shore and far bank remain at the old flat waterline.
         if layout.waterKind > 0 {
-            let out2 = terrainOutward(layout)
-            let d = simd_dot(SIMD2<Float>(x, z), out2)
-            let shoreLimit = layout.shoreDistance - 0.06
-            if d > shoreLimit { return 0 }
-            let inland = shoreLimit - d
-            h *= smoothstepf(0.0, 0.90, inland)
+            // The land eases down towards the natural water's edge.
+            let inland = -(layout.shore?.distance(SIMD2<Float>(x, z)) ?? (layout.shoreDistance - simd_dot(SIMD2<Float>(x, z), terrainOutward(layout)))) - 0.12
+            if inland <= 0 { return 0 }
+            h *= smoothstepf(0.0, 1.3, inland)
         }
         // Fade to flat ground at the outer edge of the detailed terrain patch.
         let extent = terrainExtent(layout)

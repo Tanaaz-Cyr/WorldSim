@@ -212,6 +212,8 @@ final class WeatherSimulation {
     private(set) var biome: [UInt8]
     /// Static river influence per cell (0 = none, up to 1 on major rivers).
     private(set) var river: [Float]
+    /// Fine water map of the world (see `TerrainData.water`).
+    var waterMap: [UInt8] = []
 
     // Dynamic fields.
     private(set) var temp: [Float]
@@ -519,6 +521,7 @@ final class WeatherSimulation {
         moisture = terrain.gridMoisture
         biome = terrain.gridBiome
         river = terrain.gridRiver
+        waterMap = terrain.water
         worldSeed = terrain.seed
         rng = SplitMix64(seed: terrain.seed ^ 0x5EED_1234_ABCD_9876)
         simSeconds = WeatherSimulation.startUTCHour * 3600.0

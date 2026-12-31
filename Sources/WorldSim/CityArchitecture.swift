@@ -16,6 +16,8 @@ enum CityTradition { case temperate, cold, arid, tropical, savanna
 
 /// Builds single buildings in a local metre frame: +z faces the street, origin at the centre of the plot.
 struct CityArchitect {
+    /// Leaves out balconies and small mouldings, for the far quarters of a big city.
+    var plain = false
     var f = CityForge()
     var rng = SplitMix64(seed: 1)
     var trad: CityTradition = .temperate
@@ -111,7 +113,7 @@ struct CityArchitect {
                 var x = -w / 2 + 0.3; while x < w / 2 { f.box(x, x + 0.16, g - 0.22, g, d / 2, d / 2 + jet + 0.12, Mat.timber, Self.oak, bottom: true); x += 0.75 } }
         }
         let zf = d / 2 + jet
-        if framed {
+        if framed, !plain {
             let t: Float = 0.055, o = Self.oak * r(0.7, 1.5)
             for k in 0...(floors - 1) { let y = g + Float(k) * fh; f.box(-w / 2 - 0.02, w / 2 + 0.02, y - 0.02, y + 0.20, zf, zf + t + 0.03, Mat.timber, o) }
             let n = max(1, Int((w / 2.1).rounded())), bw = w / Float(n)
@@ -160,10 +162,10 @@ struct CityArchitect {
         // Mouldings: string course, sills line, cornice with brackets.
         f.box(-w / 2 - 0.01, w / 2 + 0.01, g - 0.12, g + 0.16, d / 2, d / 2 + 0.16, Mat.paint, trim, bottom: true)
         f.box(-w / 2 - 0.05, w / 2 + 0.05, top - 0.42, top - 0.12, d / 2, d / 2 + 0.22, Mat.paint, trim, bottom: true); f.box(-w / 2 - 0.05, w / 2 + 0.05, top - 0.12, top + 0.10, d / 2, d / 2 + 0.48, Mat.paint, trim, bottom: true)
-        var x = -w / 2 + 0.25; while x < w / 2 - 0.1 { f.box(x, x + 0.13, top - 0.36, top - 0.12, d / 2 + 0.22, d / 2 + 0.42, Mat.paint, trim, bottom: true); x += 0.62 }
+        var x = -w / 2 + 0.25; while !plain, x < w / 2 - 0.1 { f.box(x, x + 0.13, top - 0.36, top - 0.12, d / 2 + 0.22, d / 2 + 0.42, Mat.paint, trim, bottom: true); x += 0.62 }
         for sx in [-w / 2 + 0.05, w / 2 - 0.35] where chance(0.5) { f.box(sx, sx + 0.30, 0, top - 0.42, d / 2, d / 2 + 0.07, Mat.paint, trim) }
         f.cylinder(w / 2 - 0.12, d / 2 + 0.1, 0.1, top - 0.3, 0.05, 0.05, 6, Mat.paint, rgb(0.05, 0.05, 0.055))
-        if up == 7, floors > 1 { for k in 1..<floors where k == 1 || chance(0.5) { ironBalcony(-w * 0.42, w * 0.42, g + Float(k - 1) * fh + 0.08, d / 2, 0.75) } }
+        if up == 7, floors > 1, !plain { for k in 1..<floors where k == 1 || chance(0.5) { ironBalcony(-w * 0.42, w * 0.42, g + Float(k - 1) * fh + 0.08, d / 2, 0.75) } }
         // Roof.
         let kind = trad == .arid || trad == .savanna ? 3 : (trad == .tropical ? pick([1, 3]) : pick([0, 0, 1, 1, 2, 3]))
         switch kind {
@@ -225,7 +227,7 @@ struct CityArchitect {
         let layer = modern ? pick([Mat.stucco, Mat.concrete, Mat.brick, Mat.beige, Mat.concrete]) : pick([Mat.brick, Mat.redBrick, Mat.concrete, Mat.stucco])
         var tint = layer <= 1 ? pick(Self.brickReds) : pick([rgb(0.60, 0.585, 0.55), rgb(0.42, 0.40, 0.37), rgb(0.55, 0.48, 0.38), rgb(0.30, 0.29, 0.28), rgb(0.62, 0.62, 0.61)])
         if trad == .tropical || trad == .arid, layer > 1 { tint = trad == .arid ? pick([rgb(0.62, 0.53, 0.38), rgb(0.66, 0.60, 0.50)]) : pick(Self.tropicals) }
-        let top = g + Float(floors - 1) * fh, st = pick([7, 1, 0, 7]), bay = r(2.8, 3.8), acc = tint * 0.6 + rgb(0.12, 0.12, 0.12)
+        let top = g + Float(floors - 1) * fh, st0 = pick([7, 1, 0, 7]), st = plain ? 0 : st0, bay = r(2.8, 3.8), acc = tint * 0.6 + rgb(0.12, 0.12, 0.12)
         foundation(w, d, 0.4, mat: Mat.concrete)
         f.walls(w, d, 0, g, [shop ? 3 : 0, 6, 0, 6], layer, tint, sd, bay: shop ? 4.5 : bay, floor: g)
         f.walls(w, d, g, top, [st, 0, st, 0], layer, tint, sd, bay: bay, floor: fh, v0: fh * 40)
@@ -273,10 +275,10 @@ struct CityArchitect {
             let n = t == tiers - 1 ? left : max(2, Int(Float(left) * r(0.42, 0.62))); left -= n; let p = outline(W, D, cut: min(cut, min(W, D) * 0.4), round: round), y1 = y + Float(n) * fl
             shaft(p, y, y1, style, layer, tint, sd, bay: glass ? 1.6 : (style == 1 ? 3.6 : 2.4), fl: fl, cap: Self.roofGrey)
             rim(p, y1 - 0.4, y1 + (t == tiers - 1 ? 1.6 : 0.8), glass ? 0.05 : 0.18, glass ? Mat.metal : Mat.paint, glass ? rgb(0.42, 0.43, 0.44) : trim)
-            if deco || (!glass && style == 1) {   // piers running the full height
+            if !plain, deco || (!glass && style == 1) {   // piers running the full height
                 for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0)] where p.count == 4 { let q0 = p[a], q1 = p[b], L = simd_distance(q0, q1), k = max(2, Int(L / 4.8)), t2 = (q1 - q0) / L, nn = SIMD2(-t2.y, t2.x)
                     for i in 0...k { let c = q0 + t2 * (0.3 + (L - 0.6) * Float(i) / Float(k)) + nn * 0.2; f.box(c.x - 0.3, c.x + 0.3, y, y1 + (deco ? 1.6 : 0), c.y - 0.3, c.y + 0.3, layer, tint * 1.05) } }
-            } else if glass, chance(0.5) { for k in stride(from: 6, to: n, by: 9) { rim(p, y + Float(k) * fl - 0.5, y + Float(k) * fl + 0.5, 0.12, Mat.metalPlate, tint * 0.7) } }
+            } else if glass, !plain, chance(0.5) { for k in stride(from: 6, to: n, by: 9) { rim(p, y + Float(k) * fl - 0.5, y + Float(k) * fl + 0.5, 0.12, Mat.metalPlate, tint * 0.7) } }
             y = y1; W *= deco ? 0.78 : 0.82; D *= deco ? 0.78 : 0.86; if left <= 0 { break }
         }
         roofClutter(W, D, y, tall: true)

@@ -102,6 +102,25 @@ struct CityCropLook {
     }
 }
 
+extension CityCropLook {
+    /// What a field asks of the people who work it.
+    enum Work { case plough, sow, tend, harvest, clear, pick, prune, rest }
+    func work(day: Double, strength k: Float, roll: Float) -> Work {
+        let tropical = k < 0.35, doy = Float((day - Double(k - 0.67) * 55).truncatingRemainder(dividingBy: 365) + 365).truncatingRemainder(dividingBy: 365)
+        switch year {
+        case .field(let c):      // the same clock as `state`
+            var t: Float; let start = c.winter ? c.grown - 95 : c.sow
+            if tropical { let cycle = Double(c.clear - start) + 32; t = start + Float((day + Double(roll) * cycle).truncatingRemainder(dividingBy: cycle)); if t < start { t += Float(cycle) }; if t >= c.clear { return .plough } }
+            else { t = doy; while t < c.sow { t += 365 }; while t - 365 >= c.sow { t -= 365 }; if t >= c.clear { let left = c.sow + 365 - t; return left < 30 || t < c.clear + 10 ? .plough : .rest } }
+            if t < (tropical ? start : c.sow) + 10 { return .sow }; if t >= c.cut { return .clear }; if t >= min(c.ripe, c.cut - 14) - 3 { return .harvest }
+            return c.winter && !tropical && t > c.sow + 45 && t < 430 ? .rest : .tend
+        case .orchard(let o):
+            let t = tropical ? Float((day + Double(roll) * 365).truncatingRemainder(dividingBy: 365) + 365).truncatingRemainder(dividingBy: 365) : doy
+            if t >= o.ripe - 8, t < o.picked { return .pick }; let open: Float = o.leaf >= 0 ? o.leaf : 85; if t >= open - 55, t < open { return .prune }; return t < open || t > o.picked + 25 && t > 300 ? .rest : .tend
+        }
+    }
+}
+
 /// The plants of one field, kept so that they can be aged as the days go by.
 struct CityCropField {
     let look: CityCropLook, first: Int, count: Int, roll: Float

@@ -28,7 +28,8 @@ final class BattleScene {
     // MARK: The field
 
     static func layout(_ p: Place) -> CityMapLayout {
-        CityMapLayout(seed: p.seed, sizeClass: 0, foundingEra: 0, radius: 5.6, footprint: [], mountains: p.mountains, terrainElevation: min(p.elevation, 0.35), terrainRuggedness: min(p.ruggedness, 0.16), settlementClass: .village, population: 0, dwellingTarget: 0, farmTarget: 0, farms: [], crops: [], blocks: [], streets: [], pedestrians: [], cars: [], loiterers: [], residents: [], biome: p.biome, waterKind: p.coastal ? 2 : 0, waterSide: 2, shoreDistance: 2.95, shoreHalfSpan: 0, riverWidth: 0, stationBlock: nil, airportBlocks: [], minX: -7, maxX: 7, minZ: -7, maxZ: 7)
+        CityMapLayout(seed: p.seed, sizeClass: 0, foundingEra: 0, radius: 5.6, footprint: [], mountains: p.mountains, terrainElevation: min(p.elevation, 0.35), terrainRuggedness: min(p.ruggedness, 0.16), settlementClass: .village, population: 0, dwellingTarget: 0, farmTarget: 0, farms: [], crops: [], blocks: [], streets: [], pedestrians: [], cars: [], loiterers: [], residents: [], biome: p.biome, waterKind: p.coastal ? 2 : 0, waterSide: 2, shoreDistance: 2.95, shoreHalfSpan: 0, riverWidth: 0, stationBlock: nil, airportBlocks: [], minX: -7, maxX: 7, minZ: -7, maxZ: 7,
+                      shore: p.coastal ? CityShore(kind: 2, side: 2, base: 2.95, radius: 5.6, halfSpan: 4, width: 0, seed: p.seed, calm: 0.42, level: 0.0045) : nil)
     }
 
     init(_ s: BattleSetup) {

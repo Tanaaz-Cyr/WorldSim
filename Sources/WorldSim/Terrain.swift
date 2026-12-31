@@ -88,6 +88,8 @@ struct TerrainData {
     var gridBiome: [UInt8]
     /// River influence on the simulation grid (0 = none, up to 1 on major rivers).
     var gridRiver: [Float]
+    /// Water on the fine map, one byte per texel: 255 open sea, up to 200 on a river, 0 dry land.
+    var water: [UInt8]
 }
 
 /// Builds an Earth-like procedural world on the sphere. Everything is evaluated
@@ -1019,7 +1021,8 @@ final class TerrainGenerator {
             gridRainfall: gridRainfall,
             gridCloud: gridCloud,
             gridBiome: gridBiome,
-            gridRiver: rivers.gridRiver
+            gridRiver: rivers.gridRiver,
+            water: (0..<(tw * th)).map { surface[$0 * 4 + 3] > 127 ? 255 : UInt8(clampf(riverMask[$0], 0, 1) * 200) }
         )
     }
 }
