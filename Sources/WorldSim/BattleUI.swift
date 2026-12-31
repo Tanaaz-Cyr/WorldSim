@@ -34,9 +34,8 @@ extension BattleSide {
 extension CityMapSnapshot {
     /// Sun, season and weather over a battlefield.
     init(front r: RegionInfo, development: Double) {
-        self = CityMapSnapshot.sample(population: 0, development: development); latitude = r.lat; longitude = r.lon; localSeconds = r.localSeconds; localDay = r.localDay
-        let doy = Double(((r.localDay - 1) % 365 + 365) % 365) + r.localSeconds / 86400, sd = (doy + (r.lat >= 0 ? 0 : 182.5)).truncatingRemainder(dividingBy: 365)
-        season = sd < 59 ? .winter : sd < 151 ? .spring : sd < 243 ? .summer : sd < 334 ? .autumn : .winter
+        self = CityMapSnapshot.sample(population: 0, development: development); latitude = r.lat; longitude = r.lon; localSeconds = r.localSeconds; calendarDay = Self.calendarDay(r)
+        season = CitySeason.on(dayOfYear: Double(calendarDay - 1) + r.localSeconds / 86400, latitude: r.lat)
         seasonStrength = Float(clampd((abs(r.lat) - 8) / 55, 0.12, 1)); cloudPct = r.cloudPct; precipMM = r.precipMM; temperatureC = r.tempC; condition = r.condition; solarElevationDeg = r.solarElevationDeg
     }
 }

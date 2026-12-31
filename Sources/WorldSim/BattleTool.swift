@@ -29,7 +29,7 @@ enum BattleTool {
         let coast = d("coast", 0) > 0, s = BattleSetup(seed: UInt64(d("seed", 5)), sides: [side(o, 0), side(o, 1)], coastal: coast)
         let mountains = d("hills", 0) > 0 ? [CityMountain(dirX: 0.3, dirZ: -1, elevation: 0.7, radius: 3, permanentSnow: true), CityMountain(dirX: -0.7, dirZ: -0.8, elevation: 0.5, radius: 3, permanentSnow: false)] : []
         let layout = BattleScene.layout(.init(seed: UInt64(d("seed", 5)), biome: Biome(rawValue: UInt8(d("biome", 6))) ?? .grassland, elevation: Float(d("elev", 0.2)), ruggedness: Float(d("rug", 0.1)), mountains: mountains, coastal: coast))
-        var n = CityMapSnapshot.sample(population: 0, development: Double(s.sides.map(\.era).max()!)); n.latitude = d("lat", 42); n.longitude = 0; n.localSeconds = d("hour", 15) * 3600; n.localDay = Int(d("day", 180)); n.temperatureC = d("temp", 18); n.cloudPct = d("cloud", 20); n.season = CitySeason(rawValue: Int(d("season", 2))) ?? .summer
+        var n = CityMapSnapshot.sample(population: 0, development: Double(s.sides.map(\.era).max()!)); n.latitude = d("lat", 42); n.longitude = 0; n.localSeconds = d("hour", 15) * 3600; n.calendarDay = Int(d("day", 180)); n.temperatureC = d("temp", 18); n.cloudPct = d("cloud", 20); n.season = CitySeason(rawValue: Int(d("season", 2))) ?? .summer
         if d("rain", 0) > 0 { n.condition = .rain }; if d("snow", 0) > 0 { n.condition = .snow }
         return (s, layout, n)
     }

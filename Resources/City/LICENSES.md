@@ -3,6 +3,7 @@
 | Folder | Source | Licence |
 |---|---|---|
 | `People/` | Microsoft Rocketbox Avatar Library (converted meshes, textures and motions, including the children, soldiers and horses) | MIT, below |
+| `../Portraits/` | Portraits rendered by WorldSim from Microsoft Rocketbox avatars (reshaped faces, WorldSim's own clothes) | MIT, below |
 | `Surfaces/` | Poly Haven scanned materials (resized and packed) | CC0 1.0 |
 | `Leaves/` | ambientCG leaf scans (composed into foliage cards) | CC0 1.0 |
 

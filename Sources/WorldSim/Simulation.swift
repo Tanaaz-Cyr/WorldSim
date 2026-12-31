@@ -1702,12 +1702,7 @@ final class WeatherSimulation {
         }
         let meanTemp = Double(st / max(sw, 0.0001))
         let doy = Double(dayOfYear).truncatingRemainder(dividingBy: 365.0)
-        let seasonSin = sin(2 * Double.pi * (doy - 80.0) / 365.0)
-        let seasonName: String
-        if seasonSin > 0.38 { seasonName = "N. Summer" }
-        else if seasonSin < -0.38 { seasonName = "N. Winter" }
-        else if seasonSin >= 0 { seasonName = "N. Spring" }
-        else { seasonName = "N. Autumn" }
+        let seasonName = "N. " + CitySeason.on(dayOfYear: doy, latitude: 1).name
 
         var active = 0
         for s in storms where s.intensity > 0.30 { active += 1 }

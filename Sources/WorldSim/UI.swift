@@ -630,6 +630,7 @@ struct LocationsPanel: View {
                 } else if app.leftBottomTab == .dialogs {
                     dialogsContent
                 } else if app.leftBottomTab == .wars {
+                    pauseOnWarToggle
                     warsContent
                 } else {
                     warLikeContent
@@ -799,6 +800,25 @@ struct LocationsPanel: View {
             defenderCollapsed: dn.map { !$0.isAlive } ?? false,
             endReason: nil, isActive: true
         )
+    }
+
+    private var pauseOnWarToggle: some View {
+        Button(action: { app.pauseOnWar.toggle() }) {
+            HStack(spacing: 5) {
+                Image(systemName: app.pauseOnWar ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundColor(app.pauseOnWar ? Theme.cyan : Theme.faint)
+                Text("Pause the game when a war starts")
+                    .font(.system(size: 9.2, weight: .semibold, design: .rounded))
+                    .foregroundColor(app.pauseOnWar ? Theme.text : Theme.dim)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Stops the clock as soon as any two nations go to war, so you can watch it from the start")
+        .accessibilityAddTraits(app.pauseOnWar ? .isSelected : [])
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder

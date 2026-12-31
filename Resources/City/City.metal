@@ -824,11 +824,11 @@ float3 aces(float3 c) {
     const float3x3 B = float3x3(float3(1.60475, -0.10208, -0.00327), float3(-0.53108, 1.10813, -0.07276), float3(-0.07367, -0.00605, 1.07602));
     c = A * c; c = (c * (c + 0.0245786) - 0.000090537) / (c * (0.983729 * c + 0.4329510) + 0.238081); return saturate(B * c);
 }
-// A real lens over a battlefield: what lies well behind or before the point looked at goes soft. p: focus distance, near plane, strength in pixels.
+// The far distance of a battlefield goes soft; whatever is nearer than the point looked at stays sharp. p: focus distance, near plane, strength in pixels.
 fragment float4 lensDownFS(FOut in [[stage_in]], texture2d<float> t [[texture(0)]], depth2d<float> dt [[texture(1)]], constant float4& p [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge), n(filter::nearest, address::clamp_to_edge);
-    float z = dt.sample(n, in.uv), d = z > 1e-7 ? p.y / z : 1e4, k = (d - p.x) / d; k = sign(k) * max(abs(k) - 0.17, 0.0) / 0.83;
-    return float4(min(t.sample(s, in.uv).rgb, 40.0), clamp(k * p.z, -p.z * 1.3, p.z * 1.3));
+    float z = dt.sample(n, in.uv), d = z > 1e-7 ? p.y / z : 1e4, k = max((d - p.x) / d - 0.17, 0.0) / 0.83;
+    return float4(min(t.sample(s, in.uv).rgb, 40.0), k * p.z);
 }
 fragment float4 lensBlurFS(FOut in [[stage_in]], texture2d<float> t [[texture(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge); float2 px = 1.0 / float2(t.get_width(), t.get_height()); float4 c = t.sample(s, in.uv); float R = abs(c.a);
@@ -841,9 +841,8 @@ fragment float4 lensBlurFS(FOut in [[stage_in]], texture2d<float> t [[texture(0)
     return float4(sum / W, R);
 }
 fragment float4 finalLensFS(FOut in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> t [[texture(0)]], texture2d<float> bl [[texture(1)]], texture2d<float> soft [[texture(2)]]) {
-    constexpr sampler s(filter::linear, address::clamp_to_edge); float2 px = 1.0 / u.screen.xy; float3 c = t.sample(s, in.uv).rgb;
-    float3 n = (t.sample(s, in.uv + px * float2(0.75, 0.25)).rgb + t.sample(s, in.uv - px * float2(0.75, 0.25)).rgb + t.sample(s, in.uv + px * float2(-0.25, 0.75)).rgb + t.sample(s, in.uv - px * float2(-0.25, 0.75)).rgb) * 0.25;
-    float4 d = soft.sample(s, in.uv); c = mix(mix(c, n, 0.45), d.rgb, smoothstep(0.35, 1.5, d.a));
+    constexpr sampler s(filter::linear, address::clamp_to_edge); float3 c = t.sample(s, in.uv).rgb;
+    float4 d = soft.sample(s, in.uv); c = mix(c, d.rgb, smoothstep(0.35, 1.5, d.a));
     c = (c + bl.sample(s, in.uv).rgb * 0.22) * u.params.y; float2 q = in.uv - 0.5; c *= 1.0 - dot(q, q) * 0.52;
     c = aces(c * 1.35); float l = lum(c); c = mix(float3(l), c, 0.95);
     c = select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c < 0.0031308);

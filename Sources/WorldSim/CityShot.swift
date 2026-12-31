@@ -38,7 +38,7 @@ enum CityShot {
         snap.latitude = d("lat", 42)
         snap.longitude = d("lon", 0)
         snap.localSeconds = d("hour", 15) * 3600
-        snap.localDay = Int(d("day", o["season"].flatMap(Int.init).map { [15, 105, 197, 288][$0 & 3] } ?? 197))
+        snap.calendarDay = Int(d("day", o["season"].flatMap(Int.init).map { [15, 105, 197, 288][$0 & 3] } ?? 197))
         snap.temperatureC = d("temp", 18)
         snap.cloudPct = d("cloud", 15)
         if d("rain", 0) > 0 { snap.condition = [.lightRain, .rain, .heavyRain][min(2, max(0, Int(d("rain", 0)) - 1))] }; snap.wealthPerCapita = d("wealth", 2.4)
@@ -78,7 +78,7 @@ enum CityShot {
         if let n = o["bench"].flatMap(Int.init) {      // average cost of a frame once everything has loaded
             r.synchronous = false; var cpu = 0.0, gpu = 0.0
             let pace = Int(d("days", 0))      // days=N: the calendar runs on by N days a frame
-            for _ in 0..<n { let t0 = CACurrentMediaTime(); if pace > 0 { snap.localDay += pace; r.update(layout: layout, snapshot: snap) }; r.draw(in: view); cpu += CACurrentMediaTime() - t0; let w = r.queue.makeCommandBuffer()!; w.commit(); w.waitUntilCompleted(); gpu += r.lastGPUTime }
+            for _ in 0..<n { let t0 = CACurrentMediaTime(); if pace > 0 { snap.calendarDay += pace; r.update(layout: layout, snapshot: snap) }; r.draw(in: view); cpu += CACurrentMediaTime() - t0; let w = r.queue.makeCommandBuffer()!; w.commit(); w.waitUntilCompleted(); gpu += r.lastGPUTime }
             print(String(format: "bench %dx%d cpu %.1f ms gpu %.1f ms", w, h, cpu / Double(n) * 1000, gpu / Double(n) * 1000))
         }
         if let m = o["drag"]?.split(separator: ",").compactMap({ Double($0) }), m.count == 2 {      // drag=dx,dy (with button=right): sends real mouse events through the city view

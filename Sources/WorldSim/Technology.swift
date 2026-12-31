@@ -272,6 +272,14 @@ enum TechTree {
         tech.needsCities <= (n.cityTally ?? 0) && tech.prereqs.allSatisfy { n.researched.indices.contains($0) && n.researched[$0] }
     }
 
+    /// A technology with everything it rests on, right back to the roots of the tree, earliest first.
+    static func chain(to index: Int) -> [Int] {
+        guard technologies.indices.contains(index) else { return [] }
+        var seen: Set<Int> = [index], open = [index]
+        while let i = open.popLast() { for p in technologies[i].prereqs where seen.insert(p).inserted { open.append(p) } }
+        return seen.sorted { (technologies[$0].era, technologies[$0].tier, $0) < (technologies[$1].era, technologies[$1].tier, $1) }
+    }
+
     private static func buildTree() -> [Technology] {
         var out: [Technology] = []
         let perEra = TechCategory.allCases.count * tiersPerCategory

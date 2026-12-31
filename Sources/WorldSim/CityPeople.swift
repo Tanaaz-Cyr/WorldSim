@@ -27,7 +27,7 @@ final class CityAvatar {
     let name: String, female: Bool, height: Float, bones: Int
     let lods: [[[Int]]]
     private(set) var clips: [String: Clip]
-    let skinLuminance: Float
+    let skinLuminance: Float, skinColor: SIMD3<Float>
     let clothLuminance: Float
     let vertices: MTLBuffer, indices: MTLBuffer
     private(set) var palette: MTLBuffer
@@ -43,8 +43,8 @@ final class CityAvatar {
     private static let tailoring = DispatchQueue(label: "worldsim.city.tailor", qos: .userInitiated)
     let body: MTLTexture, bodyN: MTLTexture, head: MTLTexture, headN: MTLTexture, hair: MTLTexture
 
-    init?(name: String, materials: CityMaterials, motions: Bool = false) {
-        let dir = CityMaterials.root.appendingPathComponent("People")
+    init?(name: String, materials: CityMaterials, motions: Bool = false, folder: URL? = nil) {
+        let dir = folder ?? CityMaterials.root.appendingPathComponent("People")
         guard let data = try? Data(contentsOf: dir.appendingPathComponent(name + ".wsp"), options: .mappedIfSafe), data.count > 8,
               data.prefix(4) == Data("WSP1".utf8) else { return nil }
         let n = Int(data.subdata(in: 4..<8).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
@@ -57,6 +57,7 @@ final class CityAvatar {
         guard let v = buffer(0, vb), let i = buffer(vb, ib), let p = buffer(vb + ib, pb) else { return nil }
         device = materials.device; self.name = name; female = h.female; height = h.height; bones = h.bones; lods = h.lods
         clips = Dictionary(uniqueKeysWithValues: h.clips.map { ($0.name, $0) })
+        skinColor = SIMD3(h.skin[0], h.skin[1], h.skin[2])
         skinLuminance = h.skin[0] * 0.2126 + h.skin[1] * 0.7152 + h.skin[2] * 0.0722
         clothLuminance = CityAvatar.look[name]?.clothLum ?? CityAvatar.soldiers[name]?.clothLum ?? 0.12
         vertices = v; indices = i; palette = p

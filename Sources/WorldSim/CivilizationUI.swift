@@ -614,7 +614,7 @@ func noTreasuryText(_ n: Nation) -> String {
     let why = !n.knowsTaxation
         ? ((n.cityTally ?? 0) < 2 ? "With a single city \(n.name) is not yet managed as a state. Once it has a second city its scholars can research Taxation, the first technology of Trade & Economy."
             : "\(n.name) has the cities to be managed as a state, but has not yet researched Taxation, the first technology of Trade & Economy.")
-        : "\(n.name) knows Taxation but is down to a single city, so taxes, upkeep and the treasury rest until it holds two again."
+        : "\(n.name) knows Taxation but holds a single city, so there are no taxes, upkeep or treasury until it holds two."
     return why + " Until then nobody pays taxes, nothing is owed for cities or soldiers, and no public buildings are put up. Warriors arm themselves, villagers clear their own farmland, and settlers found the second city without gold."
 }
 
@@ -1565,6 +1565,7 @@ struct NationDetailsDialog: View {
                                                     .font(.system(size: 9.5, weight: .semibold))
                                                     .foregroundColor(c.isCapital ? Theme.amber : Theme.cyan)
                                                     .frame(width: 14)
+                                                if let l = c.leader { LeaderPortrait(leader: l, size: 26).help("Led by \(l.name)") }
                                                 Text(c.name)
                                                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                                                     .foregroundColor(Theme.text)

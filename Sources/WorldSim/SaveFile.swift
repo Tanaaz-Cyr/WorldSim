@@ -327,8 +327,8 @@ enum SaveFile {
                 w()
                 w("#### Cities of \(n.name)")
                 w()
-                w("| City | Flag | Population | Level | Annual growth | Births / deaths per year | GDP | Happiness | Founded | Founder | Founder share | Captures | Siege | Buildings | Absorbed towns |")
-                w("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+                w("| City | Flag | Population | Level | Annual growth | Births / deaths per year | GDP | Happiness | Founded | Founder | Founder share | Captures | Siege | Buildings | Absorbed towns | Leader |")
+                w("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
                 for (_, c) in myCities {
                     let flags: String = {
                         var fl: [String] = []
@@ -340,7 +340,7 @@ enum SaveFile {
                     }()
                     let founderName = c.founderIndex >= 0 && c.founderIndex < nations.count ? nations[c.founderIndex].name : "—"
                     let br = c.birthRate ?? 0, dr = c.deathRate ?? 0
-                    w("| \(c.name) | \(flags) | \(formatCompactNumber(c.population)) | \(c.level) | \(String(format: "%+.2f", (br - dr) * 100)) %/yr | \(String(format: "%.1f", br * 100)) % / \(String(format: "%.1f", dr * 100)) % | \(formatCompactNumber(c.gdp)) | \(Int(c.happiness.rounded())) % | \(civilYearLabel(elapsedDays: c.foundedDay)) | \(founderName) | \(Int((c.founderShare * 100).rounded())) % | \(c.captureCount) | \(f(c.siegeProgress ?? 0, 1)) | \(c.buildings.isEmpty ? "—" : c.buildings.joined(separator: ", ")) | \(c.absorbedNames?.joined(separator: ", ") ?? "—") |")
+                    w("| \(c.name) | \(flags) | \(formatCompactNumber(c.population)) | \(c.level) | \(String(format: "%+.2f", (br - dr) * 100)) %/yr | \(String(format: "%.1f", br * 100)) % / \(String(format: "%.1f", dr * 100)) % | \(formatCompactNumber(c.gdp)) | \(Int(c.happiness.rounded())) % | \(civilYearLabel(elapsedDays: c.foundedDay)) | \(founderName) | \(Int((c.founderShare * 100).rounded())) % | \(c.captureCount) | \(f(c.siegeProgress ?? 0, 1)) | \(c.buildings.isEmpty ? "—" : c.buildings.joined(separator: ", ")) | \(c.absorbedNames?.joined(separator: ", ") ?? "—") | \(c.leader.map { "\($0.name), overall \($0.traits.score)" } ?? "—") |")
                 }
             }
             w()

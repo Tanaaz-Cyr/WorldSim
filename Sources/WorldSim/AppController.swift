@@ -300,6 +300,7 @@ final class AppController: NSObject, NSWindowDelegate {
         civilization = civ
         r.civilization = civ
         r.sim.civilization = civ
+        civ.onWarStarted = { [weak self] in self?.warStarted() }
         r.selectedCityID = state.selectedCityID
         r.onStats = { [weak self] stats in
             self?.handleStats(stats)
@@ -555,7 +556,7 @@ final class AppController: NSObject, NSWindowDelegate {
 
     /// Makes sure a world's deposit list covers the full resource catalogue and
     /// the current seed-generated density. If any resource type is missing or the
-    /// auto-deposits are from an older, sparser generator, the seed's deposits are
+    /// auto-deposits are from an older generator, the seed's deposits are
     /// regenerated and merged with any hand-placed deposits the player added.
     private func ensureResourceCatalog(_ deposits: [ResourceDeposit], seed: UInt64, terrain: TerrainData) -> [ResourceDeposit] {
         let general = ResourceType.depositableTypes
@@ -563,10 +564,15 @@ final class AppController: NSObject, NSWindowDelegate {
         let autoCount = deposits.filter { $0.auto ?? false }.count
         let expected = ResourceGenerator.depositCount(terrain: terrain)
         let onlyDepositable = deposits.allSatisfy { $0.type.isDepositable }
-        if !deposits.isEmpty && onlyDepositable && general.allSatisfy({ present.contains($0) }) && autoCount >= max(1, expected - 2) {
+        if !deposits.isEmpty && onlyDepositable && general.allSatisfy({ present.contains($0) }) && autoCount >= max(1, expected - 2),
+           deposits.allSatisfy({ !($0.auto ?? false) || $0.survey == ResourceGenerator.survey }) {
             return deposits
         }
-        let generated = ResourceGenerator.generate(seed: seed, terrain: terrain)
+        var generated = ResourceGenerator.generate(seed: seed, terrain: terrain)
+        // What a world has already mined stays mined: each type keeps the share it had left.
+        var held: [ResourceType: (left: Double, full: Double)] = [:]
+        for d in deposits where d.auto ?? false { let h = held[d.type] ?? (0, 0); held[d.type] = (h.left + d.remainingUnits, h.full + d.initialUnits) }
+        for i in generated.indices { if let h = held[generated[i].type], h.full > 0 { generated[i].remaining = generated[i].initialUnits * h.left / h.full } }
         let manual = deposits.filter { !($0.auto ?? false) && $0.type.isDepositable }
         var seen = Set<String>()
         var merged: [ResourceDeposit] = []
@@ -918,6 +924,12 @@ final class AppController: NSObject, NSWindowDelegate {
         }
     }
 
+    func selectCityLeader(cityID: UUID, candidateID: UUID) {
+        guard civilization?.selectLeader(cityID: cityID, candidateID: candidateID) == true else { return }
+        syncCivilizationUI(force: true)
+        saveSession()
+    }
+
     // MARK: City map popup window
 
     private func cityMapWindowIfNeeded() -> NSWindow {
@@ -1233,11 +1245,13 @@ final class AppController: NSObject, NSWindowDelegate {
     }
 
     /// Gives a technology to a nation for free (from the grant picker, the
-    /// research tree's right-click menu or a resource node's Gift menu).
+    /// research tree's right-click menu or a resource node's Gift menu). A double-click
+    /// in the research tree gives everything it rests on as well.
     @discardableResult
-    func giftTechnology(to nationID: UUID, techIndex: Int) -> Bool {
+    func giftTechnology(to nationID: UUID, techIndex: Int, withPrerequisites: Bool = false) -> Bool {
         guard let civ = civilization else { return false }
-        let result = civ.grantTechnology(nationID: nationID, techIndex: techIndex)
+        let result = withPrerequisites ? civ.grantChain(nationID: nationID, techIndex: techIndex)
+            : civ.grantTechnology(nationID: nationID, techIndex: techIndex)
         let msg: String
         var ok = true
         switch result {
@@ -2770,6 +2784,17 @@ final class AppController: NSObject, NSWindowDelegate {
 
     func pauseChanged() {
         renderer.paused = state.paused
+    }
+
+    /// A war has just broken out: stop the clock if the player asked for that in the Wars tab.
+    private func warStarted() {
+        guard state.pauseOnWar else { return }
+        // Replies still awaited from AI rulers must not set the clock going again.
+        if aiActiveRequests > 0 { aiWasPausedBeforeRequest = true }
+        if !state.paused { state.paused = true }
+        pauseChanged()
+        // List the new war at once, after the step that started it is complete.
+        DispatchQueue.main.async { [weak self] in self?.syncCivilizationUI(force: true) }
     }
 
     func speedChanged() {

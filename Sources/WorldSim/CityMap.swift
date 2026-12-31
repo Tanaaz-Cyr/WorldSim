@@ -10,6 +10,16 @@ enum CitySeason: Int, CaseIterable {
     case spring = 1
     case summer = 2
     case autumn = 3
+
+    /// The season on a day of the year (0 = 1 January) in the hemisphere of `latitude`. The city,
+    /// the battlefield and the clock bar all read it from here.
+    static func on(dayOfYear: Double, latitude: Double) -> CitySeason {
+        let shifted = (dayOfYear + (latitude >= 0 ? 0 : 182.5)).truncatingRemainder(dividingBy: 365)
+        let day = shifted < 0 ? shifted + 365 : shifted
+        return day < 59 ? .winter : day < 151 ? .spring : day < 243 ? .summer : day < 334 ? .autumn : .winter
+    }
+
+    var name: String { ["Winter", "Spring", "Summer", "Autumn"][rawValue] }
 }
 
 /// A mountain peak visible beside a city, derived from the terrain cells around

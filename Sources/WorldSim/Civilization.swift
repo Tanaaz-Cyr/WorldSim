@@ -819,6 +819,11 @@ struct City: Codable, Identifiable {
     var mapSeed: UInt64? = nil
     var mapSize: Int? = nil
     var mapFoundingEra: Int? = nil
+    /// Who leads the city, and the ten people who could (see CityLeader.swift).
+    var leader: CityLeader? = nil
+    var leaderCandidates: [CityLeader]? = nil
+    /// People put forward so far: seeds the next one.
+    var leaderSerial: Int? = nil
 
     init(name: String, cellIndex: Int, lat: Double, lon: Double, ownerIndex: Int, founderIndex: Int, isCapital: Bool, population: Double, foundedDay: Double) {
         self.name = name
@@ -1032,6 +1037,8 @@ final class CivilizationSimulation {
     private(set) var nations: [Nation] = []
     private(set) var cities: [City] = []
     private(set) var wars: [CivWar] = []
+    /// Called the moment any war breaks out.
+    var onWarStarted: (() -> Void)?
     /// History of finished wars (newest last), shown in the Wars tab.
     private(set) var warHistory: [CivWarRecord] = []
     private(set) var tradeLinks: [CivTradeLink] = []
@@ -1354,6 +1361,7 @@ final class CivilizationSimulation {
         // Borders only exist around cities: immediately give back any old
         // far-flung territory that lies outside every city's reach.
         enforceCityBounds()
+        updateLeaders()      // saves from before cities had leaders
         lastCityBoundsDay = elapsedDays
         for i in nations.indices where nations[i].isFounded {
             refreshNationFacilities(index: i)
@@ -1642,6 +1650,7 @@ final class CivilizationSimulation {
         capital.gdp = cityGDP(pop: pop, nation: n)
         capital.crimeRate = cityCrimeRate(capital, n)
         cities.append(capital)
+        defer { updateLeaders() }
         n.capitalCityID = capital.id
         n.citiesFounded = 1
         n.population = pop
@@ -1778,6 +1787,37 @@ final class CivilizationSimulation {
         }
         let missing = TechTree.missing(for: tech, n)
         return .grantedPending("\(tech.name) granted to \(n.name) — it will activate automatically once its prerequisites are known (" + missing.prefix(3).joined(separator: ", ") + (missing.count > 3 ? "…" : "") + ").")
+    }
+
+    /// Gives a nation a technology together with every technology it rests on, all known at once.
+    /// Taxation may be among them: a people of one city then knows it, but still has no treasury
+    /// until it holds a second (`Nation.hasTreasury`).
+    func grantChain(nationID: UUID, techIndex: Int) -> GrantResult {
+        guard let idx = nations.firstIndex(where: { $0.id == nationID }), nations[idx].isFounded, nations[idx].isAlive else {
+            return .message("Select a living nation first.")
+        }
+        guard let tech = TechTree.tech(techIndex) else { return .message("Unknown technology.") }
+        if nations[idx].researched[techIndex] { return .message("\(tech.name) is already known.") }
+        var n = nations[idx]
+        let new = TechTree.chain(to: techIndex).filter { !n.researched[$0] }
+        for i in new {
+            let t = TechTree.technologies[i]
+            n.researched[i] = true
+            n.invested[i] = Float(t.cost)
+            n.researchedCount += 1
+            n.bonuses.add(t.effects)
+            if t.category == .agriculture { n.agriTech += 1 }
+            n.era = max(n.era, t.era)
+        }
+        n.gifted = n.gifted?.filter { !n.researched[$0] }
+        if let c = n.currentTech, n.researched[c] { n.currentTech = nil }
+        activateGiftedTechnologies(&n)      // earlier gifts that were waiting for one of these
+        if n.currentTech == nil { n.currentTech = autoPickAvailable(&n) }
+        n.shippingLevel = Self.shippingLevel(forResearched: n.researched)
+        nations[idx] = n
+        revision += 1
+        let before = new.count - 1
+        return .grantedActive("\(tech.name) granted to \(n.name)" + (before == 0 ? "" : " with the \(before) \(before == 1 ? "technology" : "technologies") it rests on") + " — active immediately.")
     }
 
     /// Base research output (RP/day) of a founding-sized people of 300 with oral
@@ -3803,7 +3843,7 @@ final class CivilizationSimulation {
         let hasLiving = nations.contains { $0.isFounded && $0.isAlive }
         guard hasLiving else { return }
         countCities()
-        defer { countCities() }
+        defer { countCities(); updateLeaders() }
         advanceContinuous(dtDays: dtDays, weather: w)
         pendingSpatialDays += dtDays
         // Spatial work normally runs in 0.125-day chunks. Very large steps (year
@@ -3817,6 +3857,28 @@ final class CivilizationSimulation {
             loops += 1
             spatialUpdate(dtDays: step, weather: w)
         }
+    }
+
+    /// Leaders grow old and die; the best of the candidates takes over at once.
+    private func updateLeaders() {
+        var pictured: [String: Int]?
+        for ci in cities.indices {
+            let owner = cities[ci].ownerIndex, era = nations.indices.contains(owner) ? nations[owner].era : 0
+            guard CityLeadership.needsAttention(cities[ci], day: elapsedDays, era: era) else { continue }
+            if pictured == nil { pictured = [:]; for c in cities { if let l = c.leader { pictured![l.portrait, default: 0] += 1 } } }
+            let before = cities[ci].leader?.portrait, cell = cities[ci].cellIndex, biome = weather.flatMap { $0.biome.indices.contains(cell) ? Biome(rawValue: $0.biome[cell]) : nil } ?? .grassland
+            CityLeadership.attend(&cities[ci], day: elapsedDays, era: era, biome: biome, pictured: pictured!)
+            if let now = cities[ci].leader?.portrait, now != before { pictured![now, default: 0] += 1; if let b = before { pictured![b, default: 1] -= 1 } }
+            revision += 1
+        }
+    }
+
+    /// The player hands a city to one of its candidates. The former leader joins the candidates in turn.
+    @discardableResult
+    func selectLeader(cityID: UUID, candidateID: UUID) -> Bool {
+        guard let ci = cityIndex(id: cityID), CityLeadership.appoint(candidateID, in: &cities[ci], day: elapsedDays) else { return false }
+        updateLeaders(); revision += 1
+        return true
     }
 
     private func countCities() {
@@ -6567,6 +6629,7 @@ final class CivilizationSimulation {
         let lo = min(attacker, defender), hi = max(attacker, defender)
         tradeLinks.removeAll { $0.a == lo && $0.b == hi }
         revision += 1
+        onWarStarted?()
     }
 
     /// Living, founded nations that share a land border with a nation.

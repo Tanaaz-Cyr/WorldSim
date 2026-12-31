@@ -374,6 +374,10 @@ final class AppState: ObservableObject {
 
     // Controls.
     @Published var paused: Bool = false
+    /// Checkbox in the Wars tab: stop the clock whenever a war breaks out. Remembered between launches.
+    @Published var pauseOnWar: Bool = UserDefaults.standard.bool(forKey: "pauseOnWar") {
+        didSet { UserDefaults.standard.set(pauseOnWar, forKey: "pauseOnWar") }
+    }
     @Published var speedIndex: Int = 0
     @Published var dayPerSecond: Bool = false
     @Published var weekPerSecond: Bool = false
@@ -449,7 +453,9 @@ final class AppState: ObservableObject {
     @Published var cityDetailsID: UUID? = nil
     /// The city whose map popup window is open, and its saved (seed-determined)
     /// layout. The layout is generated once per city and stays fixed.
-    @Published var cityMapCityID: UUID? = nil
+    @Published var cityMapCityID: UUID? = nil { didSet { if cityMapCityID != oldValue { choosingLeader = false } } }
+    /// The list of candidates is open in the city window.
+    @Published var choosingLeader = false
     @Published var cityMapLayout: CityMapLayout? = nil
     /// Live weather, local time and sun elevation at the open city, refreshed with
     /// the simulation so the 3D city is lit by its own sky.
@@ -882,6 +888,16 @@ final class AppState: ObservableObject {
     /// Gives a technology to a nation for free (research tree right-click "Gift Research").
     func giftTechnology(to nationID: UUID, techIndex: Int) {
         controller?.giftTechnology(to: nationID, techIndex: techIndex)
+    }
+
+    /// Hands a city to one of its ten candidates.
+    func selectCityLeader(cityID: UUID, candidateID: UUID) {
+        controller?.selectCityLeader(cityID: cityID, candidateID: candidateID)
+    }
+
+    /// Gives a technology and everything it rests on (double-click in the research tree).
+    func giftTechnologyChain(to nationID: UUID, techIndex: Int) {
+        controller?.giftTechnology(to: nationID, techIndex: techIndex, withPrerequisites: true)
     }
 
     func setGrantEraFilter(_ era: Int) {

@@ -22,6 +22,11 @@ if [ -d "Resources/City" ]; then
   cp -R "Resources/City/." "$APP/Contents/Resources/City/"
 fi
 
+if [ -d "Resources/Portraits" ]; then
+  mkdir -p "$APP/Contents/Resources/Portraits"
+  cp -R "Resources/Portraits/." "$APP/Contents/Resources/Portraits/"
+fi
+
 # Ad-hoc signature so Finder / Gatekeeper launch it cleanly on this Mac.
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 

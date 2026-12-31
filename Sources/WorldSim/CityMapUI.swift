@@ -30,7 +30,8 @@ struct CityMapSnapshot {
     var latitude: Double
     var longitude: Double
     var localSeconds: Double
-    var localDay: Int
+    /// Day of the year, 1 = 1 January. The world itself begins on `WeatherSimulation.startDayOfYear`.
+    var calendarDay: Int
     var cloudPct: Double
     var precipMM: Double
     var temperatureC: Double
@@ -44,14 +45,17 @@ struct CityMapSnapshot {
                         progress: development - floor(development), development: development, foundingEra: 0,
                         isCapital: true, ownerColor: Theme.cyan, carsAllowed: development >= 9.45, orderliness: 0.8,
                         tradeLevel: 0.7, season: .summer, seasonStrength: 0.5, latitude: 42, longitude: 0, localSeconds: 54000,
-                        localDay: 180, cloudPct: 15, precipMM: 0, temperatureC: 18, condition: .clear,
+                        calendarDay: 180, cloudPct: 15, precipMM: 0, temperatureC: 18, condition: .clear,
                         solarElevationDeg: 45)
     }
 }
 
 extension CityMapSnapshot {
     /// Days of the farming year, counted as in the northern hemisphere.
-    var growDay: Double { Double(localDay - 1) + localSeconds / 86400 + (latitude >= 0 ? 0 : 182.5) }
+    var growDay: Double { Double(calendarDay - 1) + localSeconds / 86400 + (latitude >= 0 ? 0 : 182.5) }
+
+    /// The region's day count starts at 1 when the world begins; this turns it into a day of the year.
+    static func calendarDay(_ r: RegionInfo?) -> Int { (r?.localDay ?? 1) + Int(WeatherSimulation.startDayOfYear) }
 
     init(city c: City, nation n: Nation?, region r: RegionInfo?) {
         population = c.population
@@ -79,14 +83,8 @@ extension CityMapSnapshot {
         latitude = r?.lat ?? c.lat
         longitude = r?.lon ?? c.lon
         localSeconds = r?.localSeconds ?? 43200
-        localDay = r?.localDay ?? 1
-        let doy = Double((((localDay - 1) % 365 + 365) % 365)) + localSeconds / 86400.0
-        let sd = (doy + (latitude >= 0 ? 0.0 : 182.5)).truncatingRemainder(dividingBy: 365.0)
-        if sd < 59 { season = .winter }
-        else if sd < 151 { season = .spring }
-        else if sd < 243 { season = .summer }
-        else if sd < 334 { season = .autumn }
-        else { season = .winter }
+        calendarDay = Self.calendarDay(r)
+        season = CitySeason.on(dayOfYear: Double(calendarDay - 1) + localSeconds / 86400, latitude: latitude)
         seasonStrength = Float(clampd((abs(latitude) - 8.0) / 55.0, 0.12, 1.0))
         cloudPct = r?.cloudPct ?? 20
         precipMM = r?.precipMM ?? 0
@@ -232,6 +230,7 @@ struct CityMapWindowView: View {
                     HStack(alignment: .center, spacing: 10) {
                         Circle().fill(ownerColor).frame(width: 16, height: 16)
                             .overlay(Circle().strokeBorder(Color.white.opacity(0.6), lineWidth: 1))
+                        if let l = c.leader { LeaderPortrait(leader: l, size: 44).help("\(l.name) leads \(c.name)") }
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 7) {
                                 Text(c.name)
@@ -325,6 +324,7 @@ struct CityMapWindowView: View {
                         ScrollView(.vertical, showsIndicators: true) {
                             VStack(alignment: .leading, spacing: 9) {
                                 CityConditionsCard(lat: c.lat, lon: c.lon, snapshot: snap, region: app.cityMapRegion)
+                                if let l = c.leader { CityLeaderCard(leader: l, day: app.civilDays) { app.choosingLeader = true } }
                                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                                     CivStatTile(label: "Population", value: formatCompactNumber(c.population), sub: "level \(c.level) · \(formatAnnualGrowth((c.birthRate ?? 0) - (c.deathRate ?? 0)))")
                                     CivStatTile(label: "Crime rate", value: "\(Int((crime * 100).rounded()))%", sub: crimeT.0, tint: crimeT.1)
@@ -614,6 +614,10 @@ struct CityMapWindowView: View {
             VStack(spacing: 0) {
                 WindowDragHandle().frame(height: 34)
                 Spacer(minLength: 0)
+            }
+
+            if app.choosingLeader, let id = app.cityMapCityID, let c = app.cities.first(where: { $0.id == id }) {
+                LeaderChooser(city: c, day: app.civilDays, pick: { app.selectCityLeader(cityID: id, candidateID: $0.id); app.choosingLeader = false }, close: { app.choosingLeader = false })
             }
         }
         .preferredColorScheme(.dark)

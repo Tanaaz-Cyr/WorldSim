@@ -200,7 +200,7 @@ struct ResearchTreeNodeView: View {
         switch state {
         case .known: parts.append("Known")
         case .current: parts.append("Currently being researched")
-        case .available: parts.append("Available — click to direct scholars here; double-click to gift this research to the nation")
+        case .available: parts.append("Available — click to direct scholars here")
         case .granted: parts.append("Granted for free — unlocks once its prerequisites are known")
         case .locked: parts.append(tech.needsCities > (nation.cityTally ?? 0) ? "Locked — a nation of one city is not managed as a state yet; it needs a second city first" : "Locked — research its prerequisites first")
         }
@@ -211,6 +211,7 @@ struct ResearchTreeNodeView: View {
         if let o = tech.opens { parts.append(o) }
         let eff = tech.effects.summary()
         if !eff.isEmpty { parts.append(eff) }
+        if state != .known { parts.append("Double-click to gift it to the nation with every technology it rests on") }
         parts.append("Right-click for more actions")
         return parts.joined(separator: "\n")
     }
@@ -332,7 +333,7 @@ struct ResearchTreeDialog: View {
                                 .font(.system(size: 8, weight: .bold, design: .rounded))
                                 .tracking(1.2)
                                 .foregroundColor(Theme.faint)
-                            Text("Time runs left to right through 14 eras; each row is one discipline. Lines join every technology to the prerequisites it needs. Click any node once to select it to research first and slide along the tree to it; double-click any node to gift that research to this nation for free; right-click for more actions. Known technologies are green, your current project amber, available ones cyan, granted ones violet.")
+                            Text("Time runs left to right through 14 eras; each row is one discipline. Lines join every technology to the prerequisites it needs. Click any node once to select it to research first and slide along the tree to it; double-click any node to give it to this nation for free together with every technology it rests on; right-click for more actions. Known technologies are green, your current project amber, available ones cyan, granted ones violet.")
                                 .font(.system(size: 8.6, weight: .medium))
                                 .foregroundColor(Theme.faint)
                                 .lineSpacing(1.1)
@@ -420,8 +421,8 @@ struct ResearchTreeDialog: View {
                                         slide(toColumn: RTMetrics.col(of: tech))
                                     },
                                     doubleAction: {
-                                        guard state != .known && state != .granted else { return }
-                                        app.giftTechnology(to: nation.id, techIndex: tech.index)
+                                        guard state != .known else { return }
+                                        app.giftTechnologyChain(to: nation.id, techIndex: tech.index)
                                         app.researchFocusIndex = tech.index
                                     },
                                     onHover: { inside in

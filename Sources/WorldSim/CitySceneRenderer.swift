@@ -40,7 +40,7 @@ private struct CityLighting {
         var L = CityLighting()
         func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a + (b - a) * t }
         // Sun position: latitude + local solar time + season declination.
-        let latR = Float(snap.latitude) * Float.pi / 180, doy = Float(((snap.localDay - 1) % 365 + 365) % 365)
+        let latR = Float(snap.latitude) * Float.pi / 180, doy = Float(((snap.calendarDay - 1) % 365 + 365) % 365)
         let decl = Float(23.44) * Float.pi / 180 * sinf(2 * Float.pi * (doy - 80) / 365), ha = Float(snap.localSeconds / 86400.0 - 0.5) * 2 * Float.pi
         let e = sinf(latR) * sinf(decl) + cosf(latR) * cosf(decl) * cosf(ha)
         let dir = simd_normalize(SIMD3(-cosf(decl) * sinf(ha), e, -(cosf(latR) * sinf(decl) - sinf(latR) * cosf(decl) * cosf(ha))))
@@ -458,7 +458,7 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
         var src = hdr; for (i, b) in targets.bloom.enumerated() { full("down", pass(b), [src], SIMD4(i == 0 ? 1 : 0, u.params.y, 0, 0)); src = b }
         for i in stride(from: targets.bloom.count - 1, to: 0, by: -1) { full("up", pass(targets.bloom[i - 1], load: .load), [targets.bloom[i]], .zero) }
         guard let drawable = view.currentDrawable else { cmd.commit(); return }
-        if battle != nil, let lens = targets.lens, let soft = targets.soft {      // focused on what the camera looks at; the closer, the shallower
+        if battle != nil, let lens = targets.lens, let soft = targets.soft {      // only what lies well beyond the point looked at goes soft
             let f = simd_distance(eye, target), k = Float(H) * 0.5 * (0.0105 - 0.0050 * citySS(0.3, 2.6, f)) * (debug["lens"].flatMap(Float.init) ?? 1)
             full("lensDown", pass(lens), [hdr, half], SIMD4(f, near, k, 0)); full("lensBlur", pass(soft), [lens], .zero); full("finalLens", pass(drawable.texture), [hdr, targets.bloom[0], soft])
         } else { full("final", pass(drawable.texture), [hdr, targets.bloom[0]]) }

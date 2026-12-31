@@ -90,9 +90,11 @@ over territory, resources and ambition.
   minerals (quarry stone, salt, sulfur, gems, limestone, gypsum, clay, phosphate, potash, marble,
   granite, slate, graphite) and timber (wood/forest). Iron ore, coal, building stone, wood and
   aluminium dominate, base metals are moderate, and gold, silver, platinum, gems, uranium and
-  thorium are rare. Each type is placed where it belongs on the land — wood in forests, coal and
-  oil/gas in lowlands and warm drylands, ores, gold and gems in mountains and uplands, bauxite in
-  the wet tropics, salt, gypsum and sulfur in deserts, and so on. **Farmed crops and fibres
+  thorium are rare. They lie as on Earth, in a **few great provinces each** and not
+  sprinkled evenly: copper, silver and sulfur along coastal mountain belts, tin, tungsten, lead and
+  zinc in inland ranges, iron, platinum, chromium, manganese and gems in ancient shields, oil, gas
+  and coal in the basins beside the ranges, bauxite in the wet tropics, potash, salt and gypsum in
+  dry basins, while stone, limestone, clay and timber are common wherever their ground is. **Farmed crops and fibres
   (wheat, rice, cotton, wool, rubber, spices, silk, coffee, sugar) and fish are no longer in the
   general pool** — they are not seeded or placed as deposits; they are daily outputs of farming
   research and fishing activity (see below). The Resources list shows the count of each
@@ -240,7 +242,8 @@ over territory, resources and ambition.
   tabbed: **Pinned Places**, **Dialogs**, **Wars** and **War Like**. **Wars** lists every
   ongoing war and the history of all finished wars — who fought, who won (or stalemate), the
   cause, dates and duration, and what each party gained or lost (regions and cities taken/lost,
-  battle deaths, collapse and the peace or collapse reason). **War Like** lists near-war crises:
+  battle deaths, collapse and the peace or collapse reason). Its checkbox **Pause the game when a war
+  starts** stops the clock whenever any war breaks out, and is remembered between launches. **War Like** lists near-war crises:
   an aggressive ruler threatens a land neighbour with war, and the target nation's ruler
   answers with an **argument**, a **deal** (a trade agreement or tribute gold) or **defiance**
   (resolved by deterministic local rules — no extra AI call, shown as model `Automatic`).
@@ -352,6 +355,15 @@ over territory, resources and ambition.
   crop basket, buildings and conquest history beside it. Clicking a city also moves the selection
   pin and the **Selected Region** selector to that city, so its weather condition, biome,
   temperature, wind, humidity, precipitation and **altitude** are shown there.
+- **Every city has a leader** (`CityLeader.swift`) — a man or woman with a name, an age, a portrait and
+  eight traits (hard-working, intelligence, discipline, creativity, strength, cooperation, courage,
+  honesty) scored 0–100. The best of the city's candidates leads for life; on their death the best
+  candidate of that day takes over. **Choose another leader** in the city window lists ten
+  candidates with portraits and traits; whoever is chosen leads until they die, and the former
+  leader joins the list. Portraits also show in the nation sheet's city list. The 1,960 portraits
+  in `Resources/Portraits` (14 ages × 5 regions × 14 women and 14 men) are rendered from the same scans as
+  the citizens by `PortraitStudio.swift` (`WorldSim --portraits people=<folder> out=<folder>`).
+  Leaders are saved with the world; the traits do not affect how a city performs.
 - **Real cities, not grids or circles** — each city's street web is generated from its own seed,
   founding size and founding era and saved with the city. Its footprint is an organic, lopsided,
   elongated or lobed outline (random low-frequency harmonics with odd terms, no mirror symmetry),
@@ -521,8 +533,8 @@ over territory, resources and ambition.
   it. Peak height and snow cap scale with elevation, season and latitude; permanent alpine peaks
   keep a snow cap all year.
 - **Seasons per city (latitude, hemisphere and weather)** — `CityMapSnapshot` derives the city's
-  current season from its local day and latitude (winter/spring/summer/autumn, reversed in the
-  southern hemisphere) and a seasonal strength from its latitude (weak near the equator, strong at
+  current season from the day of the year and latitude (winter/spring/summer/autumn, reversed in the
+  southern hemisphere; the world begins on day 150, and the clock bar uses the same rule) and a seasonal strength from its latitude (weak near the equator, strong at
   high latitudes). Spring gives fresh light-green growth, blossom clusters and greener ground;
   summer deepens foliage and grass; autumn turns deciduous crowns orange/red/gold and the ground
   warm/rust; winter drops leaves from temperate broadleaf/acacia trees, turns remaining foliage
@@ -651,6 +663,7 @@ source string, so the same code works from `swift run` and inside the `.app`.
 | Turn AI decision-making on / off | **Off** / **AI · Ollama** buttons in the AI panel | — |
 | Ask the AI for decisions now | **Ask AI now** in the AI panel | — |
 | Give a nation a free technology | Nation sheet → `Grant Technology…` → click a technology | — |
+| Give a technology and all its prerequisites | Double-click it in the Research Tree | — |
 | Pick a technology | Click any glowing blue card in the Research Tree | — |
 | Change layer | **Display Layer** chips | `1` `2` `3` `4` `5` |
 | Close a dialog | × button, or `Cancel` in the founding dialog | `Esc` |
@@ -704,14 +717,15 @@ those relative shares by the largest-remainder method (using their computed sum 
 and every type gets at least one deposit so all 38 exist on every world. **Farmed outputs
 (wheat, rice, cotton, wool, rubber, spices, silk, coffee, sugar) and fish are excluded** from the
 pool entirely — they are never seeded, listed or placed as deposits; they are produced daily by
-farming and fishing (see *Resources, farming and mining* below). Placement is weighted by terrain
-so the distribution also looks like Earth: wood in temperate, boreal and rainforest biomes; coal,
-peat, oil shale, tar sands, oil and natural gas in lowlands and warm drylands; iron, copper, tin,
-gold, silver, platinum, gems, zinc, cobalt, tungsten, titanium, chromium, manganese and rare
-earths mostly in uplands and alpine country; aluminium in savanna and rainforest; salt, gypsum,
-potash and sulfur in deserts and dry uplands; limestone, clay, phosphate and marble on sedimentary
-ground; nickel, uranium and thorium in cold or upland regions; quarry stone and granite anywhere
-on ice-free land. No deposits are placed on ocean, sea ice or the polar ice sheets. The seeded
+farming and fishing (see *Resources, farming and mining* below). `ResourceGeology.swift`
+reads the land of the world as a geologist would — mountain belts (volcanic near a coast, folded
+inland), ancient shields, sedimentary basins with the forelands of the ranges and the continental
+margins, plus aridity, tropical rain, bogs and rivers — and each group of resources picks its
+provinces in the ground where it forms, well apart from each other. The first province holds the
+most, a few per cent is scattered thinly, and deposits are richest at the heart of a province:
+about half of the oil and three quarters of the platinum lie within 1,500 km of one spot, so
+some nations are rich in what others must trade or fight for. The total amount in the ground is the same
+as with the earlier even spread. No deposits are placed on ocean, sea ice or the polar ice sheets. The seeded
 deposits are marked `auto` and drawn smaller (×0.40) and a little gentler than hand-placed ones so
 the world's resource map stays readable. The eye button in the **Resources** tab header (beside
 the world total) shows or hides all resource deposits on the globe — deposits are hidden while the
@@ -758,8 +772,9 @@ anchors the quad just above the cloud shell; the fragment shader adds a concentr
 and, while placing, an animated targeting ring. Depth testing against the globe hides deposits on
 the far side while allowing them to remain legible over clouds. Resources are kept per world seed
 in the session, so switching to another seed/world and returning restores that world's deposits;
-a save from before seeded resources — or from before the catalogue grew to 48 types — receives
-its seed's regenerated distribution when it is loaded, with hand-placed deposits kept alongside.
+a save from before seeded resources, or with an earlier edition of the distribution
+(`ResourceDeposit.survey`), is laid out anew when it is loaded: hand-placed deposits stay, and each
+type keeps the share that had not been mined yet.
 
 ## Nations and civilisation
 
@@ -1097,7 +1112,7 @@ scrolls horizontally with the mouse wheel or trackpad (vertical scrolling and ho
 both move it through the eras), with Shift-wheel / horizontal swipe, and with the draggable
 horizontal scrollbar under the tree; only the columns in view are rendered and clickable.
 
-**Clicking** a node once selects it to be researched first (the current research); **double-clicking** a node gifts that research to the selected nation for free. Right-clicking any node opens a context menu: **Set as Current Research** redirects research to it, and **Gift Research to <Nation>** gives that technology to the nation for free (it activates at once if its prerequisites are known, otherwise it waits as a granted technology and activates when they are complete). Clicking an available node redirects research to it (the current research strip at the top shows
+**Clicking** a node once selects it to be researched first (the current research); **double-clicking** a node gives it to the selected nation for free together with every technology it rests on, back to the roots of the tree, all known at once (`TechTree.chain`, `grantChain`); if Taxation is among them, a nation of one city still has no treasury until it holds a second. Right-clicking any node opens a context menu: **Set as Current Research** redirects research to it, and **Gift Research to <Nation>** gives that technology to the nation for free (it activates at once if its prerequisites are known, otherwise it waits as a granted technology and activates when they are complete). Clicking an available node redirects research to it (the current research strip at the top shows
 the project, progress in RP and output per day); clicking a locked node explains the missing
 prerequisite in the footer. **Grant Technology…** (the free-technology picker) keeps its searchable
 era-filtered card list. When a project completes, all its bonuses apply immediately (farm,
@@ -2181,9 +2196,12 @@ Sources/WorldSim/
   CityFashion.swift            What men, women and children wear in each age and climate
   CityUmbrella.swift           Umbrellas of each age, who owns one, and the raised arm that holds it
   CitySceneRenderer.swift      City Metal renderer, sun/weather lighting, shadow map, orbit/zoom view, window drag handle
+  CityLeader.swift             City leaders: traits, candidates, succession, portraits and the views that show them
+  PortraitStudio.swift         Developer tool: renders the leaders' portraits (`--portraits`)
   CityMapUI.swift              3D city window content: live header, city view, era/waterfront/people/origin/history details
   SaveFile.swift               Markdown save files: readable game record + compressed worldsim-state block
   Resources.swift              Resource types, categories, colours, glow and deposit model
+  ResourceGeology.swift        Geology of a world, and the provinces where each resource lies
   ResourceIcons.swift          Procedural CoreGraphics icon atlas (metals, crystals, oil, trees, ...)
   UI.swift                     SwiftUI HUD (panels, sliders, seed field, pinned places, resources, nations, dock)
   Renderer.swift               Metal pipelines, textures, resource and city billboards, per-frame submission
@@ -2196,6 +2214,7 @@ Sources/WorldSim/
   Noise.swift                  Simplex noise, RNG and math helpers
 Resources/
   Info.plist, AppIcon.icns     Bundle metadata and icon
+  Portraits/                   Portraits of city leaders by age, region and sex
 scripts/
   build_app.sh                 Builds dist/WorldSim.app
   make_icon.swift              Regenerates the icon artwork
