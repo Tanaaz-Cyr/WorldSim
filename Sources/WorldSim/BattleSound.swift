@@ -31,7 +31,7 @@ final class BattleSoundscape {
             slow = 0.25; beds = []; struct Mass { var c = V.zero, w: Float = 0, n: Float = 0; mutating func add(_ p: V, _ o: V) { let k = 1 / (simd_distance_squared(p, o) + 250); c += p * k; w += k; n += 1 }; var at: V { w > 0 ? c / w : c } }
             var march = [Mass(), Mass()], gallop = Mass(), melee = Mass(), roar = [Mass(), Mass()], guns = Mass()
             for f in sim.fighters where f.alive { let t = sim.armies[f.side][f.troop], p = ground(f.pos), q = sim.squads[f.squad], v = simd_length(f.vel)
-                if t.body == .foot { if v > 0.6 { march[f.side].add(p, here) }; if q.mode == .charge || q.mode == .cheer { roar[f.side].add(p, here) } } else if t.body == .rider || t.body == .chariot, v > 1.5 { gallop.add(p, here) }
+                if t.body == .foot { if v > 0.6 { march[f.side].add(p, here) }; if f.heart == .fights, q.mode == .charge || q.mode == .cheer { roar[f.side].add(p, here) } } else if t.body == .rider || t.body == .chariot, v > 1.5 { gallop.add(p, here) }
                 if f.attack >= 0, t.shot == .none { melee.add(p, here) }; if [.bullet, .burst].contains(t.shot), q.mode == .hold { guns.add(p, here) } }
             func bed(_ id: String, _ s: String, _ m: Mass, _ full: Float, _ g: Float, _ near: Float, rate: Float = 1) { if m.n >= 2 { beds.append(Bed(id: id, sound: s, at: m.at, gain: g * min(1, sqrtf(m.n / full)), rate: rate, near: near)) } }
             for k in 0..<2 { bed("march\(k)", "march", march[k], 60, 0.42, 16, rate: k == 0 ? 1 : 0.94); bed("roar\(k)", "roar", roar[k], 70, 0.42, 26, rate: k == 0 ? 1 : 0.95) }; bed("gallop", "gallop", gallop, 16, 0.55, 18)

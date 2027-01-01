@@ -46,7 +46,10 @@ enum CityLeadership {
     private static func available(_ p: CityLeader, _ day: Double, _ era: Int) -> Bool { day < p.diesDay && day - p.bornDay < retires * year && abs(p.era - era) < 2 }
 
     static func needsAttention(_ c: City, day: Double, era: Int) -> Bool {
-        guard c.leadersByAge == true, let l = c.leader, day < l.diesDay, let list = c.leaderCandidates, list.count == candidates else { return true }
+        c.leadersByAge != true || needsAttention(c.leader, c.leaderCandidates, day: day, era: era)
+    }
+    static func needsAttention(_ leader: CityLeader?, _ list: [CityLeader]?, day: Double, era: Int) -> Bool {
+        guard let l = leader, day < l.diesDay, let list, list.count == candidates else { return true }
         return !list.allSatisfy { available($0, day, era) }
     }
 
@@ -246,21 +249,21 @@ struct CityLeaderCard: View {
 
 /// The ten candidates, best first.
 struct LeaderChooser: View {
-    let city: City, day: Double, pick: (CityLeader) -> Void, close: () -> Void
+    let place: String, leader: CityLeader?, candidates: [CityLeader], day: Double, pick: (CityLeader) -> Void, close: () -> Void
     var body: some View {
         ZStack {
             Color.black.opacity(0.62).ignoresSafeArea().contentShape(Rectangle()).onTapGesture(perform: close)
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Choose the leader of \(city.name)").font(.system(size: 18, weight: .heavy, design: .rounded)).foregroundColor(Theme.text)
-                        Text("The person you choose leads until they die; then the best candidate takes over.\(city.leader.map { " \($0.name) (overall \($0.traits.score)) leads now." } ?? "")").font(.system(size: 10.5, weight: .medium, design: .rounded)).foregroundColor(Theme.dim)
+                        Text("Choose the leader of \(place)").font(.system(size: 18, weight: .heavy, design: .rounded)).foregroundColor(Theme.text)
+                        Text("The person you choose leads until they die; then the best candidate takes over.\(leader.map { " \($0.name) (overall \($0.traits.score)) leads now." } ?? "")").font(.system(size: 10.5, weight: .medium, design: .rounded)).foregroundColor(Theme.dim)
                     }
                     Spacer(); ModalCloseButton(action: close).keyboardShortcut(.cancelAction)
                 }
                 ScrollView(.vertical) {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 8)], spacing: 8) {
-                        ForEach((city.leaderCandidates ?? []).sorted { $0.traits.overall > $1.traits.overall }) { p in
+                        ForEach(candidates.sorted { $0.traits.overall > $1.traits.overall }) { p in
                             HStack(alignment: .top, spacing: 10) {
                                 LeaderPortrait(leader: p, size: 104)
                                 VStack(alignment: .leading, spacing: 4) {

@@ -204,6 +204,9 @@ struct ModalOverlayView: View {
                 RegionYearDialog(summary: summary)
             } else if app.detailsNationID != nil {
                 NationDetailsDialog()
+                if app.choosingNationLeader, let n = app.nations.first(where: { $0.id == app.detailsNationID }) {
+                    LeaderChooser(place: n.name, leader: n.leader, candidates: n.leaderCandidates ?? [], day: app.civilDays, pick: { app.selectNationLeader(nationID: n.id, candidateID: $0.id); app.choosingNationLeader = false }, close: { app.choosingNationLeader = false })
+                }
             } else if let cid = app.cityDetailsID {
                 CityDetailsDialog(cityID: cid)
             }
@@ -728,7 +731,7 @@ struct NationDetailsDialog: View {
                         if !n.isAlive {
                             TinyChip(text: "FALLEN", color: Theme.coral)
                         }
-                        ModalCloseButton { app.closeModal() }
+                        ModalCloseButton { app.choosingNationLeader = false; app.closeModal() }
                     }
 
                     HStack(alignment: .top, spacing: 10) {
@@ -736,6 +739,7 @@ struct NationDetailsDialog: View {
                         ScrollView(.vertical, showsIndicators: true) {
                         VStack(alignment: .leading, spacing: 10) {
                             if app.nationDetailSectionIsVisible(.summary) {
+                            if let l = n.leader, n.isAlive { NationLeaderCard(nation: n, leader: l, day: app.civilDays) { app.choosingNationLeader = true } }
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
                                 CivStatTile(label: "Population", value: formatCompactNumber(n.population), sub: "\(ownedCities.count) \(ownedCities.count == 1 ? "city" : "cities") · \(formatAnnualGrowth(n.annualGrowth ?? 0))")
                                 CivStatTile(label: "GDP", value: formatCompactNumber(n.gdp), sub: "gold per year · gross domestic production", tint: Theme.amber)

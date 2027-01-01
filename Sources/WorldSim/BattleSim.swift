@@ -16,6 +16,8 @@ struct BattleSide {
     /// Fighting strength relative to the other side (1 = equal).
     var strength: Float = 1
     var climate = CityWardrobe.Climate(latitude: 40, longitude: 0, biome: .temperateForest, temperature: 15, era: 3)
+    /// Who commands: their intelligence decides how the army is drawn up.
+    var leader = BattleLeader()
 }
 
 struct BattleSetup {
@@ -27,6 +29,7 @@ struct BattleSetup {
 enum BattleClip: Int, CaseIterable {
     case Stand1, Walk1, Run1, Slash, Stab, Throw, StandB, WalkB, RunB, Bow, RideLance, RideBow, Stand2, Walk2, Run2, Thrust, StandG, WalkG, RunG, Fire, Kneel, Ram, Crew, Cheer, Ride, RideSlash, RideGun, DieBack, DieFront
     case Stand, Walk, Run, Die          // horses
+    case Flee, Yield, YieldDown, YieldKneel      // running for dear life; hands up, going down, on the knees with hands behind the head
     var name: String { "\(self)" }
 }
 
@@ -100,6 +103,11 @@ struct BattleTroop {
 // MARK: - What is on the field
 
 struct BattleFighter {
+    /// Fights on, runs for it, has laid down arms, or was taken and is free again because the own side won.
+    enum Heart: Int { case fights, runs, yields, freed }
+    var heart = Heart.fights, since: Float = 0, armed = true
+    /// When a fighter who has lost heart gives up, if so; a gunner or driver who has left gun or vehicle; the prisoner a victor watches over.
+    var doubt: Float = -1, afoot = false, duty = -1
     var side = 0, squad = 0, troop = 0, alive = true
     var pos = SIMD2<Float>.zero, vel = SIMD2<Float>.zero, yaw: Float = 0, slot = SIMD2<Float>.zero
     var hp: Float = 100, target: Int = -1, think: Float = 0
@@ -108,15 +116,19 @@ struct BattleFighter {
     var turret: Float = 0, kick: Float = 0, bearer = false
 }
 struct BattleSquad {
-    enum Mode { case advance, hold, charge, cheer, rout }
-    var side = 0, troop = 0, pos = SIMD2<Float>.zero, heading: Float = 0, mode = Mode.advance, target = -1, think: Float = 0, dist: Float = 999, alive = 0, lane: Float = 0
+    enum Mode { case advance, hold, charge, cheer, rest }
+    var side = 0, troop = 0, pos = SIMD2<Float>.zero, heading: Float = 0, mode = Mode.advance, target = -1, think: Float = 0, dist: Float = 999, alive = 0, lane: Float = 0, full = 0, broken = false
+    /// How long it is held back after the armies set off, and a point it makes for first.
+    var wait: Float = 0, via: SIMD2<Float>? = nil
 }
 struct BattleShot {
     var kind: BattleTroop.Shot, mesh: BattleMesh?, side: Int, pos: SIMD3<Float>, vel: SIMD3<Float>, gravity: Float, life: Float, damage: Float, splash: Float, accuracy: Float
     var plane = -1, trail = false, sea = false
 }
-struct BattleCorpse { var side: Int, troop: Int, look: Int, horse: Bool, clip: BattleClip, pos: SIMD2<Float>, yaw: Float, age: Float = 0, y: Float = 0, seed: Float = 0 }
-struct BattleWreck { var side: Int, mesh: BattleMesh, turret: BattleMesh?, turretAt: SIMD3<Float>, pos: SIMD3<Float>, yaw: Float, turretYaw: Float, pitch: Float = 0, age: Float = 0, burn: Float }
+struct BattleCorpse { var side: Int, troop: Int, look: Int, horse: Bool, clip: BattleClip, pos: SIMD2<Float>, yaw: Float, age: Float = 0, y: Float = 0, seed: Float = 0, armed = true }
+struct BattleWreck { var side: Int, mesh: BattleMesh, turret: BattleMesh?, turretAt: SIMD3<Float>, pos: SIMD3<Float>, yaw: Float, turretYaw: Float, pitch: Float = 0, age: Float = 0, burn: Float, left = false }
+/// A weapon thrown away.
+struct BattleLitter { var side: Int, mesh: BattleMesh, pos: SIMD2<Float>, yaw: Float }
 struct BattleShip {
     var side: Int, mesh: BattleMesh, level: Int, phase: Float, pos = SIMD2<Float>.zero, yaw: Float = 0, hp: Float, full: Float, reload: Float = 2, salvo = 0, salvoT: Float = 0, sinking: Float = -1, target = -1
 }
@@ -129,7 +141,8 @@ struct BattlePuff {
 }
 
 /// How things stand, for the heads-up display.
-struct BattleCount { var men = 0, riders = 0, guns = 0, tanks = 0, ships = 0, planes = 0, fallen = 0, shipsLost = 0, planesLost = 0, vehiclesLost = 0 }
+/// Men, riders, guns and tanks are those still fighting; the rest have fallen, run away or surrendered (heads, crews included).
+struct BattleCount { var standing = 0, fled = 0, captured = 0, freed = 0; var men = 0, riders = 0, guns = 0, tanks = 0, ships = 0, planes = 0, fallen = 0, shipsLost = 0, planesLost = 0, vehiclesLost = 0 }
 
 // MARK: - The battle
 
@@ -145,6 +158,12 @@ final class BattleSim {
     var outcome: Int?
     /// The side that won on this field, before the war was over.
     private(set) var fought: Int?
+    /// How each side is drawn up, and how long both stand before they set off.
+    private(set) var plans = [BattlePlan(), BattlePlan()]
+    static let setOff: Float = 6
+    /// Armies that have lost heart, when the battle ended, and weapons thrown away.
+    private(set) var broken = [false, false], ended: Float = -1, litter: [BattleLitter] = []
+    private var gone = [0, 0], force0: [Float] = [1, 1], pace: Float = 0.5
     /// Everyone and everything that took the field. Nothing is added later.
     private(set) var start = [BattleCount(), BattleCount()]
     var wind = SIMD2<Float>(1.5, 0.4), wet: Float = 0, snow: Float = 0, dustColor = SIMD3<Float>(0.36, 0.28, 0.19)
@@ -152,7 +171,7 @@ final class BattleSim {
     let ground: (SIMD2<Float>) -> Float, shore: Float?
     static let looks = 48, halfLength: Float = 235, halfDepth: Float = 70
 
-    private var rng: SplitMix64, free: [Int] = [], members: [[Int]] = []
+    private var rng: SplitMix64, members: [[Int]] = []
     private let cell: Float = 6, gw = 96, gh = 48
     private var heads: [Int32], nexts: [Int32] = []
 
@@ -161,7 +180,7 @@ final class BattleSim {
         armies = (0..<2).map { BattleTroop.army(s.sides[$0], airThreat: s.sides[1 - $0].air > 0 && s.sides[1 - $0].planes > 0) }
         heads = Array(repeating: -1, count: 96 * 48)
         for side in 0..<2 { deploy(side); for i in 0..<fleet(side) { launch(side, Float(i)) }; for i in 0..<wing(side) { sortie(side, i) } }
-        tally(); start = count
+        tally(); start = count; force0 = (0..<2).map(force)
     }
 
     func r(_ a: Float = 0, _ b: Float = 1) -> Float { a + (b - a) * rng.nextFloat() }
@@ -179,19 +198,13 @@ final class BattleSim {
     private func points(_ side: Int, troop: Int? = nil) -> Float { var p: Float = 0; for s in squads where s.side == side && s.alive > 0 && (troop == nil || s.troop == troop) { p += Float(s.alive) * armies[side][s.troop].points }; return p }
 
     private func deploy(_ side: Int) {
-        for (k, t) in armies[side].enumerated() {
-            let n = max(1, Int((budget(side) * t.weight / (Float(t.count) * t.points)).rounded()))
-            for i in 0..<n {
-                let u = n == 1 ? 0.5 : Float(i) / Float(n - 1), wide: Float = t.role == .cavalry ? 1 : 0.86
-                let z = t.role == .cavalry ? (i % 2 == 0 ? 1 : -1) * (44 + Float(i / 2) * 15) : (u - 0.5) * 2 * Self.halfDepth * wide * (n == 1 ? 0 : min(1, Float(n) / 4))
-                let back: Float = [BattleTroop.Role.infantry: setup.sides[side].era <= 5 ? 42 : 58, .missile: setup.sides[side].era <= 5 ? 58 : 74, .cavalry: setup.sides[side].era <= 5 ? 56 : 70, .guns: 98, .armour: 72, .antiAir: 114][t.role]! + (t.role == .infantry && t.shot != .none ? 14 : 0) + r(0, 10)
-                raise(side, k, SIMD2(-forward(side) * back, min(max(z + r(-4, 4), -Self.halfDepth), Self.halfDepth)))
-            }
-        }
+        let counts = armies[side].map { max(1, Int((budget(side) * $0.weight / (Float($0.count) * $0.points)).rounded())) }, f = forward(side), ground = self.ground
+        plans[side] = BattlePlan.draw(troops: armies[side], counts: counts, own: setup.sides[side], foe: setup.sides[1 - side], attacks: side == 0, seed: setup.seed ^ UInt64(side * 7919 + 101)) { ground(SIMD2(-f * $0, $1)) }
+        for p in plans[side].posts { raise(side, p.troop, SIMD2(-f * p.back, p.z)); squads[squads.count - 1].wait = p.wait; squads[squads.count - 1].via = p.via.map { SIMD2(f * $0.x, $0.y) } }
     }
     private func raise(_ side: Int, _ k: Int, _ at: SIMD2<Float>) {
-        let t = armies[side][k]; var q = BattleSquad(side: side, troop: k, pos: at); q.heading = forward(side) > 0 ? .pi / 2 : -.pi / 2; q.alive = t.count; q.lane = at.y; q.think = r(0, 0.4)
-        let id = squads.firstIndex { $0.alive == 0 } ?? squads.count; if id == squads.count { squads.append(q); members.append([]) } else { squads[id] = q }
+        let t = armies[side][k]; var q = BattleSquad(side: side, troop: k, pos: at); q.heading = forward(side) > 0 ? .pi / 2 : -.pi / 2; q.alive = t.count; q.full = t.count; q.lane = at.y; q.think = r(0, 0.4)
+        let id = squads.count; squads.append(q); members.append([])
         let cols = (t.count + t.rows - 1) / t.rows
         for i in 0..<t.count {
             let row = i / cols, col = i % cols
@@ -199,10 +212,10 @@ final class BattleSim {
             f.row = row; f.hp = t.hp * r(0.85, 1.15); f.seed = r(); f.look = Int(r(0, Float(Self.looks) - 0.01)); f.yaw = q.heading; f.reload = t.body == .foot ? r(0, 0.7) + Float(row) * (t.shot == .bullet && t.rows == 3 ? t.cycle / 3 : 0) : r(0.5, t.cycle); f.think = r(0, 0.4)
             f.bearer = t.body == .foot && setup.sides[side].era <= 9 && i == cols / 2
             let c = cosf(q.heading), s = sinf(q.heading); f.pos = at + SIMD2(f.slot.x * c + f.slot.y * s, -f.slot.x * s + f.slot.y * c)
-            if let j = free.popLast() { fighters[j] = f } else { fighters.append(f) }
+            fighters.append(f)
         }
     }
-    /// Nobody joins a battle once it has begun: it is over when one side has no one left to fight. Flak cannot fight on alone.
+    /// Nobody joins a battle once it has begun: it is over as soon as one side has no one left who still fights, the others having fallen, run or surrendered. Flak cannot fight on alone.
     private func decide() {
         guard outcome == nil else { return }; let left = (0..<2).map { side in squads.contains { $0.side == side && $0.alive > 0 && armies[side][$0.troop].role != .antiAir } }
         if left[0] != left[1] { outcome = left[0] ? 0 : 1; fought = outcome } else if !left[0] { outcome = 2; fought = 2 }
@@ -212,7 +225,7 @@ final class BattleSim {
 
     func step(_ dt: Float) {
         time += dt
-        grid(); think(dt)
+        grid(); think(dt); courage(dt)
         for i in fighters.indices where fighters[i].alive { act(i, dt) }
         decide(); fly(dt); sail(dt); flight(dt); settle(dt)
     }
@@ -220,8 +233,61 @@ final class BattleSim {
     private func grid() {
         for i in heads.indices { heads[i] = -1 }; if nexts.count < fighters.count { nexts = Array(repeating: -1, count: fighters.count + 64) }
         for k in members.indices { members[k].removeAll(keepingCapacity: true) }
-        for i in fighters.indices where fighters[i].alive { let c = index(fighters[i].pos); nexts[i] = heads[c]; heads[c] = Int32(i); members[fighters[i].squad].append(i) }
+        for i in fighters.indices where fighters[i].alive { let c = index(fighters[i].pos); nexts[i] = heads[c]; heads[c] = Int32(i); if fighters[i].heart == .fights { members[fighters[i].squad].append(i) } }
     }
+    // MARK: Losing heart
+
+    /// People stay longer with a leader who knows what they are doing: the part of an army left when it gives way, and the losses at which a unit does.
+    private static let nerve: [Float] = [0.56, 0.48, 0.42, 0.36], grit: [Float] = [0.60, 0.68, 0.75, 0.80]
+    private func wit(_ side: Int) -> Int { BattlePlan.skill(setup.sides[side].leader.intelligence).rawValue }
+    private func force(_ side: Int) -> Float { var p: Float = 0; for f in fighters where f.alive && f.side == side && f.heart == .fights && armies[side][f.troop].role != .antiAir { p += armies[side][f.troop].points }; return p }
+    private func heads(_ f: BattleFighter) -> Int { let t = armies[f.side][f.troop]; return f.afoot || t.body == .foot || t.body == .rider ? 1 : t.body == .chariot ? 2 : max(2, t.crew) }
+    private func foes(_ i: Int, _ rad: Float) -> Int { let f = fighters[i]; var n = 0; around(f.pos, rad) { j in let g = fighters[j]; if g.side != f.side, g.alive, g.heart == .fights, simd_distance_squared(g.pos, f.pos) < rad * rad { n += 1 } }; return n }
+
+    /// Few armies fight to the last man. Units that bleed lose people one by one; a side that has lost too much against a stronger enemy breaks as a whole.
+    private func courage(_ dt: Float) {
+        if let w = outcome { if ended < 0 { ended = time }; if w < 2, !broken[1 - w] { give(1 - w, within: 2.5) } }
+        pace -= dt
+        if pace <= 0 { pace = 0.5
+            if outcome == nil {
+                let p = [force(0), force(1)]
+                for side in 0..<2 where !broken[side] { let left = p[side] / max(1, force0[side]), odds = p[side] / max(1, p[1 - side]); if (left < Self.nerve[wit(side)] && odds < 0.85) || (left < 0.20 && odds < 1) || (left < 0.65 && odds < 0.30) { give(side, within: 6) } }
+                for k in squads.indices where squads[k].full >= 8 && squads[k].alive > 0 && !squads[k].broken && !broken[squads[k].side] {
+                    let lost = 1 - Float(squads[k].alive) / Float(squads[k].full)
+                    if lost > Self.grit[wit(squads[k].side)] { squads[k].broken = true; for i in members[k] { fighters[i].doubt = time + r(0, 4) } } else if lost > 0.35 { for i in members[k] where r() < 0.010 * lost { fighters[i].doubt = time } }
+                }
+            } else { watch() }
+            // Whoever is caught while running may still give up.
+            for i in fighters.indices where fighters[i].alive && fighters[i].heart == .runs && (fighters[i].afoot || [.foot, .rider].contains(armies[fighters[i].side][fighters[i].troop].body)) && foes(i, 4.5) > 0 && r() < 0.16 { yield(i) }
+        }
+        for i in fighters.indices where fighters[i].alive && fighters[i].heart == .fights && fighters[i].doubt >= 0 && time >= fighters[i].doubt { lose(i) }
+    }
+    /// The whole side loses heart; a few hold out a little longer than the rest.
+    private func give(_ side: Int, within s: Float) { broken[side] = true; for i in fighters.indices where fighters[i].alive && fighters[i].side == side && fighters[i].heart == .fights { let t = time + (r() < 0.07 ? r(1, 2.2) * s : r(0.05, 1) * s); fighters[i].doubt = fighters[i].doubt < 0 ? t : min(fighters[i].doubt, t) } }
+    /// Runs or surrenders: with the enemy upon them, or under modern fire, more people raise their hands.
+    private func lose(_ i: Int) {
+        let f = fighters[i], t = armies[f.side][f.troop], n = foes(i, 13), late = setup.sides[f.side].era >= 7; var p: Float = n > 0 ? min(0.80, 0.34 + 0.07 * Float(n)) : late ? 0.32 : 0.10
+        switch t.body { case .rider: p *= 0.35; case .chariot: p = 0; case .gun: p = max(p, 0.40); default: break }
+        if r() < p { yield(i) } else if t.body == .gun { bail(i, .runs) } else { turnTail(i) }
+    }
+    private func stop(_ i: Int, _ h: BattleFighter.Heart) { fighters[i].heart = h; fighters[i].since = time; fighters[i].doubt = -1; fighters[i].attack = -1; fighters[i].burst = 0; fighters[i].target = -1; fighters[i].pass = 0 }
+    private func disarm(_ i: Int) { let f = fighters[i], t = armies[f.side][f.troop]; guard f.armed else { return }; fighters[i].armed = false; if !f.afoot, t.body == .foot || t.body == .rider { let p = f.pos + dirOf(f.yaw + 0.5) * 0.75; if let w = f.bearer ? .pole : t.weapon { litter.append(BattleLitter(side: f.side, mesh: w, pos: p, yaw: f.yaw + r(0.6, 2.4))) }; if let s = t.shield { litter.append(BattleLitter(side: f.side, mesh: s, pos: p - dirOf(f.yaw - 1) * 1.1, yaw: r(0, 6))) } } }
+    private func turnTail(_ i: Int) { stop(i, .runs); if armies[fighters[i].side][fighters[i].troop].body == .foot, r() < 0.55 { disarm(i) } }
+    private func yield(_ i: Int) { let b = armies[fighters[i].side][fighters[i].troop].body; if !fighters[i].afoot, b == .gun || b == .vehicle { bail(i, .yields); return }; stop(i, .yields); disarm(i) }
+    /// The crew leaves its gun or vehicle standing, to run or to give itself up. They are the people who served it all along.
+    private func bail(_ i: Int, _ h: BattleFighter.Heart) {
+        let f = fighters[i], t = armies[f.side][f.troop], n = heads(f), ahead = dirOf(f.yaw), left = SIMD2(ahead.y, -ahead.x); fighters[i].alive = false
+        for k in 0..<n { var g = f; g.afoot = true; g.armed = false; g.heart = h; g.since = time + Float(k) * 0.25; g.doubt = -1; g.attack = -1; g.burst = 0; g.target = -1; g.vel = .zero; g.hp = 100; g.seed = r(); g.look = (f.look + k * 5) % Self.looks; g.pos = f.pos - ahead * (Float(k) * 1.1 - 0.4) + left * (k % 2 == 0 ? 1 : -1) * (t.size + 0.7); fighters.append(g) }
+        wrecks.append(BattleWreck(side: f.side, mesh: t.mesh!, turret: t.turret, turretAt: t.turretAt, pos: at(f.pos, 0), yaw: f.yaw, turretYaw: f.turret, burn: 0, left: true))
+    }
+    /// Once it is over, some of the victors walk up to the prisoners and stand guard.
+    private func watch() {
+        guard let w = outcome, time - ended > 3 else { return }; for i in fighters.indices where fighters[i].alive && (fighters[i].side == w || w == 2) && fighters[i].heart == .yields { fighters[i].heart = .freed }; if w == 2 { return }; let held = Set(fighters.lazy.filter { $0.alive && $0.duty >= 0 }.map(\.duty)); var all = 0
+        for c in fighters.indices where fighters[c].alive && fighters[c].side != w && fighters[c].heart == .yields { all += 1; if all % 3 != 1 || held.contains(c) { continue }
+            var best: Float = 150 * 150, pick = -1; for i in fighters.indices where fighters[i].alive && fighters[i].side == w && fighters[i].heart == .fights && fighters[i].duty < 0 && armies[w][fighters[i].troop].body == .foot && !fighters[i].bearer { let d = simd_distance_squared(fighters[i].pos, fighters[c].pos); if d < best { best = d; pick = i } }
+            if pick >= 0 { fighters[pick].duty = c } }
+    }
+
     private func index(_ p: SIMD2<Float>) -> Int { min(gh - 1, max(0, Int(p.y / cell + Float(gh) / 2))) * gw + min(gw - 1, max(0, Int(p.x / cell + Float(gw) / 2))) }
     @inline(__always) private func around(_ p: SIMD2<Float>, _ rad: Float, _ body: (Int) -> Void) {
         let x0 = max(0, Int((p.x - rad) / cell + Float(gw) / 2)), x1 = min(gw - 1, Int((p.x + rad) / cell + Float(gw) / 2)), z0 = max(0, Int((p.y - rad) / cell + Float(gh) / 2)), z1 = min(gh - 1, Int((p.y + rad) / cell + Float(gh) / 2)); if x1 < x0 || z1 < z0 { return }
@@ -237,13 +303,14 @@ final class BattleSim {
             let m = members[k]; squads[k].alive = m.count; if m.isEmpty { continue }
             var c = SIMD2<Float>.zero; for i in m { c += fighters[i].pos }; c /= Float(m.count)
             let side = squads[k].side, t = armies[side][squads[k].troop]
-            if let w = outcome { squads[k].mode = w == side || w == 2 ? .cheer : .rout; if squads[k].mode == .rout { squads[k].pos.x -= forward(side) * t.run * dt; squads[k].heading = forward(side) > 0 ? -.pi / 2 : .pi / 2 }; continue }
+            if let w = outcome { squads[k].mode = (w == side || w == 2) && (ended < 0 || time - ended < 20 + Float(k % 7) * 2) ? .cheer : .rest; continue }
+            if time < Self.setOff { squads[k].mode = .rest; continue }; let wit = wit(side)
             squads[k].think -= dt
             if squads[k].think <= 0 || squads[k].target < 0 || squads[squads[k].target].alive == 0 {
                 squads[k].think = r(0.5, 1.0) * (t.role == .guns ? 6 : 1); var best: Float = 1e9, pick = -1
                 for j in squads.indices where squads[j].side != side && squads[j].alive > 0 {
                     let d = squads[j].pos - c, foe = armies[1 - side][squads[j].troop].role; var s = simd_length(SIMD2(d.x, d.y * 1.5))
-                    if t.role == .cavalry, foe == .missile || foe == .guns { s *= 0.62 }; if t.role == .armour, foe == .armour { s *= 0.75 }; if t.role == .guns { s *= r(0.4, 1.4) }
+                    if t.role == .cavalry, wit > 0, foe == .missile || foe == .guns { s *= wit > 1 ? 0.55 : 0.75 }; if wit == 0 { s *= r(0.7, 1.4) }; if t.role == .armour, foe == .armour { s *= 0.75 }; if t.role == .guns { s *= r(0.4, 1.4) }
                     if s < best { best = s; pick = j }
                 }
                 squads[k].target = pick
@@ -252,6 +319,10 @@ final class BattleSim {
             guard j >= 0 else { squads[k].mode = .advance; if abs(squads[k].pos.x) > 20 || squads[k].pos.x * forward(side) < 0 { squads[k].pos.x += forward(side) * t.walk * dt }; continue }
             let d = squads[j].pos - c, far = simd_length(d), dir = far > 0.01 ? d / far : dirOf(squads[k].heading); squads[k].dist = far
             let want = facing(d), reach = t.shot == .none ? 34 : t.role == .antiAir ? 400 : t.range * 0.86; squads[k].heading = turn(squads[k].heading, want, dt * (t.body == .foot ? 0.7 : 0.5))
+            // Held back until their time comes, the enemy is upon them, or the enemy breaks.
+            if time < Self.setOff + squads[k].wait, far > (t.shot == .none ? 36 : reach), !broken[1 - side] { squads[k].mode = .hold; continue }
+            // On the way round the enemy's flank.
+            if let v = squads[k].via { let w = v - c, l = simd_length(w); if l < 15 || far < 20 || broken[1 - side] { squads[k].via = nil } else { let n = w / l; squads[k].mode = .advance; squads[k].heading = turn(squads[k].heading, facing(n), dt * 1.2); if simd_dot(squads[k].pos - c, n) < 9 { squads[k].pos += n * t.run * 0.85 * dt }; continue } }
             // Guns and flak stay behind the line; everyone else closes to where their weapons tell.
             let post = -forward(side) * (t.role == .antiAir ? 104 : 84)
             if t.role == .guns || t.role == .antiAir { if squads[k].pos.x * forward(side) < post * forward(side) { squads[k].pos.x += forward(side) * t.walk * 1.5 * dt; squads[k].mode = .advance } else if t.role == .guns, alone[side], far > t.range * 0.8 { squads[k].pos += dir * t.walk * 1.5 * dt; squads[k].mode = .advance } else { squads[k].mode = .hold }; continue }
@@ -267,20 +338,26 @@ final class BattleSim {
 
     private func nearest(_ i: Int, _ rad: Float) -> Int {
         let f = fighters[i]; var best = rad * rad, pick = -1
-        around(f.pos, rad) { j in let g = fighters[j]; if g.side != f.side { let d = simd_length_squared(g.pos - f.pos); if d < best { best = d; pick = j } } }; return pick
+        around(f.pos, rad) { j in let g = fighters[j]; if g.side != f.side, g.alive, g.heart.rawValue < 2 { let d = simd_length_squared(g.pos - f.pos) * (g.heart == .runs ? 3 : 1); if d < best { best = d; pick = j } } }; return pick
     }
 
     private func act(_ i: Int, _ dt: Float) {
-        var f = fighters[i]; let t = armies[f.side][f.troop], q = squads[f.squad]
+        var f = fighters[i]; let t = armies[f.side][f.troop], q = squads[f.squad], kind = f.afoot ? .foot : t.body, flees = f.heart == .runs, yields = f.heart == .yields || f.heart == .freed, over = q.mode == .cheer || q.mode == .rest
         f.reload -= dt; f.think -= dt; f.kick *= expf(-dt * 5); f.idle += dt
         let c = cosf(q.heading), s = sinf(q.heading), home = q.pos + SIMD2(f.slot.x * c + f.slot.y * s, -f.slot.x * s + f.slot.y * c)
         var goal = home, speed = t.run, face = q.heading, hurry = false
         let ranged = t.shot != .none, up = t.role == .antiAir
-        if f.target >= 0, !fighters[f.target].alive || fighters[f.target].side == f.side { f.target = -1 }
+        if f.target >= 0, !fighters[f.target].alive || fighters[f.target].side == f.side || fighters[f.target].heart == .yields { f.target = -1 }
+        if f.duty >= 0, !fighters[f.duty].alive { f.duty = -1 }; if over, !flees, !yields { f.target = -1; f.attack = -1; f.burst = 0 }
 
-        switch q.mode {
-        case .cheer: goal = f.pos
-        case .rout: if abs(f.pos.x) > Self.halfLength { drop(i, fallen: false); return }; hurry = true
+        if yields { goal = f.pos; face = f.yaw }
+        else if flees {      // back where they came from, and away from whoever is close
+            if f.pos.x * forward(f.side) < -Self.halfLength { gone[f.side] += heads(f); drop(i, fallen: false); return }
+            var d = SIMD2(-forward(f.side), (f.seed - 0.5) * 0.7); let n = nearest(i, 11); if n >= 0 { let e = f.pos - fighters[n].pos; d += e / max(1, simd_length_squared(e)) * 3.5 }; if d.x * forward(f.side) > -0.15 { d.x = -forward(f.side) * 0.15 }
+            goal = f.pos + simd_normalize(d) * 14; hurry = true
+        } else if f.duty >= 0 { let c = fighters[f.duty].pos, e = f.pos - c; goal = c + e / max(simd_length(e), 0.1) * 2.1 }
+        else { switch q.mode {
+        case .cheer, .rest: goal = f.pos
         default:
             // Pick someone to fight.
             if f.think <= 0 { f.think = r(0.3, 0.6)
@@ -304,27 +381,27 @@ final class BattleSim {
                     if f.reload <= 0, f.attack < 0 { f.attack = 0; f.struck = false }; face = facing(goal - f.pos)
                 } else if f.reload <= 0, f.attack < 0, simd_length(home - f.pos) < 4 || t.body != .foot { f.attack = 0; f.struck = false }
             } else if up, f.reload <= 0, f.attack < 0, planes.contains(where: { $0.side != f.side && !$0.falling && simd_distance(SIMD2($0.pos.x, $0.pos.z), f.pos) < t.range }) { f.attack = 0; f.struck = false }
-        }
+        } }
 
         // Move, keeping clear of comrades and wreckage.
-        var v = SIMD2<Float>.zero; let to = goal - f.pos, left = simd_length(to), slack: Float = t.body == .foot ? 0.25 : 0.8
+        var v = SIMD2<Float>.zero; let to = goal - f.pos, left = simd_length(to), slack: Float = kind == .foot ? 0.25 : 0.8
         let planted = f.attack >= 0 && t.body != .rider && t.body != .chariot
-        if left > slack, !planted, q.mode != .cheer {
-            speed = hurry || left > 7 ? t.run : min(t.run, max(t.walk, left * 1.1)); if q.mode == .advance, left < 5 { speed = min(t.run, max(t.walk, left * 0.9 + (q.dist > t.range + 45 ? t.run * 0.75 : t.walk * 0.6))) }
+        if left > slack, !planted, !over || flees || f.duty >= 0 {
+            speed = flees ? (f.afoot ? 3.9 : t.run * (f.armed ? 1 : 1.08)) : hurry || left > 7 ? t.run : min(t.run, max(t.walk, left * 1.1)); if q.mode == .advance, left < 5 { speed = min(t.run, max(t.walk, left * 0.9 + (q.dist > t.range + 45 ? t.run * 0.75 : t.walk * 0.6))) }
             v = to / left * min(speed * (0.92 + 0.16 * f.seed), left / max(dt, 0.001)); face = facing(v)
         }
         let R = t.size; var push = SIMD2<Float>.zero
         around(f.pos, R + 2.4) { j in if j == i { return }; let g = fighters[j], d = f.pos - g.pos, m = R + armies[g.side][g.troop].size, l = simd_length(d); if l < m { push += (l > 0.01 ? d / l : SIMD2(f.seed - 0.5, 0.3)) * (m - l) * (g.side == f.side ? 2.2 : 3.2) } }
-        if t.body == .gun, q.mode == .hold { push = .zero }
-        let ease = 1 - expf(-dt * (t.body == .foot ? 8 : t.body == .vehicle ? 1.6 : 3)); f.vel += (v - f.vel) * ease
+        if kind == .gun && q.mode == .hold || yields && time - f.since > 1 { push = .zero }
+        let ease = 1 - expf(-dt * (kind == .foot ? 8 : t.body == .vehicle ? 1.6 : 3)); f.vel += (v - f.vel) * ease
         // Vehicles and horses go where they point.
-        var step = f.vel * dt; if t.body != .foot { let h = dirOf(f.yaw); step = h * max(0, simd_dot(f.vel, h)) * dt }
+        var step = f.vel * dt; if kind != .foot { let h = dirOf(f.yaw); step = h * max(0, simd_dot(f.vel, h)) * dt }
         f.pos += step + push * dt; f.travelled += simd_length(step)
         f.pos.y = min(max(f.pos.y, -(shore ?? 200) + 6), 135)
-        let moving = simd_length(step) / max(dt, 0.0001) > 0.35; if !moving && f.target < 0 { face = q.heading }
-        f.yaw = turn(f.yaw, face, dt * (t.body == .foot ? 7 : t.body == .rider ? 2.6 : t.body == .chariot ? 1.9 : t.body == .vehicle ? 0.7 : (q.mode == .hold ? 0.8 : 1.5)))
-        if t.turret != nil, t.body == .vehicle { var aim: Float = 0; if f.target >= 0 { aim = facing(fighters[f.target].pos - f.pos) - f.yaw }; f.turret = turn(f.turret, aim, dt * 1.1) }
-        if t.body != .foot, moving, r() < dt * (t.body == .vehicle ? 7 : 2.2), snow < 0.5 || r() < 0.5 { dust(f.pos - dirOf(f.yaw) * R, t.body == .vehicle ? 1.5 : 0.9) }
+        let moving = simd_length(step) / max(dt, 0.0001) > 0.35; if !moving && f.target < 0 { face = f.duty >= 0 ? facing(fighters[f.duty].pos - f.pos) : yields || flees || over ? f.yaw : q.heading }
+        f.yaw = turn(f.yaw, face, dt * (kind == .foot ? 7 : t.body == .rider ? 2.6 : t.body == .chariot ? 1.9 : t.body == .vehicle ? 0.7 : (q.mode == .hold ? 0.8 : 1.5)))
+        if t.turret != nil, kind == .vehicle { var aim: Float = 0; if f.target >= 0 { aim = facing(fighters[f.target].pos - f.pos) - f.yaw }; f.turret = turn(f.turret, aim, dt * 1.1) }
+        if kind != .foot, moving, r() < dt * (t.body == .vehicle ? 7 : 2.2), snow < 0.5 || r() < 0.5 { dust(f.pos - dirOf(f.yaw) * R, t.body == .vehicle ? 1.5 : 0.9) }
 
         // Swing, loose or fire.
         if f.attack >= 0 {
@@ -347,12 +424,12 @@ final class BattleSim {
 
     /// Takes a fighter off the field; the fallen stay behind.
     private func drop(_ i: Int, fallen: Bool, from: SIMD2<Float>? = nil) {
-        let f = fighters[i], t = armies[f.side][f.troop]; fighters[i].alive = false; free.append(i); if !fallen { return }
-        let spot = at(f.pos, 1), luck = Float.random(in: 0...1); switch t.body { case .foot: sound("bodyfall", spot, 0.38, 5); if luck < 0.34 { sound(luck < 0.17 ? "scream" : "grunt", spot, 0.42, 9) }; case .rider: sound("neigh", spot, 0.55, 15); sound("bodyfall", spot, 0.5, 6, rate: 0.8); case .chariot: sound("neigh", spot, 0.55, 15); sound("crash", spot, 0.5, 15); default: sound("crash", spot, 0.6, 22) }
-        func body(_ p: SIMD2<Float>, horse: Bool = false, _ y: Float = 0) { let front = from.map { simd_dot($0 - f.pos, dirOf(f.yaw)) < 0 } ?? false; corpses.append(BattleCorpse(side: f.side, troop: f.troop, look: f.look, horse: horse, clip: horse ? .Die : front ? .DieFront : .DieBack, pos: p, yaw: f.yaw + r(-0.3, 0.3), y: y, seed: f.seed)) }
-        count[f.side].fallen += t.body == .foot || t.body == .rider ? 1 : t.body == .chariot ? 2 : max(2, t.crew)
+        let f = fighters[i], t = armies[f.side][f.troop], kind = f.afoot ? .foot : t.body; fighters[i].alive = false; if !fallen { return }
+        let spot = at(f.pos, 1), luck = Float.random(in: 0...1); switch kind { case .foot: sound("bodyfall", spot, 0.38, 5); if luck < 0.34 { sound(luck < 0.17 ? "scream" : "grunt", spot, 0.42, 9) }; case .rider: sound("neigh", spot, 0.55, 15); sound("bodyfall", spot, 0.5, 6, rate: 0.8); case .chariot: sound("neigh", spot, 0.55, 15); sound("crash", spot, 0.5, 15); default: sound("crash", spot, 0.6, 22) }
+        func body(_ p: SIMD2<Float>, horse: Bool = false, _ y: Float = 0) { let front = from.map { simd_dot($0 - f.pos, dirOf(f.yaw)) < 0 } ?? false; corpses.append(BattleCorpse(side: f.side, troop: f.troop, look: f.look, horse: horse, clip: horse ? .Die : front ? .DieFront : .DieBack, pos: p, yaw: f.yaw + r(-0.3, 0.3), y: y, seed: f.seed, armed: f.armed)) }
+        count[f.side].fallen += heads(f)
         let left = SIMD2(cosf(f.yaw), -sinf(f.yaw)), ahead = dirOf(f.yaw)
-        switch t.body {
+        switch kind {
         case .foot: body(f.pos)
         case .rider: body(f.pos, horse: true); body(f.pos + left * r(0.9, 1.3), 1.2)
         case .chariot: for sg in [Float(-1), 1] { body(f.pos + ahead * 2.5 + left * sg * 0.55, horse: true); body(f.pos + left * sg * 1.3) }; wrecks.append(BattleWreck(side: f.side, mesh: .chariot, turret: nil, turretAt: .zero, pos: at(f.pos, 0), yaw: f.yaw + 0.3, turretYaw: 0, pitch: 0.28, burn: 0)); count[f.side].vehiclesLost += 1
@@ -362,9 +439,11 @@ final class BattleSim {
         if corpses.count > 420 { for k in 0..<(corpses.count - 420) { corpses[k].age = max(corpses[k].age, 60) } }
     }
     private func hurt(_ j: Int, _ dmg: Float, from: SIMD2<Float>, blow: Bool = false, blast: Bool = false) {
-        guard fighters[j].alive else { return }; let t = armies[fighters[j].side][fighters[j].troop]
-        if !blast, r() < t.guardUp * (blow ? 1 : 0.8) { return }
-        var d = dmg; if t.body == .vehicle { d *= blast ? 1 : 0.06 } else if t.body == .gun, !blast { d *= 0.7 }
+        guard fighters[j].alive, fighters[j].heart != .yields else { return }; let t = armies[fighters[j].side][fighters[j].troop], kind = fighters[j].afoot ? .foot : t.body
+        // Shields and breastplates face forward: whoever is struck from the side or from behind has little to ward it off.
+        let e = from - fighters[j].pos, open = blast || t.body == .gun ? false : simd_dot(e / max(simd_length(e), 0.01), dirOf(fighters[j].yaw)) < -0.1
+        if !blast, fighters[j].armed, !open, r() < t.guardUp * (blow ? 1 : 0.8) { return }
+        var d = open ? dmg * 1.35 : dmg; if kind == .vehicle { d *= blast ? 1 : 0.06 } else if kind == .gun, !blast { d *= 0.7 }
         fighters[j].hp -= d; if fighters[j].hp <= 0 { drop(j, fallen: true, from: from) }
     }
 
@@ -393,7 +472,7 @@ final class BattleSim {
         case .bullet, .burst, .beam:
             let old = t.smoky > 0.3, roll = Float.random(in: 0...1); if t.shot == .beam { sound("laser", from, 0.5, 20) } else if t.shot == .burst { if roll < 0.34 { sound("mg", from, 0.45, 26) } } else { sound(old ? "musket" : era >= 10 && roll < 0.3 ? "auto" : "rifle", from, 0.40, 24) }
             if t.shot != .beam, Float.random(in: 0...1) < 0.10 { sound(Float.random(in: 0...1) < 0.5 ? "bulletby" : "ricochet", to + SIMD3(0, 0.5, 0), 0.30, 6) }
-            let hit = r() < t.accuracy * edge * min(1.5, 0.75 + 12 / max(far, 6)), end = hit ? to : to + SIMD3(r(-2, 2), r(-0.9, 1.3), r(-2, 2)), d = end - from
+            let hit = r() < t.accuracy * edge * min(1.5, 0.75 + 12 / max(far, 6)) * (t.body == .foot && masked(i, to: g.pos, far) ? 0.35 : 1), end = hit ? to : to + SIMD3(r(-2, 2), r(-0.9, 1.3), r(-2, 2)), d = end - from
             if t.shot == .beam { puffs.append(BattlePuff(kind: .streak, pos: (from + end) * 0.5, size: t.body == .vehicle ? 0.20 : 0.07, life: 0.14, color: SIMD4(setup.sides[f.side].color * 3 + SIMD3(0.4, 0.9, 1.6), 1), axis: d)); flash(from, t.body == .vehicle ? 1.3 : 0.35); if t.splash > 0 { blast(end, 2.6); splashDamage(SIMD2(end.x, end.z), t.splash, t.damage, side: f.side) } }
             else { if era >= 9 || r() < 0.3 { let L = min(9, simd_length(d)); puffs.append(BattlePuff(kind: .streak, pos: from + simd_normalize(d) * r(4, max(5, far * 0.7)), vel: simd_normalize(d) * 260, size: 0.035, life: min(0.12, far / 260), color: SIMD4(2.6, 1.7, 0.7, 0.8), axis: simd_normalize(d) * L)) }
                 flash(from, t.body == .foot ? 0.45 : 0.7); if t.smoky > 0.3 || r() < 0.35 { smokeOut(from, ahead, 0.75 * t.smoky + 0.08) }; if !hit, r() < 0.4 { dust(SIMD2(end.x, end.z), 0.4) } }
@@ -401,6 +480,12 @@ final class BattleSim {
             if hit, foe.body == .vehicle { spark(to, 4) }
         default: break
         }
+    }
+    /// Comrades from another unit stand in the line of fire, so that hardly anyone can take aim.
+    private func masked(_ i: Int, to p: SIMD2<Float>, _ far: Float) -> Bool {
+        let f = fighters[i], d = (p - f.pos) / max(far, 0.1); var block = false
+        for q in [Float(5), 11, 18, 26] where q < far - 6 && !block { let c = f.pos + d * q; around(c, 1.1) { j in let g = fighters[j]; if g.side == f.side, g.squad != f.squad, g.heart == .fights, simd_distance_squared(g.pos, c) < 1.2 { block = true } } }
+        return block
     }
     /// Fire at aircraft.
     private func aim(_ i: Int, _ t: BattleTroop, _ from: SIMD3<Float>) {
@@ -475,7 +560,7 @@ final class BattleSim {
 
     private func settle(_ dt: Float) {
         for i in corpses.indices { corpses[i].age += dt; corpses[i].y = max(0, corpses[i].y - dt * 3) }; corpses.removeAll { $0.age > 66 }
-        for i in wrecks.indices { wrecks[i].age += dt; if wrecks[i].burn > 0, wrecks[i].age < 38 { fire(wrecks[i].pos + SIMD3(0, 1.0, 0), wrecks[i].burn * (wrecks[i].age < 25 ? 1 : 0.5), dt) } }; wrecks.removeAll { $0.age > 60 }
+        for i in wrecks.indices where !wrecks[i].left { wrecks[i].age += dt; if wrecks[i].burn > 0, wrecks[i].age < 38 { fire(wrecks[i].pos + SIMD3(0, 1.0, 0), wrecks[i].burn * (wrecks[i].age < 25 ? 1 : 0.5), dt) } }; wrecks.removeAll { $0.age > 60 }
         for c in campfires { fire(at(c, 0.1), 0.42, dt) }
         let drag = expf(-dt * 1.3), w3 = SIMD3(wind.x, 0, wind.y)
         for i in puffs.indices { puffs[i].age += dt; switch puffs[i].kind { case .ring, .scorch: continue; case .streak: puffs[i].pos += puffs[i].vel * dt; case .spark: puffs[i].vel.y -= 9.8 * dt; puffs[i].pos += puffs[i].vel * dt; case .foam: puffs[i].vel.y -= 9.8 * dt; puffs[i].pos += puffs[i].vel * dt; puffs[i].size += puffs[i].grow * dt
@@ -483,8 +568,8 @@ final class BattleSim {
         puffs.removeAll { $0.age >= $0.life }; tally()
     }
     private func tally() {
-        for side in 0..<2 { count[side].men = 0; count[side].riders = 0; count[side].guns = 0; count[side].tanks = 0; count[side].ships = ships.filter { $0.side == side && $0.sinking < 0 }.count; count[side].planes = planes.filter { $0.side == side && !$0.falling }.count }
-        for f in fighters where f.alive { switch armies[f.side][f.troop].body { case .foot: count[f.side].men += 1; case .rider: count[f.side].riders += 1; case .chariot: count[f.side].riders += 2; case .gun: count[f.side].guns += 1; case .vehicle: armies[f.side][f.troop].role == .armour ? (count[f.side].tanks += 1) : (count[f.side].guns += 1) } }
+        for side in 0..<2 { count[side].standing = 0; count[side].fled = gone[side]; count[side].captured = 0; count[side].freed = 0; count[side].men = 0; count[side].riders = 0; count[side].guns = 0; count[side].tanks = 0; count[side].ships = ships.filter { $0.side == side && $0.sinking < 0 }.count; count[side].planes = planes.filter { $0.side == side && !$0.falling }.count }
+        for f in fighters where f.alive { let n = heads(f); if f.heart == .runs { count[f.side].fled += n; continue }; if f.heart == .yields { count[f.side].captured += n; continue }; count[f.side].standing += n; if f.heart == .freed { count[f.side].freed += n; continue }; switch armies[f.side][f.troop].body { case .foot: count[f.side].men += 1; case .rider: count[f.side].riders += 1; case .chariot: count[f.side].riders += 2; case .gun: count[f.side].guns += 1; case .vehicle: armies[f.side][f.troop].role == .armour ? (count[f.side].tanks += 1) : (count[f.side].guns += 1) } }
     }
 
     // MARK: At sea
@@ -561,7 +646,7 @@ final class BattleSim {
             else if p.bomber {
                 w *= 0.7; let home = p.ground == 1; if !home, p.pos.x * fwd > 240 { p.ground = 1 } else if home, p.pos.x * fwd < -300 { p.ground = 0; p.seed = r() }
                 goal = SIMD3(p.ground == 1 ? -fwd * 420 : fwd * 420, p.mesh == .drone ? 62 : 72, (p.seed - 0.5) * 150 + (p.ground == 1 ? 110 : 0))
-                if p.ground != 1, p.reload <= 0 { let T = sqrtf(2 * p.pos.y / 9.8), hit = SIMD2(p.pos.x, p.pos.z) + SIMD2(p.dir.x, p.dir.z) * p.speed * T; var n = 0; around(hit, 9) { j in if fighters[j].side != p.side { n += 1 } }
+                if p.ground != 1, p.reload <= 0 { let T = sqrtf(2 * p.pos.y / 9.8), hit = SIMD2(p.pos.x, p.pos.z) + SIMD2(p.dir.x, p.dir.z) * p.speed * T; var n = 0; around(hit, 9) { j in if fighters[j].side != p.side, fighters[j].heart != .yields { n += 1 } }
                     if n > 0 { p.reload = p.level >= 4 ? 1.3 : 0.32; let smart = p.level >= 4; shots.append(BattleShot(kind: .shell, mesh: smart ? .missile : .bomb, side: p.side, pos: p.pos - SIMD3(0, 1, 0), vel: p.dir * p.speed + SIMD3(r(-1, 1), 0, r(-1, 1)) * (smart ? 0.3 : 1.6), gravity: 9.8, life: 20, damage: p.level == 1 ? 150 : 330, splash: p.level == 1 ? 3 : 5.5, accuracy: 1)) } }
             } else {
                 if p.think <= 0 { p.think = r(0.7, 1.5); var best: Float = 1e9; p.target = -1; for (j, e) in planes.enumerated() where e.side != p.side && !e.falling { let d = simd_distance(e.pos, p.pos) * (0.7 + 0.6 * r()); if d < best { best = d; p.target = j } }; if p.target < 0 { p.ground = squads.indices.filter { squads[$0].side != p.side && squads[$0].alive > 0 }.randomElement(using: &rng) ?? -1; if p.pos.y < 26 || simd_dot(p.dir, SIMD3(fwd, 0, 0)) < -0.2 { p.think = 3.5; p.ground = -2 } } }

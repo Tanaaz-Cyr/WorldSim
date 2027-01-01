@@ -657,7 +657,7 @@ struct CityMapWindowView: View {
                 LeaderPage(city: c, leader: l, nation: app.nations.indices.contains(c.ownerIndex) ? app.nations[c.ownerIndex] : nil, close: { app.talkingToLeader = false })
             }
             if app.choosingLeader, let id = app.cityMapCityID, let c = app.cities.first(where: { $0.id == id }) {
-                LeaderChooser(city: c, day: app.civilDays, pick: { app.selectCityLeader(cityID: id, candidateID: $0.id); app.choosingLeader = false }, close: { app.choosingLeader = false })
+                LeaderChooser(place: c.name, leader: c.leader, candidates: c.leaderCandidates ?? [], day: app.civilDays, pick: { app.selectCityLeader(cityID: id, candidateID: $0.id); app.choosingLeader = false }, close: { app.choosingLeader = false })
             }
             if let desk = app.faithDesk, let id = app.cityMapCityID, let c = app.cities.first(where: { $0.id == id }) {
                 let old: Faith? = { if case .teach(let f) = desk { return app.faiths.first { $0.id == f } }; return nil }()

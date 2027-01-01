@@ -393,6 +393,11 @@ over territory, resources and ambition.
   `Resources/Portraits/Photos` holds photographic pictures of the same people, in the surroundings of their age, generated
   with Z-Image Turbo; where there is one it is shown instead. The set is still being completed.
   Leaders are saved with the world; the traits do not affect how a city performs.
+- **Every nation has a leader** (`NationLeader.swift`) — a person of their own beside the city leaders, with a title that
+  fits the government and the age (Elder, Chief, King or Queen, High Priest, Doge, Consul, President, …), shown at the top of
+  the nation window with portrait and traits. They are found as city leaders are: the best of those put forward leads for
+  life, and **Choose another leader** lists ten candidates. In war the leader's intelligence decides how the army is drawn up on
+  the battlefield; it does not change the strength with which the war itself is reckoned.
 - **Clothes people own** (`CityCloset.swift`) — everyone has a wardrobe, listed on their card: what they have on and what
   else they own. Outfits come apart into pieces (something on the body, a coat or waistcoat, a cloak or shawl, an apron,
   something on the head) that go together in any mix. Tell people to change, to put on or to take off a piece, and they do it before
@@ -1831,8 +1836,28 @@ apart from the world simulation: the war decides who fights, with what arms, how
 wins, and the battlefield shows it. Troop types follow the nation's real mix of infantry, missile troops,
 cavalry, artillery and armour and its era; formations advance, shoot, charge, brace and break ranks to
 fight. Everyone who fights is on the field when the battle begins; no soldier, gun, ship or aircraft is added
-later, and the window shows how many are left of how many. The battle is over when one side has nobody left to
-fight, though the war may go on. Leaving the window and coming back within 30 days of game time shows the same battle with its
+later, and the window shows how many are left of how many. 
+**Generalship** (`BattlePlan.swift`). Both armies stand in order for a few seconds before they set off, and how they stand
+depends on the intelligence of the nation's leader. Below 40 there is no plan: units stand anywhere and set off one by one. From 40
+there is a plain line with the archers behind it. From 56 a proper battle line: infantry of different kinds taking turns in the centre, archers behind,
+horse on both wings, guns spread over the higher ground and a reserve. From 72 the leader picks a manoeuvre for the troops at
+hand and the enemy opposite: *Stand and shoot*, *Hammer and anvil*, *Oblique order*, *Encirclement*, and with armour *Breakthrough* or
+*Pincers*. Position counts: shields and breastplates are no help against a blow from the side or from behind, riflemen cannot aim through comrades of
+another unit, and an army with a poor leader loses heart sooner. At equal strength the cleverer leader wins most battles, not
+all. The window shows each side's leader, their intelligence and the plan. `--battle-shot era=5 duel=5` fights leaders
+of all four kinds against each other.
+
+**By day.** Before the Electric Age nobody fights at night. When it is dark at the front, or the day is nearly over, the battle is
+fought on the next morning, and its light does not fail before it is over; in the polar night it is fought at noon. From the Electric Age on battles are
+fought at any hour. `--leader-check [copy of a saved world]` tests the hours and the leaders.
+
+Few fight to the last: units that bleed lose people
+one by one, and an army worn down far enough against a stronger enemy breaks as a whole. Some throw their weapons
+away and run for their own rear, others raise their hands and go down on their knees, crews leave their guns and
+vehicles standing and riders dismount; those with the enemy upon them, or under modern fire, surrender more often. People who run
+can still be cut down or caught, but nobody harms those who have surrendered. The battle is over as soon as one side has nobody left who still
+fights, though the war may go on: the window says who won and how many fell, ran away and surrendered on each side,
+the victors cheer, stand guard over the prisoners, and free their own who had been taken. A few seconds later a **Battle ended** panel shows the winner, their leader and plan, and for both sides how many took the field, fell, ran away, surrendered and are left standing. **Go back** (or Return) closes the battlefield and returns to the globe; **Stay on the battlefield** puts the panel away and leaves a Go back button at the top. When the war itself ends first, the losing army gives up within moments. Leaving the window and coming back within 30 days of game time shows the same battle with its
 dead; after that, or when another war was watched in between, a new one is fought. Guns, bombs and missiles leave craters, smoke and wrecks.
 Fleets fight offshore when the front is near the sea and aircraft duel, bomb and strafe above it.
 Land, sea, trees, light, shadows, clouds, fog, wet or snowy ground and wind are those of the front
@@ -2326,6 +2351,7 @@ Sources/WorldSim/
   Army.swift                   Army units by era, kits and prices, upkeep, purchases, re-equipment, readiness
   SeaAir.swift                 Navy and Air Force: classes, technology levels, strength, command of sea and sky
   BattleSim.swift              Real-time battle: orders of battle by era, squads, soldiers, gunnery, ships, aircraft
+  BattlePlan.swift             How leaders draw up their armies, and the hours battles are fought at
   BattleModels.swift           Procedural weapons, armour, engines, vehicles, ships and aircraft
   BattleScene.swift            Turns the battle into animated figures, equipment, smoke and fire for the renderer
   BattleUI.swift               Battle window and Watch the battle button
@@ -2353,6 +2379,7 @@ Sources/WorldSim/
   CityUmbrella.swift           Umbrellas of each age, who owns one, and the raised arm that holds it
   CitySceneRenderer.swift      City Metal renderer, sun/weather lighting, shadow map, orbit/zoom view, window drag handle
   CityLeader.swift             City leaders: traits, candidates, succession, portraits and the views that show them
+  NationLeader.swift           Leaders of nations: titles, succession, the card in the nation window
   LeaderTalk.swift             Conversation with a leader: knowledge of each age, the brief for the model, the leader's page
   CityLeaderProps.swift        What leaders of each age carry in their hand
   PortraitStudio.swift         Developer tool: renders the leaders' portraits (`--portraits`)

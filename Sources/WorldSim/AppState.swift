@@ -447,7 +447,7 @@ final class AppState: ObservableObject {
     @Published var researchHoverIndex: Int? = nil
     /// Horizontal scroll offset (points) of the research tree viewport.
     @Published var researchScrollX: Double = 0
-    @Published var detailsNationID: UUID? = nil
+    @Published var detailsNationID: UUID? = nil { didSet { if detailsNationID != oldValue { choosingNationLeader = false } } }
     /// Selected nation-detail sections, in the order the user sorted them.
     @Published var nationDetailSections: [NationDetailSection] = [.summary, .budget, .military, .research, .cities]
     @Published var cityDetailsID: UUID? = nil
@@ -456,6 +456,8 @@ final class AppState: ObservableObject {
     @Published var cityMapCityID: UUID? = nil { didSet { if cityMapCityID != oldValue { choosingLeader = false; talkingToLeader = false; faithDesk = nil } } }
     /// The list of candidates is open in the city window.
     @Published var choosingLeader = false
+    /// The list of candidates is open in the nation window.
+    @Published var choosingNationLeader = false
     /// The religion window over the city: founding a religion or teaching one.
     @Published var faithDesk: FaithDesk?
     @Published var faiths: [Faith] = []
@@ -919,6 +921,9 @@ final class AppState: ObservableObject {
         controller?.speakToLeader(cityID: cityID, leaderID: leaderID, text: text)
     }
 
+    /// Leaves the battlefield for the globe.
+    func leaveBattlefield() { controller?.closeBattleWindow() }
+    func selectNationLeader(nationID: UUID, candidateID: UUID) { controller?.selectNationLeader(nationID: nationID, candidateID: candidateID) }
     /// Hands a city to one of its ten candidates.
     func selectCityLeader(cityID: UUID, candidateID: UUID) {
         controller?.selectCityLeader(cityID: cityID, candidateID: candidateID)

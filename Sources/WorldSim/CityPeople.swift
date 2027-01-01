@@ -35,7 +35,7 @@ final class CityAvatar {
     let vertices: MTLBuffer, indices: MTLBuffer
     var palette: MTLBuffer
     /// Where hands, head, chest and hips are in every battle motion (3×4 matrices, five per frame), from `trackStart` on.
-    private(set) var tracks: [SIMD4<Float>] = [], trackStart = 0
+    var tracks: [SIMD4<Float>] = [], trackStart = 0
     /// Working motions follow the everyday ones from `workStart` on, with where the tool (first) and the load (second) are in every frame.
     private(set) var workStart = Int.max
     var held: [SIMD4<Float>] = [], headRest = SIMD3<Float>.zero, joints: [SIMD3<Float>] = []
@@ -74,7 +74,7 @@ final class CityAvatar {
         body = b; bodyN = bn; head = hd; headN = hn
         bare = materials.texture(CityMaterials.root.appendingPathComponent(h.female ? "skin_female.jpg" : "skin_male.jpg"), srgb: false, size: 2048) ?? materials.solid(180, 180, 180, 255)
         hair = tex("_hair.png", true, 1024) ?? materials.solid(0, 0, 0, 0)
-        if motions { addMotions(dir.appendingPathComponent(name + ".wsa"), frames: h.frames, device: materials.device) } else { addWork(dir.appendingPathComponent(name + ".wsw"), frames: h.frames); addRites(frames: max(h.frames, palette.length / (bones * 48)), child: workStart == .max) }
+        if motions { addMotions(dir.appendingPathComponent(name + ".wsa"), frames: h.frames, device: materials.device); addYielding(dir.appendingPathComponent(name + ".wsw")) } else { addWork(dir.appendingPathComponent(name + ".wsw"), frames: h.frames); addRites(frames: max(h.frames, palette.length / (bones * 48)), child: workStart == .max) }
     }
 
     private struct Work: Decodable { var bones: Int, frames: Int, parents: [Int], rest: [Float], clips: [Clip] }

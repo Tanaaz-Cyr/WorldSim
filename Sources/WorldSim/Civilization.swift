@@ -739,6 +739,10 @@ struct Nation: Codable, Identifiable {
     var lastWarDay: Double? = nil
     var citiesFounded: Int = 0
     var citiesCaptured: Int = 0
+    /// Who leads the nation, and the ten people who could (see NationLeader.swift).
+    var leader: CityLeader? = nil
+    var leaderCandidates: [CityLeader]? = nil
+    var leaderSerial: Int? = nil
 
     init(name: String, color: NationColor, attributes: NationAttributes, government: GovernmentType) {
         self.name = name
@@ -3890,13 +3894,19 @@ final class CivilizationSimulation {
     /// Leaders grow old and die; the best of the candidates takes over at once.
     private func updateLeaders() {
         var pictured: [String: Int]?
+        func faces() -> [String: Int] { var p: [String: Int] = [:]; for l in cities.compactMap(\.leader) + nations.compactMap(\.leader) { p[l.portrait, default: 0] += 1 }; return p }
         for ci in cities.indices {
             let owner = cities[ci].ownerIndex, era = nations.indices.contains(owner) ? nations[owner].era : 0
             guard CityLeadership.needsAttention(cities[ci], day: elapsedDays, era: era) else { continue }
-            if pictured == nil { pictured = [:]; for c in cities { if let l = c.leader { pictured![l.portrait, default: 0] += 1 } } }
+            if pictured == nil { pictured = faces() }
             let before = cities[ci].leader?.portrait, cell = cities[ci].cellIndex, biome = weather.flatMap { $0.biome.indices.contains(cell) ? Biome(rawValue: $0.biome[cell]) : nil } ?? .grassland
             CityLeadership.attend(&cities[ci], day: elapsedDays, era: era, biome: biome, pictured: pictured!)
             if let now = cities[ci].leader?.portrait, now != before { pictured![now, default: 0] += 1; if let b = before { pictured![b, default: 1] -= 1 } }
+            revision += 1
+        }
+        for i in nations.indices where NationLeadership.needsAttention(nations[i], day: elapsedDays) {
+            let home = nations[i].capitalCityID.flatMap { city(id: $0) } ?? cities.first { $0.ownerIndex == i }; if home == nil, nations[i].isAlive { continue }
+            if pictured == nil { pictured = faces() }; NationLeadership.attend(&nations[i], capital: home, day: elapsedDays, biome: home.map(biome(ofCity:)) ?? .grassland, pictured: pictured!); if let l = nations[i].leader { pictured![l.portrait, default: 0] += 1 }
             revision += 1
         }
     }
@@ -4126,6 +4136,14 @@ final class CivilizationSimulation {
     @discardableResult
     func selectLeader(cityID: UUID, candidateID: UUID) -> Bool {
         guard let ci = cityIndex(id: cityID), CityLeadership.appoint(candidateID, in: &cities[ci], day: elapsedDays) else { return false }
+        updateLeaders(); revision += 1
+        return true
+    }
+
+    /// The player puts one of the candidates at the head of a nation. The former leader joins the candidates in turn.
+    @discardableResult
+    func selectNationLeader(nationID: UUID, candidateID: UUID) -> Bool {
+        guard let i = nations.firstIndex(where: { $0.id == nationID }), let home = nations[i].capitalCityID.flatMap({ city(id: $0) }) ?? cities.first(where: { $0.ownerIndex == i }), NationLeadership.appoint(candidateID, in: &nations[i], capital: home, day: elapsedDays) else { return false }
         updateLeaders(); revision += 1
         return true
     }

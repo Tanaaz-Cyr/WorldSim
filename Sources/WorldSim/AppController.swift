@@ -1068,6 +1068,12 @@ final class AppController: NSObject, NSWindowDelegate {
         return b
     }
 
+    func selectNationLeader(nationID: UUID, candidateID: UUID) {
+        guard civilization?.selectNationLeader(nationID: nationID, candidateID: candidateID) == true else { return }
+        syncCivilizationUI(force: true)
+        saveSession()
+    }
+
     func selectCityLeader(cityID: UUID, candidateID: UUID) {
         guard civilization?.selectLeader(cityID: cityID, candidateID: candidateID) == true else { return }
         syncCivilizationUI(force: true)
@@ -1150,17 +1156,23 @@ final class AppController: NSObject, NSWindowDelegate {
             func side(_ n: Nation, _ s: Float) -> BattleSide { let c = civ.cities.first { $0.id == n.capitalCityID }, r = c.map { renderer.sim.regionInfo(latDeg: $0.lat, lonDeg: $0.lon) }; return BattleSide(nation: n, strength: s, capital: c, biome: r?.biomeType ?? biome, temperature: r?.tempC ?? 15) }
             let setup = BattleSetup(seed: seed, sides: [side(a, ratio), side(d, 1 / ratio)], coastal: coastal)
             let layout = BattleScene.layout(.init(seed: seed, biome: biome, elevation: prof.elevation, ruggedness: prof.ruggedness, mountains: renderer.sim.nearbyMountains(forCellIndex: cell), coastal: coastal))
-            state.battle = LiveBattle(war: war, attacker: a, defender: d, cell: cell, lat: lat, lon: lon, layout: layout, scene: BattleScene(setup), region: region, assessment: assess, ending: nil)
+            let scene = BattleScene(setup), begins = BattleHours.begins(era: setup.sides.map(\.era).max()!, latitude: region.lat, day: CityMapSnapshot.calendarDay(region), seconds: region.localSeconds)
+            state.battle = LiveBattle(war: war, attacker: a, defender: d, cell: cell, lat: lat, lon: lon, layout: layout, scene: scene, region: daylight(region, from: begins, scene), begins: begins, waited: begins != nil && begins != region.localSeconds, assessment: assess, ending: nil)
         }
         let w = battleWindow ?? popupWindow(title: "Battle", size: NSSize(width: 1240, height: 800), minSize: NSSize(width: 980, height: 620), autosave: "WorldSimBattleWindow", content: BattleWindowView().environmentObject(state)); battleWindow = w
         w.title = "Battle — \(state.battle?.attacker.name ?? "") vs \(state.battle?.defender.name ?? "")"
         w.makeKeyAndOrderFront(nil); planetView?.preferredFramesPerSecond = 20
     }
 
+    /// Armies without electric light fight by day: the field keeps its own hour, which runs on with the fighting.
+    private func daylight(_ r: RegionInfo, from start: Double?, _ scene: BattleScene) -> RegionInfo {
+        guard let start else { return r }; var r = r; let day = CityMapSnapshot.calendarDay(r)
+        r.localSeconds = BattleHours.hour(from: start, after: scene.ready ? Double(scene.sim.time) : 0, latitude: r.lat, day: day); r.solarElevationDeg = BattleHours.elevation(latitude: r.lat, day: day, seconds: r.localSeconds); r.isNight = false; return r
+    }
     /// Keeps the open battlefield in step with the war, the sky and the clock.
     private func refreshBattle() {
         guard var b = state.battle, let civ = civilization, let renderer = renderer else { return }
-        b.region = renderer.sim.regionInfo(latDeg: b.lat, lonDeg: b.lon)
+        b.region = daylight(renderer.sim.regionInfo(latDeg: b.lat, lonDeg: b.lon), from: b.begins, b.scene)
         if b.ending == nil {
             if let war = civ.wars.first(where: { $0.id == b.war.id }) {
                 b.war = war; b.assessment = civ.warAssessment(for: war); if civ.nations.indices.contains(war.attacker) { b.attacker = civ.nations[war.attacker] }; if civ.nations.indices.contains(war.defender) { b.defender = civ.nations[war.defender] }
@@ -1172,10 +1184,11 @@ final class AppController: NSObject, NSWindowDelegate {
         state.battle = b
     }
 
-    private func closeBattleWindow() {
+    func closeBattleWindow() {
         guard state.battle != nil else { return }
         leaveBattle(); battleWindow?.orderOut(nil)
         if state.cityMapCityID == nil { planetView?.preferredFramesPerSecond = 60 }
+        window?.makeKeyAndOrderFront(nil); focusGlobe()
     }
 
     /// A separate dark window with a draggable header, remembered where it was left.

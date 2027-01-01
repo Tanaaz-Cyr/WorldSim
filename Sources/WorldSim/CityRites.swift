@@ -76,6 +76,32 @@ extension CityAvatar {
         ]
     }()
 
+    /// The beaten on a battlefield: running with empty hands, hands in the air, going down, and on the knees with hands behind the head.
+    private static let beaten: [(String, Float, Float, Int, (Float) -> Pose)] = {
+        func up(_ t: Float) -> Pose { var p = Pose(); let w = sinf(t * 2 * .pi); p.hips = V(0.01 * w, -0.02, 0); p.nod = 0.16 + 0.03 * w; p.lean = 0.03; let y = 1.70 + 0.012 * sinf(t * 6 * .pi); p.hand = [V(0.33, y, 0.14), V(-0.33, y, 0.14)]; p.finger = [V(0.1, 1, 0.05), V(-0.1, 1, 0.05)]; p.thumb = [V(-1, 0.1, 0.1), V(1, 0.1, 0.1)]; p.elbow = V(0.95, -0.5, 0.05); return p }
+        func down(_ t: Float) -> Pose { var p = Pose(); let w = sinf(t * 2 * .pi); p.hips = V(0, -0.615 + 0.004 * w, 0); p.foot = [V(0.10, 0.075, -0.07), V(-0.10, 0.075, -0.07)]; p.pitch = [2.25, 2.25]; p.lean = 0.08 + 0.012 * w; p.nod = 0.34 + 0.02 * w; p.hand = [V(0.155, 0.975, -0.015), V(-0.155, 0.975, -0.015)]; p.finger = [V(-0.85, 0.15, -0.5), V(0.85, 0.15, -0.5)]; p.thumb = [V(-0.2, -1, 0), V(0.2, -1, 0)]; p.elbow = V(1, 0.10, 0.25); return p }
+        func mix(_ a: Pose, _ b: Pose, _ k: Float, _ late: Float) -> Pose { var p = a; func m(_ x: V, _ y: V, _ k: Float) -> V { x + (y - x) * k }; func f(_ x: Float, _ y: Float) -> Float { x + (y - x) * k }
+            p.hips = m(a.hips, b.hips, k); p.lean = f(a.lean, b.lean) + 0.22 * sinf(k * .pi); p.nod = f(a.nod, b.nod); p.elbow = m(a.elbow, b.elbow, late); for i in 0..<2 { p.hand[i] = m(a.hand[i] + (b.hips - a.hips) * k * (1 - late), b.hand[i], late); p.finger[i] = m(a.finger[i], b.finger[i], late); p.thumb[i] = m(a.thumb[i], b.thumb[i], late); p.foot[i] = m(a.foot[i], b.foot[i], k); p.pitch[i] = f(a.pitch[i], b.pitch[i]) }; return p }
+        func smooth(_ x: Float) -> Float { let x = min(1, max(0, x)); return x * x * (3 - 2 * x) }
+        let run = rites.first { $0.0 == "WalkRun" }!
+        return [("Flee", run.1, run.2, run.3, run.4), ("Yield", 2.6, 0, 20, up), ("YieldDown", 1.5, 0, 30, { t in mix(up(0), down(0), smooth(t / 0.72), smooth((t - 0.45) / 0.55)) }), ("YieldKneel", 4, 0, 14, down)]
+    }()
+    /// Gives a soldier these motions, with where head, chest and hips are, so that helmets and tunics stay on.
+    func addYielding(_ url: URL) {
+        struct W: Decodable { var rest: [Float] }
+        guard bones == 80, let (parents, like) = Self.pattern, parents.count == bones, !tracks.isEmpty else { return }; let base = palette.length / (bones * 48); var J: [V] = []
+        if let d = try? Data(contentsOf: url, options: .mappedIfSafe), d.count > 8 { let k = Int(d.subdata(in: 4..<8).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }); if d.count >= 8 + k, let w = try? JSONDecoder().decode(W.self, from: d.subdata(in: 8..<(8 + k))), w.rest.count == bones * 3 { J = (0..<bones).map { V(w.rest[$0 * 3], w.rest[$0 * 3 + 1], w.rest[$0 * 3 + 2]) } } }
+        if J.isEmpty { J = findJoints(parents, like, frames: base) }; guard J[72].y > 0.2 else { return }
+        let total = Self.beaten.reduce(0) { $0 + $1.3 }; guard let p = palette.device.makeBuffer(length: (base + total) * bones * 48, options: .storageModeShared) else { return }
+        memcpy(p.contents(), palette.contents(), base * bones * 48); let rows = p.contents().bindMemory(to: SIMD4<Float>.self, capacity: (base + total) * bones * 3); var f = base; tracks += [SIMD4<Float>](repeating: .zero, count: max(0, (base + total - trackStart) * 15 - tracks.count))
+        for (name, seconds, stride, n, pose) in Self.beaten {
+            for i in 0..<n { let o = (f + i) * bones * 3; lay(pose(Float(i) / Float(n)), J, parents, rows + o)
+                for (slot, b) in [(2, 5), (3, 3), (4, 0)] { for c in 0..<3 { let r = rows[o + b * 3 + c]; tracks[(f + i - trackStart) * 15 + slot * 3 + c] = SIMD4(r.x, r.y, r.z, simd_dot(r, SIMD4(J[b], 1))) } } }
+            clips[name] = Clip(name: name, start: f, frames: n, seconds: seconds, stride: stride * J[0].y / 0.923, hit: nil); f += n
+        }
+        palette = p
+    }
+
     /// A skeleton shared by all scans, for those (the children) whose own was not kept: parents, and resting joints of a grown-up.
     private static let pattern: ([Int], [V])? = {
         struct W: Decodable { var parents: [Int], rest: [Float] }; let dir = CityMaterials.root.appendingPathComponent("People")

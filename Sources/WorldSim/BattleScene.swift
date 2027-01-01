@@ -145,24 +145,29 @@ final class BattleScene {
         if poses.count < sim.fighters.count * 2 + 8 { poses += Array(repeating: Pose(), count: sim.fighters.count * 2 + 8 - poses.count) }
         for (i, f) in sim.fighters.enumerated() { if !f.alive { poses[i * 2].clip = -1; poses[i * 2 + 1].clip = -1; continue }
             let t = sim.armies[f.side][f.troop], p = on(f.pos); if !seen(p + SIMD3(0, 0.03, 0), t.body == .foot ? 0.10 : 0.30) { continue }
-            let side = f.side, set = looks[side][f.troop], look = set.isEmpty ? horseLook[0] : set[f.look % set.count], k = cm * look.scale, v = simd_length(f.vel), far = simd_distance(p, eye) * sharpness > 2.6, c = paint(side, t), mode = sim.squads[f.squad].mode, era = setup.sides[side].era
-            if showMarkers { let q = SIMD2(p.x, p.z); sprites.append(BattleSprite(pos: SIMD4(p + SIMD3(0, 0.0012, 0), (t.body == .foot ? 0.62 : t.size * 1.05) * cm), color: SIMD4(setup.sides[side].color, 0.55), misc: SIMD4(0, 0, 0, 0), axis: SIMD4(slope(f.pos, 1), 0))); _ = q }
-            switch t.body {
+            let side = f.side, set = looks[side][f.troop], look = set.isEmpty ? horseLook[0] : set[f.look % set.count], k = cm * look.scale, v = simd_length(f.vel), far = simd_distance(p, eye) * sharpness > 2.6, c = paint(side, t), mode = sim.squads[f.squad].mode, kind = f.afoot ? .foot : t.body, flees = f.heart == .runs, yields = f.heart == .yields || f.heart == .freed, era = setup.sides[side].era
+            if showMarkers { let q = SIMD2(p.x, p.z); sprites.append(BattleSprite(pos: SIMD4(p + SIMD3(0, 0.0012, 0), (kind == .foot ? 0.62 : t.size * 1.05) * cm), color: SIMD4(setup.sides[side].color, f.heart == .fights ? 0.55 : 0.22), misc: SIMD4(0, 0, 0, 0), axis: SIMD4(slope(f.pos, 1), 0))); _ = q }
+            switch kind {
             case .foot:
-                let M = m4(p, yaw: f.yaw, scale: k); var clip: BattleClip, u: Float, loop = true; let near = f.target >= 0 && sim.fighters[f.target].alive && simd_distance(sim.fighters[f.target].pos, f.pos) < 3.4, gun = t.grip == .gun, bow = t.grip == .bow
+                let M = m4(p, yaw: f.yaw, scale: k); var clip: BattleClip, u: Float, loop = true; if f.heart == .yields || (flees && !f.armed && v > 0.5) { let (c, u, loop) = f.heart == .yields ? beaten(f) : (.Flee, f.travelled / 2.5 + f.seed, true); if let r = figure(look, M, clip: c, phase: u, loop: loop, pose: i * 2) { dress(r, look, M, t, side, armed: false, far: far) }; continue }
+                if f.heart == .freed { if let r = figure(look, M, clip: mode == .cheer ? .Cheer : .Stand1, phase: mode == .cheer ? time / 1.4 + f.seed : time / 2 + f.seed, loop: true, pose: i * 2) { dress(r, look, M, t, side, armed: false, far: far) }; continue }
+                let near = f.target >= 0 && sim.fighters[f.target].alive && simd_distance(sim.fighters[f.target].pos, f.pos) < 3.4, gun = t.grip == .gun, bow = t.grip == .bow
                 let stand: BattleClip = gun ? .StandG : bow ? .StandB : t.grip == .pole ? .Stand2 : .Stand1, walk: BattleClip = gun ? .WalkG : bow ? .WalkB : t.grip == .pole ? .Walk2 : .Walk1, run: BattleClip = gun ? .RunG : bow ? .RunB : t.grip == .pole ? .Run2 : .Run1
                 let kneel = gun && era >= 7 && f.row == 0
-                if mode == .cheer { clip = .Cheer; u = time / 1.4 + f.seed }
+                if mode == .cheer, f.duty < 0, !flees { clip = .Cheer; u = time / 1.4 + f.seed }
                 else if f.attack >= 0 { u = f.attack; loop = false; switch t.grip { case .gun where !near: clip = kneel ? .Kneel : .Fire; case .bow where !near: clip = .Bow; case .throwing: clip = near ? .Stab : .Throw; case .hand: clip = f.seed > 0.7 ? .Stab : .Slash; case .stab: clip = .Stab; default: clip = .Thrust } }
                 else if v > 2.4 { clip = run; u = f.travelled / 2.11 + f.seed } else if v > 0.35 { clip = walk; u = f.travelled / 1.21 + f.seed }
                 else if gun, f.target >= 0, f.reload < 1.4 || t.cycle < 4 { clip = kneel ? .Kneel : .Fire; u = 0.40; loop = false } else if gun, t.cycle > 6, f.reload > 1.4 { clip = .Ram; u = f.idle / 3 + f.seed } else { clip = stand; u = time / 2 + f.seed }
-                let pole = f.bearer && !(f.attack >= 0); if pole { clip = v > 2.4 ? .Run2 : v > 0.35 ? .Walk2 : mode == .cheer ? .Cheer : .Stand2 }
-                if let r = figure(look, M, clip: clip, phase: u, loop: loop, pose: i * 2) { dress(r, look, M, t, side, armed: clip != .Cheer || t.shield == nil, bearer: f.bearer, seed: f.seed, far: far) }
+                let pole = f.bearer && f.armed && !(f.attack >= 0); if pole { clip = v > 2.4 ? .Run2 : v > 0.35 ? .Walk2 : mode == .cheer ? .Cheer : .Stand2 }
+                if let r = figure(look, M, clip: clip, phase: u, loop: loop, pose: i * 2) { dress(r, look, M, t, side, armed: f.armed && (clip != .Cheer || t.shield == nil), bearer: f.bearer && f.armed, seed: f.seed, far: far) }
             case .rider:
                 let up = slope(f.pos, 1.2), M = m4(p, yaw: f.yaw, scale: cm * 1.04, up: up), hk: BattleClip = v > 2.0 ? .Run : v > 0.4 ? .Walk : .Stand
                 guard let h = figure(horseLook[Int(f.seed * 97) % 2], M, clip: hk, phase: hk == .Run ? f.travelled / 3.62 + f.seed : hk == .Walk ? f.travelled / 1.1 + f.seed : time / 2 + f.seed, loop: true, pose: i * 2 + 1), let saddle = track(h, 0, M) else { continue }
-                let R = saddle * simd_float4x4(diagonal: SIMD4(look.scale / 1.04, look.scale / 1.04, look.scale / 1.04, 1)); var clip = BattleClip.Ride, u = time + f.seed, loop = true; let charging = mode == .charge || f.target >= 0
-                if mode == .cheer { clip = .RideSlash } else if t.grip == .pole { if charging { clip = .RideLance } } else if f.attack >= 0 { clip = t.grip == .gun ? .RideGun : .RideSlash; u = f.attack; loop = false } else if t.grip == .gun, charging { clip = .RideGun; u = 0.35; loop = false }
+                if yields {      // out of the saddle, and hands up beside the horse
+                    let g = min(1, max(0, (sim.time - f.since) / 0.9)), e = g * g * (3 - 2 * g), D = m4(on(f.pos + SIMD2(cosf(f.yaw), -sinf(f.yaw)) * 1.15 * e), yaw: f.yaw, scale: k), y = saddle.columns.3.y - D.columns.3.y; var X = D; X.columns.3.y += y * (1 - e) * (1 - e * 0.3)
+                    let (c, u, loop) = g < 1 ? (.Ride, 0, true) : f.heart == .freed ? (mode == .cheer ? .Cheer : .Stand1, time / 1.4 + f.seed, true) : beaten(f); if let r = figure(look, X, clip: c, phase: u, loop: loop, pose: i * 2) { dress(r, look, X, t, side, armed: false, far: far) }; continue }
+                let R = saddle * simd_float4x4(diagonal: SIMD4(look.scale / 1.04, look.scale / 1.04, look.scale / 1.04, 1)); var clip = BattleClip.Ride, u = time + f.seed, loop = true; let charging = !flees && (mode == .charge || f.target >= 0)
+                if mode == .cheer, !flees { clip = .RideSlash } else if t.grip == .pole { if charging { clip = .RideLance } } else if f.attack >= 0 { clip = t.grip == .gun ? .RideGun : .RideSlash; u = f.attack; loop = false } else if t.grip == .gun, charging { clip = .RideGun; u = 0.35; loop = false }
                 if let r = figure(look, R, clip: clip, phase: u, loop: loop, pose: i * 2) { dress(r, look, R, t, side, armed: true, far: far) }
             case .chariot:
                 let up = slope(f.pos, 1.5), M = m4(p, yaw: f.yaw, scale: cm, up: up); put(.chariot, M, c)
@@ -179,6 +184,8 @@ final class BattleScene {
                 let pole = M * SIMD4(0.9, 2.2, -2.0, 1); flag(SIMD3(pole.x, pole.y, pole.z), setup.sides[side].color * 0.8, 0.45, f.seed)
             }
         }
+        /// Hands up at first; after a while the beaten go down on their knees, most of them.
+        func beaten(_ f: BattleFighter) -> (BattleClip, Float, Bool) { let t = sim.time - f.since - 2.5 - f.seed * 6; if t < 0 || f.seed * 13 - floorf(f.seed * 13) < 0.2 { return (.Yield, time / 2.6 + f.seed, true) }; return t < 1.5 ? (.YieldDown, t / 1.5, false) : (.YieldKneel, time / 4 + f.seed, true) }
         /// Throwing arms swing up as they loose and are wound down again afterwards.
         func engine(_ t: BattleTroop, _ reload: Float, _ attack: Float, _ M: simd_float4x4, _ c: SIMD3<Float>) {
             let long: Float = t.mesh == .trebuchet ? 2.3 : 1.35, over: Float = t.mesh == .trebuchet ? -0.25 : -0.05; var a = long
@@ -189,8 +196,9 @@ final class BattleScene {
         // ---- the fallen
         for q in sim.corpses { var p = on(q.pos); p.y += q.y * cm - max(0, q.age - 54) * 0.0022; if !seen(p, 0.10) { continue }
             let t = sim.armies[q.side][q.troop], set = looks[q.side][q.troop], look = q.horse || set.isEmpty ? horseLook[Int(q.seed * 97) % 2] : set[q.look % set.count], M = m4(p, yaw: q.yaw, scale: cm * look.scale, up: slope(q.pos, 0.8))
-            if let r = figure(look, M, clip: q.clip, phase: q.age / 1.4, loop: false, pose: nil), !q.horse { dress(r, look, M, t, q.side, armed: true, far: simd_distance(p, eye) * sharpness > 2.6) } }
-        for w in sim.wrecks { let q = SIMD2(w.pos.x, w.pos.z), p = on(q) - SIMD3(0, max(0, w.age - 50) * 0.008, 0); if !seen(p, 0.3) { continue }; let ch = w.burn > 0 ? min(1, w.age / 6) * min(1, w.burn + 0.35) * 0.86 : 0.1, c = paint(w.side, nil, drab: setup.sides[w.side].era >= 10) * 0.7, M = m4(p, yaw: w.yaw, scale: cm, up: slope(q, 2)) * spin(w.pitch, simd_normalize(SIMD3(0.4, 0, 1))); put(w.mesh, M, c, char: ch); if let g = w.turret { put(g, M * spin(w.turretYaw, SIMD3(0, 1, 0), at: w.turretAt) * spin(g == .catapultArm || g == .trebuchetArm ? -1.4 : 0.12, SIMD3(1, 0, 0)), c, char: ch) } }
+            if let r = figure(look, M, clip: q.clip, phase: q.age / 1.4, loop: false, pose: nil), !q.horse { dress(r, look, M, t, q.side, armed: q.armed, far: simd_distance(p, eye) * sharpness > 2.6) } }
+        for w in sim.wrecks { let q = SIMD2(w.pos.x, w.pos.z), p = on(q) - SIMD3(0, max(0, w.age - 50) * 0.008, 0); if !seen(p, 0.3) { continue }; let ch = w.burn > 0 ? min(1, w.age / 6) * min(1, w.burn + 0.35) * 0.86 : 0.1, c = paint(w.side, nil, drab: setup.sides[w.side].era >= 10) * 0.7, M = m4(p, yaw: w.yaw, scale: cm, up: slope(q, 2)) * spin(w.pitch, simd_normalize(SIMD3(0.4, 0, 1))); put(w.mesh, M, c, char: ch); if let g = w.turret { put(g, M * spin(w.turretYaw, SIMD3(0, 1, 0), at: w.turretAt) * spin(g == .catapultArm || g == .trebuchetArm ? -1.4 : w.left ? 0 : 0.12, SIMD3(1, 0, 0)), c, char: ch) } }
+        for l in sim.litter { let p = on(l.pos) + SIMD3(0, 0.04 * cm, 0); if seen(p, 0.05), simd_distance(p, eye) * sharpness < 4 { put(l.mesh, m4(p, yaw: l.yaw, scale: cm, up: slope(l.pos, 0.6)) * spin(.pi / 2, SIMD3(1, 0, 0)), paint(l.side, nil)) } }
         for (p, d) in sim.stuck { let q = p * cm; if simd_distance(q, eye) * sharpness < 3, seen(q, 0.03) { put(.arrow, along(q, d, scale: cm), .one) } }
         for s in sim.shots { if let m = s.mesh { let q = s.pos * cm; if seen(q, 0.1) { put(m, along(q, s.vel, scale: cm * (m == .arrow ? 1.25 : s.kind == .sam ? 0.62 : 1)), .one) } } }
 
@@ -231,5 +239,5 @@ final class BattleScene {
 
     /// For following a fighter with the camera.
     func pick(origin: SIMD3<Float>, dir: SIMD3<Float>) -> Int? { sim?.pick(origin: origin / cityMetre, dir: dir)?.0 }
-    func head(_ i: Int) -> (SIMD3<Float>, Float)? { guard let s = sim, s.fighters.indices.contains(i), s.fighters[i].alive else { return nil }; let f = s.fighters[i], q = f.pos * cityMetre; return (SIMD3(q.x, world.ground.height(q) + (s.armies[f.side][f.troop].body == .foot ? 1.58 : 2.2) * cityMetre, q.y), f.yaw) }
+    func head(_ i: Int) -> (SIMD3<Float>, Float)? { guard let s = sim, s.fighters.indices.contains(i), s.fighters[i].alive else { return nil }; let f = s.fighters[i], q = f.pos * cityMetre; return (SIMD3(q.x, world.ground.height(q) + (f.heart == .yields ? 1.2 : f.afoot || s.armies[f.side][f.troop].body == .foot ? 1.58 : 2.2) * cityMetre, q.y), f.yaw) }
 }
