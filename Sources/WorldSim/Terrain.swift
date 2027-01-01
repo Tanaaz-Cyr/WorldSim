@@ -90,6 +90,8 @@ struct TerrainData {
     var gridRiver: [Float]
     /// Water on the fine map, one byte per texel: 255 open sea, up to 200 on a river, 0 dry land.
     var water: [UInt8]
+    /// The rivers as a network that meltwater runs down.
+    var drainage: Drainage
 }
 
 /// Builds an Earth-like procedural world on the sphere. Everything is evaluated
@@ -125,7 +127,6 @@ final class TerrainGenerator {
     private let oceanMid = SIMD3<Float>(0.018, 0.105, 0.230)
     private let oceanShallow = SIMD3<Float>(0.040, 0.285, 0.405)
     private let oceanLagoon = SIMD3<Float>(0.080, 0.450, 0.500)
-    private let snowColor = SIMD3<Float>(0.900, 0.930, 0.955)
     private let seaIceColor = SIMD3<Float>(0.820, 0.885, 0.935)
     private let rockDark = SIMD3<Float>(0.280, 0.255, 0.235)
     private let rockLight = SIMD3<Float>(0.560, 0.500, 0.430)
@@ -536,6 +537,7 @@ final class TerrainGenerator {
         /// Anti-aliased river coverage on the albedo texture grid (0…1), traced
         /// along the flow paths from each river cell to the cell it drains into.
         var mask: [Float]
+        var drainage: Drainage
         var riverCellCount: Int
         var maxRainfall: Float
     }
@@ -734,6 +736,7 @@ final class TerrainGenerator {
         //    painted rivers follow the real flow paths smoothly at any zoom.
         let tw = TerrainData.texW, th = TerrainData.texH
         var mask = [Float](repeating: 0, count: tw * th)
+        var near = [UInt8](repeating: 0, count: tw * th)
         let cellW = Float(tw) / Float(rw)   // texels per hydro cell in longitude (2)
         let cellH = Float(th) / Float(rh)   // texels per hydro cell in latitude (2)
         for r in 0..<rh {
@@ -755,7 +758,7 @@ final class TerrainGenerator {
                     y1 = (Float(rr) + 0.5) * cellH
                 }
                 let rad = (0.30 + 0.85 * st) * (Float(tw) / 2048.0)   // same physical width in texels at any texture resolution
-                let pad = Int(ceilf(rad + 1.5))
+                let reach = (1.2 + 2.9 * st) * (Float(tw) / 4096), pad = Int(ceilf(rad + max(1.5, reach)))      // how far a flood spreads beyond the banks
                 let minX = Int(floorf(min(x0, x1))) - pad, maxX = Int(ceilf(max(x0, x1))) + pad
                 let minY = Int(floorf(min(y0, y1))) - pad, maxY = Int(ceilf(max(y0, y1))) + pad
                 if maxY < 0 || minY > th - 1 { continue }
@@ -771,9 +774,10 @@ final class TerrainGenerator {
                         let qx = x0 + vx * t, qy = y0 + vy * t
                         let dx = px - qx, dy = py - qy
                         let d = sqrtf(dx * dx + dy * dy)
+                        let tx = ((txx % tw) + tw) % tw, close = UInt8(clampf(1 - (d - rad) / reach, 0, 1) * 255)
+                        if close > near[base + tx] { near[base + tx] = close }
                         if d >= rad + 0.75 { continue }
                         let cov = smoothstepf(rad + 0.75, rad - 0.55, d)
-                        let tx = ((txx % tw) + tw) % tw
                         let val = cov * (0.72 + 0.28 * st)
                         if val > mask[base + tx] { mask[base + tx] = val }
                     }
@@ -781,7 +785,31 @@ final class TerrainGenerator {
             }
         }
 
-        return RiverNetwork(strength: strength, gridRiver: gridRiver, gridRainfall: gridRainfall, mask: mask, riverCellCount: riverCells, maxRainfall: maxRain)
+        // 9. The same network for the meltwater: river cells from the hills down, the land each of them drains, and the
+        //    cells beside them that share their water level on the map.
+        // Soft banks: without the steps and knots of the routing grid.
+        for _ in 0..<4 { let was = near; near.withUnsafeMutableBufferPointer { b in was.withUnsafeBufferPointer { s in
+            DispatchQueue.concurrentPerform(iterations: th - 2) { k in let o = (k + 1) * tw; for x in 0..<tw {
+                let l = o + (x == 0 ? tw - 1 : x - 1), e = o + (x == tw - 1 ? 0 : x + 1), i = o + x, sides = Int(s[l]) + Int(s[e]) + Int(s[i - tw]) + Int(s[i + tw])
+                if sides > 0 { b[i] = UInt8((Int(s[i]) * 4 + sides) / 8) } } } } } }
+        var net = Drainage(); net.near = near
+        var place = [Int32](repeating: -1, count: hn)
+        for k in stride(from: orderCount - 1, through: 0, by: -1) where strength[Int(order[k])] > 0 { place[Int(order[k])] = Int32(net.cells.count); net.cells.append(order[k]) }
+        net.down = net.cells.map { let r = receiver[Int($0)]; return r >= 0 ? place[Int(r)] : -1 }
+        var drains = place, areas: [Int64: Float] = [:]
+        for k in 0..<orderCount {
+            let i = Int(order[k]); if elev[i] <= 0 { continue }; if drains[i] < 0, receiver[i] >= 0 { drains[i] = drains[Int(receiver[i])] }; if drains[i] < 0 { continue }
+            let r = i / rw, cell = (r / sy) * gw + (i % rw) / sx; areas[Int64(cell) << 32 | Int64(drains[i]), default: 0] += cosf((90 - (Float(r) + 0.5) / Float(rh) * 180) * .pi / 180)
+        }
+        for (key, a) in areas.sorted(by: { $0.key < $1.key }) { net.from.append(Int32(key >> 32)); net.into.append(Int32(key & 0xFFFF_FFFF)); net.land.append(a) }
+        var level = place
+        for _ in 0..<3 { let was = level; for i in 0..<hn where was[i] < 0 {
+            let r = i / rw, c = i % rw; var best: Float = 0
+            for dr in -1...1 where r + dr >= 0 && r + dr < rh { for dc in -1...1 { let j = was[(r + dr) * rw + (c + dc + rw) % rw]; if j >= 0, strength[Int(net.cells[Int(j)])] > best { best = strength[Int(net.cells[Int(j)])]; level[i] = j } } }
+        } }
+        for i in 0..<hn where level[i] >= 0 { net.beside.append(Int32(i)); net.river.append(level[i]) }
+
+        return RiverNetwork(strength: strength, gridRiver: gridRiver, gridRainfall: gridRainfall, mask: mask, drainage: net, riverCellCount: riverCells, maxRainfall: maxRain)
     }
 
     // MARK: - Albedo
@@ -840,24 +868,15 @@ final class TerrainGenerator {
         let patchShade = 0.916 + 0.13 * smoothstepf(-0.35, 0.35, mott)
         col *= patchShade
 
-        // Rock and alpine snow on high terrain (driven by the fine relief so
-        // ridgelines, crags and snowfields read clearly from close up).
+        // Rock on high terrain (driven by the fine relief so ridgelines and
+        // crags read clearly from close up).
         let elevN = elevFine + d1 * 0.045
         let rockMix = smoothstepf(0.50, 0.74, elevN)
         let rockN = d1 + d2 * 0.3 + f2 * 0.45 + f3 * 0.2
         let rockCol = mix3(rockDark, rockLight, smoothstepf(-0.35, 0.4, rockN))
-        let highSnow = smoothstepf(0.66, 0.86, elevN) * smoothstepf(7.0, -4.0, s.temp)
         col = mix3(col, rockCol, rockMix > 0.01 ? max(rockMix, 0.6) : 0)
         bare = max(bare, rockMix * 0.80)
-        col = mix3(col, snowColor * (0.94 + 0.06 * d2 + 0.04 * f2), highSnow)
-        bare = max(bare, highSnow)
-
-        // Polar ice caps and snow cover.
-        let snowMix = max(s.ice, smoothstepf(-2.0, -9.0, s.temp + d1 * 3.0))
-        let snowCol = snowColor * (0.93 + 0.07 * d1 + 0.03 * d2 + 0.035 * f2)
-        let snowCover = smoothstepf(0.30, 0.72, snowMix + d2 * 0.06 + f2 * 0.05)
-        col = mix3(col, snowCol, snowCover > 0.01 ? max(snowCover, 0.5) : 0)
-        bare = max(bare, snowCover)
+        // Snow and ice on land are not painted here: they come and go (see `SnowCover`).
 
         // Fine grain.
         var grain: Float = 0.92
@@ -1022,7 +1041,8 @@ final class TerrainGenerator {
             gridCloud: gridCloud,
             gridBiome: gridBiome,
             gridRiver: rivers.gridRiver,
-            water: (0..<(tw * th)).map { surface[$0 * 4 + 3] > 127 ? 255 : UInt8(clampf(riverMask[$0], 0, 1) * 200) }
+            water: (0..<(tw * th)).map { surface[$0 * 4 + 3] > 127 ? 255 : UInt8(clampf(riverMask[$0], 0, 1) * 200) },
+            drainage: rivers.drainage
         )
     }
 }

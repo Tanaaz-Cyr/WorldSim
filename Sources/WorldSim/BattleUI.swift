@@ -65,8 +65,8 @@ struct BattleWindowView: View {
     @AppStorage("battleMarkers") private var markers = true
 
     private func label(_ s: String, _ c: Color = Theme.faint, _ size: CGFloat = 8.2) -> some View { Text(s).font(.system(size: size, weight: .bold, design: .rounded)).tracking(0.9).foregroundColor(c).lineLimit(1) }
-    private func figure(_ name: String, _ v: Int, _ tint: Color) -> some View {
-        VStack(spacing: 0) { Text("\(v)").font(.system(size: 15, weight: .heavy, design: .rounded)).monospacedDigit().foregroundColor(v > 0 ? tint : Theme.faint); label(name, Theme.faint, 7.4) }.frame(minWidth: 44)
+    private func figure(_ name: String, _ v: Int, of all: Int? = nil, _ tint: Color) -> some View {
+        VStack(spacing: 0) { (Text("\(v)").font(.system(size: 15, weight: .heavy, design: .rounded)).foregroundColor(v > 0 ? tint : Theme.faint) + Text(all.map { " / \($0)" } ?? "").font(.system(size: 9.5, weight: .bold, design: .rounded)).foregroundColor(Theme.faint)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6); label(name, Theme.faint, 7.4) }.frame(minWidth: 44)
     }
 
     var body: some View {
@@ -83,6 +83,7 @@ struct BattleWindowView: View {
                             GeometryReader { g in HStack(spacing: 2) { RoundedRectangle(cornerRadius: 2).fill(b.attacker.color.uiColor).frame(width: max(0, g.size.width * share - 1)); RoundedRectangle(cornerRadius: 2).fill(b.defender.color.uiColor) }.clipShape(Capsule()) }.frame(height: 9)
                             Text(b.ending ?? (b.assessment.leader.flatMap { l in l == war.attacker ? b.attacker.name : l == war.defender ? b.defender.name : nil }.map { "\($0) is winning · \(Int((b.assessment.margin * 100).rounded()))% edge" } ?? "Evenly matched"))
                                 .font(.system(size: 11.5, weight: .heavy, design: .rounded)).foregroundColor(b.ending != nil ? Theme.amber : Theme.green).lineLimit(1).minimumScaleFactor(0.7)
+                            TimelineView(.periodic(from: .now, by: 0.5)) { _ in if b.ending == nil, b.scene.ready, let w = b.scene.sim.fought { Text(w == 2 ? "Nobody is left on this battlefield" : "\(w == 0 ? b.attacker.name : b.defender.name) won this battle").font(.system(size: 11, weight: .heavy, design: .rounded)).foregroundColor(Theme.amber).lineLimit(1).minimumScaleFactor(0.7) } }
                             label("\(app.paused ? "PAUSED · " : "")\(formatLocalClock(r.localSeconds, withSeconds: false)) LOCAL · \(r.condition.displayName.uppercased()) · \(String(format: "%.0f°C", r.tempC)) · \((r.biomeType == .ocean || r.biomeType == .seaIce ? b.layout.biome.displayName + " coast" : r.biome).uppercased())").minimumScaleFactor(0.6)
                         }.frame(width: 290).padding(.top, 2)
                         side(b.defender, "DEFENDER", 1, b, troops: war.troopsDefender ?? 0, deaths: war.deathsDefender ?? 0, ships: war.shipsLostDefender ?? 0, planes: war.planesLostDefender ?? 0, trailing: true)
@@ -116,14 +117,14 @@ struct BattleWindowView: View {
                 if !trailing { TinyChip(text: role, color: Theme.coral) }
             }
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                let c = b.scene.ready ? b.scene.sim.count[k] : BattleCount(), a = b.scene.ready ? b.scene.sim.armies[k] : []
+                let c = b.scene.ready ? b.scene.sim.count[k] : BattleCount(), s = b.scene.ready ? b.scene.sim.start[k] : BattleCount(), a = b.scene.ready ? b.scene.sim.armies[k] : []
                 HStack(spacing: 6) {
-                    figure("FOOT", c.men, Theme.text)
-                    if a.contains(where: { $0.role == .cavalry }) { figure("MOUNTED", c.riders, Theme.text) }
-                    if a.contains(where: { $0.role == .guns || $0.role == .antiAir }) { figure("GUNS", c.guns, Theme.amber) }
-                    if a.contains(where: { $0.role == .armour }) { figure("ARMOUR", c.tanks, Theme.amber) }
-                    if b.scene.setup.coastal, b.scene.setup.sides[k].ships > 0 { figure("SHIPS", c.ships, Theme.cyan) }
-                    if b.scene.setup.sides[k].air > 0, b.scene.setup.sides[k].planes > 0 { figure("AIRCRAFT", c.planes, Theme.cyan) }
+                    figure("FOOT", c.men, of: s.men, Theme.text)
+                    if a.contains(where: { $0.role == .cavalry }) { figure("MOUNTED", c.riders, of: s.riders, Theme.text) }
+                    if a.contains(where: { $0.role == .guns || $0.role == .antiAir }) { figure("GUNS", c.guns, of: s.guns, Theme.amber) }
+                    if a.contains(where: { $0.role == .armour }) { figure("ARMOUR", c.tanks, of: s.tanks, Theme.amber) }
+                    if b.scene.setup.coastal, b.scene.setup.sides[k].ships > 0 { figure("SHIPS", c.ships, of: s.ships, Theme.cyan) }
+                    if b.scene.setup.sides[k].air > 0, b.scene.setup.sides[k].planes > 0 { figure("AIRCRAFT", c.planes, of: s.planes, Theme.cyan) }
                     figure("FALLEN", c.fallen, Theme.coral)
                 }
             }

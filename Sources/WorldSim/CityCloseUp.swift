@@ -52,7 +52,7 @@ final class CityCloseUp {
     }
 
     /// A point half-way between two others is moved by the bones of both.
-    private static func blend(_ a: CityTailor.Vertex, _ b: CityTailor.Vertex) -> (UInt32, UInt32) {
+    static func blend(_ a: CityTailor.Vertex, _ b: CityTailor.Vertex) -> (UInt32, UInt32) {
         if a.j == b.j, a.w == b.w { return (a.j, a.w) }
         var l: [(bone: UInt32, w: Int)] = []
         for q in [a, b] { for k in 0..<4 { let w = Int((q.w >> (8 * UInt32(k))) & 255); if w == 0 { continue }; let j = (q.j >> (8 * UInt32(k))) & 255; if let i = l.firstIndex(where: { $0.bone == j }) { l[i].w += w } else { l.append((j, w)) } } }

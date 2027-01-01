@@ -5,7 +5,11 @@ import simd
 enum CityFashion {
     typealias C = SIMD3<Float>
     /// Colours are linear; w names the material (0 plain weave, 1 stripes, 2 checks, 3 fur, 5 straw, 6 felt, 7 technical, 8 glowing; 4 stretched umbrella cloth, 10 polished wood or metal).
-    struct Look { var wear: CityWear; var main: SIMD4<Float>, second: SIMD4<Float>, trim: SIMD4<Float>, top: SIMD4<Float>; var sleeve: C, legs: C, split: Float?; var tight = false, bareLegs = false, bareArms = false, bare = C(0.3, 0.2, 0.15) }
+    struct Look: Equatable, Codable { var wear: CityWear; var main: SIMD4<Float>, second: SIMD4<Float>, trim: SIMD4<Float>, top: SIMD4<Float>; var sleeve: C, legs: C, split: Float?; var tight = false, bareLegs = false, bareArms = false, bare = C(0.3, 0.2, 0.15)
+        /// Colours of a cloak and of an apron; without them a cloak takes the second colour and an apron that of the hat.
+        var over: SIMD4<Float>?, apron: SIMD4<Float>?
+        /// Aprons are of cloth, whatever the hat is made of.
+        var bib: SIMD4<Float> { apron ?? ([3, 5, 6].contains(Int(top.w + 0.5)) ? top.w > 4.5 && top.w < 5.5 ? SIMD4(0.24, 0.17, 0.10, 0) : SIMD4(top.x, top.y, top.z, 0) : top) } }
 
     private static let linen = [C(0.50, 0.45, 0.35), C(0.42, 0.36, 0.26), C(0.58, 0.54, 0.46)], wool = [C(0.24, 0.17, 0.10), C(0.33, 0.27, 0.19), C(0.15, 0.10, 0.065), C(0.20, 0.18, 0.15)]
     private static let hide = [C(0.24, 0.145, 0.08), C(0.32, 0.21, 0.12), C(0.155, 0.095, 0.055), C(0.36, 0.28, 0.19), C(0.11, 0.075, 0.05)], straw = C(0.50, 0.38, 0.18), leather = C(0.085, 0.045, 0.024), white = C(0.62, 0.60, 0.55), black = C(0.022, 0.021, 0.022)

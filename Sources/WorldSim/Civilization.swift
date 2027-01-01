@@ -826,6 +826,9 @@ struct City: Codable, Identifiable {
     var mapFoundingEra: Int? = nil
     /// Who leads the city, and the ten people who could (see CityLeader.swift).
     var leader: CityLeader? = nil
+    /// People of the city whom the player has talked with, and the places left empty by those who went away for good.
+    var souls: [CitySoul]? = nil
+    var gone: [CityGone]? = nil
     var leaderCandidates: [CityLeader]? = nil
     /// People put forward so far: seeds the next one.
     var leaderSerial: Int? = nil
@@ -3901,6 +3904,7 @@ final class CivilizationSimulation {
     private func biome(ofCity c: City) -> Biome { weather.flatMap { $0.biome.indices.contains(c.cellIndex) ? Biome(rawValue: $0.biome[c.cellIndex]) : nil } ?? .grassland }
     /// Gives every new city the beliefs of those who founded it and, once a month, lets faiths spread, fade and arise.
     private func updateFaiths() {
+        walkSouls()
         func alive(_ i: Int) -> Bool { nations.indices.contains(i) && nations[i].isFounded && nations[i].isAlive }
         for ci in cities.indices where cities[ci].faiths?.isEmpty != false && alive(cities[ci].ownerIndex) {
             let c = cities[ci], kin = cities.indices.filter { $0 != ci && cities[$0].ownerIndex == c.ownerIndex && cities[$0].faiths?.isEmpty == false }
@@ -3917,13 +3921,14 @@ final class CivilizationSimulation {
         let years = (elapsedDays - last) / 365.2425; guard years >= 1.0 / 12 else { return }; faithDay = elapsedDays
         let known = Dictionary(faiths.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }), before = cities
         // Where a saint is, people listen; and a faith whose saint lives, or that is young, is not forgotten for being small.
-        var gifts: [UUID: [UUID: Double]] = [:]; for f in faiths { if let s = f.saint { gifts[s.city, default: [:]][f.id] = Saint.gift(s.persuasion) } }; let keep = Set(faiths.filter { $0.saint != nil || $0.byPlayer == true && elapsedDays - $0.bornDay < 80 * 365.2425 }.map(\.id))
+        let told = Set(cities.flatMap { ($0.souls ?? []).filter { $0.preaching(elapsedDays) }.compactMap(\.faith) })
+        var gifts: [UUID: [UUID: Double]] = [:]; for f in faiths { if let s = f.saint { gifts[s.city, default: [:]][f.id] = Saint.gift(s.persuasion) } }; for c in cities { for s in c.souls ?? [] { if let f = s.faith, s.preaching(elapsedDays) { gifts[c.id, default: [:]][f] = max(gifts[c.id]?[f] ?? 0, 0.6 * Saint.gift(s.persuasion)) } } }; let keep = Set(faiths.filter { told.contains($0.id) || $0.saint != nil || $0.byPlayer == true && elapsedDays - $0.bornDay < 80 * 365.2425 }.map(\.id))
         for ci in cities.indices where alive(cities[ci].ownerIndex) {
             guard var mine = cities[ci].faiths else { continue }; let c = before[ci]; var near: [([FaithShare], Double)] = []
             for (k, o) in before.enumerated() where k != ci { guard let f = o.faiths else { continue }; let x = abs(o.lon - c.lon), d = abs(o.lat - c.lat) + min(x, 360 - x) * cos(c.lat * .pi / 180), own = o.ownerIndex == c.ownerIndex; if own || d < 18 { near.append((f, (own ? 1 : 0.25) / (1 + d / 6))) } }
             FaithHistory.step(&mine, faiths: known, era: nations[c.ownerIndex].era, day: elapsedDays, years: years, near: near, city: c.id, gift: gifts[c.id] ?? [:], keep: keep); cities[ci].faiths = mine
         }
-        walkSaints(years)
+        walkSaints(years); walkPreachers(years)
         // Now and then someone somewhere hears a new voice.
         for i in nations.indices where alive(i) && nations[i].population > 400 {
             var r = SplitMix64(seed: UInt64(bitPattern: Int64(elapsedDays * 24)) ^ UInt64(i) &* 0x9E37_79B9_7F4A_7C15); guard Double(r.nextFloat()) < years * 0.0016 else { continue }
@@ -3931,21 +3936,141 @@ final class CivilizationSimulation {
             let form: FaithForm = now == .spirits ? .idols : now == .idols ? (e >= 1 ? .gods : .spirits) : now == .gods ? (e >= 2 ? .one : .gods) : x < 0.7 ? .one : .gods
             bring(FaithHistory.make(form, biome: biome(ofCity: cities[ci]), city: cities[ci].name, day: elapsedDays, &r), to: ci, share: 0.04)
         }
-        count(); let held = Set(cities.flatMap { ($0.faiths ?? []).map(\.faith) + ($0.census ?? []).flatMap { $0.shares.keys } }).union(faiths.filter { $0.saint != nil }.map(\.id)); faiths.removeAll { !held.contains($0.id) }; revision += 1
+        count(); let held = Set(cities.flatMap { ($0.faiths ?? []).map(\.faith) + ($0.census ?? []).flatMap { $0.shares.keys } }).union(faiths.filter { $0.saint != nil }.map(\.id)).union(cities.flatMap { ($0.souls ?? []).compactMap(\.faith) }); faiths.removeAll { !held.contains($0.id) }; revision += 1
     }
     private func bring(_ f: Faith, to ci: Int, share: Double) {
         faiths.append(f); var c = cities[ci].faiths ?? []; for i in c.indices { c[i].share *= 1 - share }; c.append(FaithShare(faith: f.id, share: share, since: elapsedDays)); FaithHistory.settle(&c, day: elapsedDays); cities[ci].faiths = c; revision += 1
     }
     /// Writes down how many live in each city and what they believe.
     private func count() { for ci in cities.indices { guard let f = cities[ci].faiths, cities[ci].population >= 1 else { continue }; var l = cities[ci].census ?? []; FaithCensus.add(&l, day: elapsedDays, people: cities[ci].population, faiths: f); if l != cities[ci].census { cities[ci].census = l } } }
+    private func share(_ ci: Int, _ f: UUID) -> Double { cities[ci].faiths?.first { $0.faith == f }?.share ?? 0 }
+    /// `more` of everyone joins a faith, out of all the others alike.
+    private func win(_ ci: Int, _ f: UUID, _ more: Double) {
+        guard var c = cities[ci].faiths, more > 0 else { return }; let old = share(ci, f), new = min(0.97, old + more), k = (1 - new) / max(1e-9, 1 - old); for i in c.indices where c[i].faith != f { c[i].share *= k }
+        if let i = c.firstIndex(where: { $0.faith == f }) { c[i].share = new } else { c.append(FaithShare(faith: f, share: new, since: elapsedDays)) }; FaithHistory.settle(&c, day: elapsedDays, keep: [f]); cities[ci].faiths = c
+    }
+    /// People whom God sent to preach win others where they live, for as long as they live.
+    private func walkPreachers(_ years: Double) {
+        for ci in cities.indices { for si in (cities[ci].souls ?? []).indices { let s = cities[ci].souls![si]; guard s.preaching(elapsedDays), let id = s.faith, let f = faith(id) else { continue }
+            let p = max(1, cities[ci].population), now = share(ci, id), room = max(0, 1 - now / FaithHistory.reach(f, city: cities[ci].id)); win(ci, id, min(0.004 * years, (2 + 8 * s.persuasion) * years / p) * room)
+            cities[ci].souls![si].won += max(0, share(ci, id) - now) * p + now * p * (1 - exp(-FaithHistory.pace * 0.6 * Saint.gift(s.persuasion) * room * years)) } }
+    }
+
+    // MARK: People who have talked with God
+
+    /// Where someone is remembered: the place in the list of cities, and in the list of its people.
+    private func soulAt(_ key: UInt64) -> (Int, Int)? { for ci in cities.indices { if let k = cities[ci].souls?.firstIndex(where: { $0.key == key }) { return (ci, k) } }; return nil }
+    func soul(_ key: UInt64) -> CitySoul? { soulAt(key).map { cities[$0.0].souls![$0.1] } }
+    func soulCity(_ key: UInt64) -> City? { soulAt(key).map { cities[$0.0] } }
+
+    /// Something said between God and someone of a city. Whoever is spoken to for the first time is remembered from then on.
+    @discardableResult
+    func addSoulWord(cityID: UUID, key: UInt64, life: CityLife?, byGod: Bool, text: String) -> Bool {
+        if soulAt(key) == nil, let life, let ci = cityIndex(id: cityID) {
+            var s = CitySoul(key: key, life: life), r = SplitMix64(seed: key ^ 0xFA17), x = Double(r.nextFloat()); s.faith = (cities[ci].faiths ?? []).first { x -= $0.share; return x <= 0 }?.faith ?? cities[ci].faiths?.first?.faith
+            var all = cities[ci].souls ?? []; if all.count >= 80, let i = all.indices.filter({ all[$0].life.dies < elapsedDays || !all[$0].moved && all[$0].preaches == nil }).min(by: { (all[$0].talk.last?.day ?? 0) < (all[$1].talk.last?.day ?? 0) }) { all.remove(at: i) }; all.append(s); cities[ci].souls = all
+        }
+        guard let (ci, k) = soulAt(key) else { return false }
+        if let w = life?.who, let c = w.closet, cities[ci].souls![k].life.who.closet?.fits(era: w.era, child: w.child, female: w.female) != true { cities[ci].souls![k].life.own(c) }
+        // What the city has seen of them since is part of their life too.
+        if let life, life.events.count > cities[ci].souls![k].life.events.count { cities[ci].souls![k].life = life; cities[ci].souls![k].stamp += 1 }
+        cities[ci].souls![k].talk = Array((cities[ci].souls![k].talk + [LeaderWord(visitor: byGod, text: text, day: elapsedDays)]).suffix(80)); revision += 1; return true
+    }
+
+    /// The nearest cities of other peoples, as someone in this city would have heard of them.
+    func peoples(near c: City, most: Int = 6) -> [City] {
+        func d(_ q: City) -> Double { Self.distanceDegrees(lat1: c.lat, lon1: c.lon, lat2: q.lat, lon2: q.lon) }
+        var seen = Set<Int>(); return cities.filter { $0.id != c.id && $0.ownerIndex != c.ownerIndex && nations.indices.contains($0.ownerIndex) && nations[$0.ownerIndex].isAlive }.sorted { d($0) < d($1) }.filter { seen.insert($0.ownerIndex).inserted }.prefix(most).map { $0 }
+    }
+    private func destination(_ name: String, from c: City) -> City? {
+        func plain(_ s: String) -> String { s.lowercased().folding(options: .diacriticInsensitive, locale: nil).replacingOccurrences(of: "^the ", with: "", options: .regularExpression) }
+        func d(_ q: City) -> Double { Self.distanceDegrees(lat1: c.lat, lon1: c.lon, lat2: q.lat, lon2: q.lon) }
+        let n = plain(name), others = cities.filter { $0.id != c.id && nations.indices.contains($0.ownerIndex) }.sorted { d($0) < d($1) }; func fits(_ s: String) -> Bool { let p = plain(s); return n.count > 2 && (p == n || p.contains(n) || n.contains(p) || n.contains(p.split(separator: " ").first.map(String.init) ?? p)) }
+        return others.first { plain($0.name) == n } ?? others.first { $0.ownerIndex != c.ownerIndex && fits(nations[$0.ownerIndex].name) } ?? others.first { fits($0.name) } ?? peoples(near: c, most: 1).first ?? others.first
+    }
+
+    /// Carries out what God asked of someone, and tells what there is to be seen of it.
+    /// `spouse`: whoever of the town the streets have found for a marriage.
+    func obey(_ key: UInt64, _ orders: [SoulOrder], spouse: CityLife? = nil) -> [SoulTask] {
+        guard let (ci, k) = soulAt(key) else { return [] }; var s = cities[ci].souls![k], out: [SoulTask] = []; let day = elapsedDays, c = cities[ci], era = nations.indices.contains(c.ownerIndex) ? nations[c.ownerIndex].era : 0, before = s.stamp; guard day < s.life.dies else { return [] }
+        var bond: (UInt64, CityLife)?, closet = s.life.who.closet, lacks: [String] = [], on: [String] = [], off: [String] = []
+        for o in orders {
+            switch o {
+            case .wear(let t): if let r = closet?.wear(t) { on += r.on; lacks += r.lacks }
+            case .takeOff(let t): if let r = closet?.takeOff(t) { off += r.off; lacks += r.lacks }
+            case .act(let a): if let q = SoulOrder.acts[a], s.journey == nil { out.append(.act(q.clips, q.doing, q.seconds)) }
+            case .deed(let t): s.life.note(day, t.prefix(1).uppercased() + t.dropFirst() + (t.lowercased().contains("god") ? "" : ", as God had asked"), "sun.max.fill")
+            case .secret(let t): let new = s.secret == nil; s.secret = t; if new { s.life.note(day, "Told God a secret", "lock.open.fill") }
+            case .nameChild(let n, let girl):
+                if s.life.age(day) < 14 || s.life.who.child { continue }
+                if s.life.nameNext(n, female: girl, day: day) { s.nextChild = nil; s.life.note(day, "God chose the name \(n) for the next child", "sparkles") } else { s.nextChild = .init(name: n, female: girl); s.life.note(day, "God chose the name \(n) for a child yet to come", "sparkles") }
+            case .marry(let n):
+                guard s.journey == nil || spouse == nil, s.life.marry(n, day: day, to: spouse?.kin) else { continue }; if let w = s.nextChild, s.life.nameNext(w.name, female: w.female, day: day) { s.nextChild = nil }
+                // The other marries as well, and is remembered from now on.
+                if var q = spouse, q.who.key != key { let k2 = q.who.key; if let old = soul(k2) { q = old.life }; if q.marry(nil, day: day, to: s.life.kin, brood: s.life.children.filter { $0.born > day }) {
+                    bond = (k2, q); out.append(.wed(SoulWedding(name: s.life.name, mate: q.name, mateKey: k2, worship: s.faith.flatMap { creed($0, ci) }, persuasion: s.persuasion))) } }
+            case .gather, .centre: break
+            case .preach(let n, let form):
+                func plain(_ t: String) -> String { t.lowercased().replacingOccurrences(of: "^the ", with: "", options: .regularExpression) }; let id: UUID, name: String
+                if let f = faiths.first(where: { plain($0.name) == plain(n) }) ?? faiths.first(where: { plain($0.name).count > 3 && (plain(n).contains(plain($0.name)) || plain($0.name).contains(plain(n))) }) { id = f.id; name = f.name; if s.journey == nil { win(ci, id, FaithHistory.handful(c.population, 3)) } }
+                else { var r = SplitMix64(seed: key ^ UInt64(bitPattern: Int64(day))); var f = FaithHistory.make(form ?? .one, biome: biome(ofCity: c), city: c.name, day: day, &r); f.name = n; guard introduceFaith(f, cityID: c.id) else { continue }; id = f.id; name = n }
+                if s.faith != id { s.won = 0 }; s.faith = id; s.preaches = day; s.life.note(day, "God sent \(s.life.who.female ? "her" : "him") to spread \(name)", "megaphone.fill"); if s.journey == nil { out.append(.act(["Hail", "Talk", "Bless", "Talk"], "telling people about \(name)", 150)) }
+            case .leave, .join:
+                guard s.journey == nil else { continue }; var to: City?; if case .join(let n) = o { to = destination(n, from: c) }
+                // Children do not go alone, and the youngest go with their parents.
+                let party = s.life.who.child ? 1 + (s.life.who.parent == nil ? 0 : 1) : 1 + s.life.who.children.count, far = to.map { Self.distanceDegrees(lat1: c.lat, lon1: c.lon, lat2: $0.lat, lon2: $0.lon) * 111 } ?? 0, people = to.map { nations[$0.ownerIndex].name } ?? ""
+                s.journey = .init(day: day, from: c.name, to: to?.id, place: to?.name ?? "the wild", people: people, arrives: day + far / (era < 9 ? 25 : era < 11 ? 250 : 900), ran: to == nil, party: party)
+                s.life.note(day, to.map { "Left \(c.name) to join the \(people) at \($0.name), because God had asked it" } ?? "Ran away from \(c.name), because God had asked it", "figure.run")
+                cities[ci].population = max(25, cities[ci].population - Double(party)); let keys = [key] + (s.life.who.child ? [s.life.who.parent].compactMap { $0 } : s.life.who.children.map(\.key)); cities[ci].gone = Array(((cities[ci].gone ?? []).filter { day - $0.day < 120 * 365.2425 } + keys.map { CityGone(key: $0, day: day) }).suffix(300))
+                out.append(.go(run: to == nil, doing: to.map { "leaving for \($0.name)" } ?? "running away from \(c.name)"))
+            }
+        }
+        // Calling people together, for the religion they were sent to spread or the one they hold.
+        for o in orders { guard s.journey == nil else { break }; switch o {
+            case .gather(let t):
+                let low = t.lowercased(), named = faiths.first { $0.name.count > 3 && low.contains($0.name.lowercased()) }, holy = ["god", "gods", "faith", "religion", "spirit", "spirits", "pray", "prayer", "heaven"].contains { w in low.range(of: "\\b\(w)\\b", options: .regularExpression) != nil }, f = named?.id ?? (holy || orders.contains { if case .preach = $0 { return true }; return false } ? s.faith : nil)
+                out.removeAll { if case .act(let c, _, _) = $0 { return c.first == "Hail" && c.contains("Talk") }; return false }; s.life.note(day, "Called the people of \(c.name) together to speak about \(t), as God had asked", "person.3.fill"); out.append(.gather(SoulGathering(name: s.life.name, topic: t, worship: f.flatMap { creed($0, ci) }, persuasion: s.persuasion)))
+            case .centre: out.append(.gather(SoulGathering(name: s.life.name, topic: "", worship: nil, persuasion: s.persuasion, invites: false)))
+            default: break } }
+        // Clothes that are owned are changed; for the rest there is nothing to be done.
+        if let c = closet, c != s.life.who.closet {
+            s.life.own(c); let new = on.filter { n in c.wearing.contains { $0.name == n } }; s.life.note(day, (new.isEmpty ? "Took off the \(off.joined(separator: " and the "))" : "Put on the \(new.joined(separator: " and the "))") + " at God's word", "tshirt.fill"); if s.journey == nil { out.append(.dress(c)) }
+        }
+        if !lacks.isEmpty { out.append(.lacks(lacks.joined(separator: " or "))) }
+        if orders.contains(where: { if case .act = $0 { return false }; return true }) { s.stamp = before + 1 }; cities[ci].souls![k] = s
+        if let (k2, l) = bond { if soulAt(k2) == nil { addSoulWord(cityID: c.id, key: k2, life: l, byGod: true, text: "You shall marry \(s.life.name).") }; if let (cj, j) = soulAt(k2) { cities[cj].souls![j].life = l; cities[cj].souls![j].stamp += 1 } }
+        count(); revision += 1; return out
+    }
+    private func creed(_ id: UUID, _ ci: Int) -> CityWorship? { faith(id).map { f in CityWorship(faith: f.id, name: f.name, form: f.form, house: f.worship, teachings: f.teachings, share: ((cities[ci].faiths?.first { $0.faith == id }?.share ?? 0) * 20).rounded() / 20, begun: -1e6) } }
+    /// What came of a gathering or a wedding: written into the lives of those who called it, and those who were won over count.
+    func gathered(_ r: SoulReport) {
+        for k in [r.host, r.mate].compactMap({ $0 }) { guard let (ci, j) = soulAt(k) else { continue }; var s = cities[ci].souls![j]; guard elapsedDays < s.life.dies else { continue }
+            if r.wedding { s.life.note(elapsedDays, r.came == 0 ? "Nobody came to the wedding" : "\(r.came) \(r.came == 1 ? "guest" : "guests") came to the wedding at \(r.place)", "heart") }
+            else { s.life.note(elapsedDays, r.came == 0 ? "Nobody of the \(r.asked) who were asked came to listen" : "\(r.came) of \(r.asked) came to \(r.place) to listen\(r.won > 0 ? "; \(r.won) \(r.won == 1 ? "was" : "were") won over" : "")", "person.3.fill"); if let f = r.faith, r.won > 0 { win(ci, f, Double(r.won) / max(1, cities[ci].population)); if s.faith == f { s.won += Double(r.won) } } }
+            s.stamp += 1; cities[ci].souls![j] = s }
+        count(); revision += 1
+    }
+    /// Writes into the life of someone who is remembered. False when nobody has talked with them.
+    func remember(_ m: SoulMemory) -> Bool { guard let (ci, j) = soulAt(m.key) else { return false }; cities[ci].souls![j].life.note(elapsedDays, m.text, m.mark); cities[ci].souls![j].stamp += 1; revision += 1; return true }
+    /// Those on the road arrive and settle down.
+    private func walkSouls() {
+        for ci in cities.indices { guard let all = cities[ci].souls, all.contains(where: { $0.journey?.to != nil }) else { continue }
+            for s0 in all { guard let j = s0.journey, let to = j.to, elapsedDays >= j.arrives || cityIndex(id: to) == nil else { continue }; var s = s0
+                guard elapsedDays < s.life.dies else { continue }
+                guard let di = cityIndex(id: to), di != ci else { if let k = cities[ci].souls?.firstIndex(where: { $0.key == s.key }) { cities[ci].souls![k].journey?.to = nil; cities[ci].souls![k].stamp += 1 }; continue }
+                s.journey = nil; s.moved = true; s.stamp += 1; s.life.note(j.arrives, "Came to \(cities[di].name) and was taken in by the \(nations.indices.contains(cities[di].ownerIndex) ? nations[cities[di].ownerIndex].name : j.people)", "hand.wave.fill")
+                cities[ci].souls!.removeAll { $0.key == s.key }; cities[di].souls = (cities[di].souls ?? []) + [s]; cities[di].population += Double(j.party)
+                if let f = s.faith, s.preaches != nil, share(di, f) <= 0 { win(di, f, FaithHistory.handful(cities[di].population, 3)) }; revision += 1 } }
+    }
+    /// Someone of a city whom God sent to preach: the last one who was.
+    func herald(cityID: UUID) -> CityPreacher? {
+        guard let ci = cityIndex(id: cityID) else { return nil }; let c = cities[ci]; guard let s = (c.souls ?? []).filter({ $0.preaching(elapsedDays) && !$0.life.who.child }).max(by: { $0.preaches! < $1.preaches! }), let f = s.faith.flatMap({ faith($0) }) else { return nil }
+        return CityPreacher(name: s.life.name, female: s.life.who.female, worship: CityWorship(faith: f.id, name: f.name, form: f.form, house: f.worship, teachings: f.teachings, share: ((c.faiths?.first { $0.faith == f.id }?.share ?? 0) * 20).rounded() / 20, begun: -1e6), key: s.key)
+    }
+
     /// Saints win people one by one where they are, go on to the next city when their word has taken root, grow old and die.
     private func walkSaints(_ years: Double) {
         func gap(_ a: City, _ b: City) -> Double { let x = abs(a.lon - b.lon); return abs(a.lat - b.lat) + min(x, 360 - x) * cos(b.lat * .pi / 180) }
-        func share(_ ci: Int, _ f: UUID) -> Double { cities[ci].faiths?.first { $0.faith == f }?.share ?? 0 }
-        func win(_ ci: Int, _ f: UUID, _ more: Double) {      // `more` of everyone joins, out of all the others alike
-            guard var c = cities[ci].faiths, more > 0 else { return }; let old = share(ci, f), new = min(0.97, old + more), k = (1 - new) / max(1e-9, 1 - old); for i in c.indices where c[i].faith != f { c[i].share *= k }
-            if let i = c.firstIndex(where: { $0.faith == f }) { c[i].share = new } else { c.append(FaithShare(faith: f, share: new, since: elapsedDays)) }; FaithHistory.settle(&c, day: elapsedDays, keep: [f]); cities[ci].faiths = c
-        }
         for fi in faiths.indices {
             guard var s = faiths[fi].saint, let last = faiths[fi].saints?.indices.last else { continue }; let f = faiths[fi]; defer { faiths[fi].saints![last] = s }
             if elapsedDays >= s.person.diesDay { s.died = s.person.diesDay; continue }

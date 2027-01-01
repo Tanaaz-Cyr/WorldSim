@@ -47,7 +47,7 @@ final class CitySoundscape {
             let own = h.id == v.follow, d = simd_distance(m(h.pos), ears.at), old = turns[h.id]; turns[h.id] = h.turn; if d > 70 * ears.reach { continue }
             let walks = h.clip.hasPrefix("Walk") || h.clip == "Run"; if own || (walks ? steps < 6 && d < 22 * ears.reach : work < 9) { } else { continue }; if walks { steps += 1 }
             if let o = old, h.turn > o, h.turn - o < 0.6 { for b in v.crowd.beats(h) { let n = floor(h.turn - Double(b)), q = floor(o - Double(b)); if n == q { continue }
-                if walks { let run = h.clip == "Run"; shot(ground(w, h.pos, e: e, wet: wet, snowy: snowy), m(h.pos), (own ? 0.085 : 0.05) * (run ? 1.3 : 1) * (h.child ? 0.55 : 1), own ? 2.4 : 1.8, rate: h.child ? 1.25 : h.female ? 1.08 : 1, wobble: 0.09)
+                if walks { let run = h.clip == "Run" || h.clip == "WalkRun"; shot(ground(w, h.pos, e: e, wet: wet, snowy: snowy), m(h.pos), (own ? 0.085 : 0.05) * (run ? 1.3 : 1) * (h.child ? 0.55 : 1), own ? 2.4 : 1.8, rate: h.child ? 1.25 : h.female ? 1.08 : 1, wobble: 0.09)
                     if own, h.act?.load != nil, r() < 0.25 { shot("woodcreak", m(h.pos) + SIMD3(0, 1, 0), 0.05, 1.5, rate: 1.4) } }
                 else if let (s, g, k) = blow(h, e) { work += 1; shot(s, m(h.pos) + SIMD3(0, 1, 0), g, 4, rate: k); if s == "anvil", r() < 0.3 { shot("anvil", m(h.pos) + SIMD3(0, 1, 0), g * 0.4, 4, rate: k * 1.02, late: 0.16) } } } }
             if !walks, v.crowd.beats(h).isEmpty, let (s, g, n, k) = busy(h, e), now(n) { shot(s, m(h.pos) + SIMD3(0, 1, 0), g, 3, rate: k) }

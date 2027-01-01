@@ -5,6 +5,11 @@ import Foundation
 struct CityBorn {
     var key: UInt64, born: Double, dies: Double, leaves: Double, turn: Int
     static let year = 365.2425
+    /// People who have left a city for good, and when. Their place in town is taken by the next one from that day on.
+    private static let lock = NSLock()
+    private static var away: [UInt64: Double] = [:]
+    static func set(away a: [UInt64: Double]) { lock.lock(); away = a; lock.unlock() }
+    private static func left(_ k: UInt64) -> Double { lock.lock(); defer { lock.unlock() }; return away[k] ?? .infinity }
     /// Dev tool: everyone grown is this old.
     static var all: Double?
     func age(_ day: Double) -> Double { Self.all ?? (day - born) / Self.year }
@@ -20,13 +25,13 @@ struct CityBorn {
     }
     private static func one(_ slot: UInt64, _ turn: Int, at day: Double, _ p: Place, era: Int) -> CityBorn {
         let k = (slot ^ UInt64(turn) &* 0x9E37_79B9_7F4A_7C15) &* 0xBF58_476D_1CE4_E5B9, a = p.from + lot(k, 1) * (p.to > 20 ? 3 : 0.6), d = lasts(a, era: era, lot(k, 2)), b = day - a * year
-        return CityBorn(key: k, born: b, dies: b + d * year, leaves: b + min(d, p.to) * year, turn: turn)
+        return CityBorn(key: k, born: b, dies: b + d * year, leaves: max(day + 1, min(b + min(d, p.to) * year, left(k))), turn: turn)
     }
     /// Whoever holds a place on a given day, the same whenever one looks.
     static func holder(_ slot: UInt64, on day: Double, _ p: Place, era: Int) -> CityBorn {
         var q = one(slot, 0, at: -70 * year * lot(slot, 3) - 20 * year, p, era: era); while q.leaves <= day { q = one(slot, q.turn + 1, at: q.leaves, p, era: era) }; return q
     }
-    func next(_ slot: UInt64, on day: Double, _ p: Place, era: Int) -> CityBorn { var q = self; while q.leaves <= day { q = Self.one(slot, q.turn + 1, at: q.leaves, p, era: era) }; return q }
+    func next(_ slot: UInt64, on day: Double, _ p: Place, era: Int) -> CityBorn { var q = self; q.leaves = min(q.leaves, Self.left(key)); while q.leaves <= day { q = Self.one(slot, q.turn + 1, at: q.leaves, p, era: era) }; return q }
 
     /// How grey the hair and how lined the face is (0…1).
     func looks(_ day: Double) -> (grey: Float, lined: Float) {

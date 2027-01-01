@@ -212,6 +212,8 @@ final class WeatherSimulation {
     private(set) var biome: [UInt8]
     /// Static river influence per cell (0 = none, up to 1 on major rivers).
     private(set) var river: [Float]
+    /// Snow on the ground and its meltwater in the rivers.
+    private(set) var snow: SnowCover?
     /// Fine water map of the world (see `TerrainData.water`).
     var waterMap: [UInt8] = []
 
@@ -513,6 +515,7 @@ final class WeatherSimulation {
         worldSeed = terrain.seed
         rng = SplitMix64(seed: terrain.seed ^ 0x5EED_1234_ABCD_9876)
         simSeconds = WeatherSimulation.startUTCHour * 3600.0
+        systems = nil; systemsDay = nil; seen = []; limitsFor.day = -1e9
         updateSolarPosition()
         storms.removeAll()
 
@@ -627,6 +630,8 @@ final class WeatherSimulation {
         hfAtLoad = max(Float(gases.h2oFactor), 0.05)
         computePressure()
         computeWinds()
+        snow = SnowCover(w: W, h: H, ocean: ocean, elevation: elevation, runoff: terrainRain.map { max(0.05, $0 * 12 * 0.35) }, net: terrain.drainage)
+        settleSnow()
     }
 
     // MARK: Storms
@@ -912,20 +917,77 @@ final class WeatherSimulation {
         let n = min(2, max(1, Int((days / 0.12).rounded(.up)))), dayless = speed > SimClock.dayless
         for _ in 0..<n { stepWeather(dt: Float(days / Double(n)), dailyMeanOnly: dayless) }
         // What is seen of weather that changes from frame to frame is the average of the last third of a second.
+        passSystems(days: days, longest: dayless ? realDt * 3 : .infinity)
         exposure = dayless ? 1 - expf(-Float(realDt) / 0.35) : 1
+        passSnow(days: days, live: !dayless)
         stormsSeen = Float(min(1, max(0, 1.35 - speed / 86400 / 30)))
         advanceEcology(days: Float(days))
         civilization?.advance(dtDays: days, weather: self)
         return true
     }
+    /// Snow falls, thaws and runs off. While days can be told apart it follows the passing weather, by day and by night;
+    /// past that, and over a leap in the calendar, the usual weather of each date.
+    private func passSnow(days: Double, live: Bool) {
+        guard var s = snow, days > 0 else { return }; snow = nil; defer { snow = s }
+        let end = simSeconds / 86400, n = max(1, Int((days / 6).rounded(.up))), d = days / Double(n), water = Float(min(1.6, gases.h2oFactor)), mean = Float(gases.equilibriumMeanC)
+        if live && seen.count == 7 && rainsFrom.count == N {
+            // While it is raining or snowing there falls as much as makes up, over the month, what the month brings.
+            let doy = Double(dayOfYear).truncatingRemainder(dividingBy: 365.2425); var fall = [Float](repeating: 0, count: N)
+            for r in 0..<H { let wet = Float(Self.wetSeason(latitude: Double(rowLat[r]), dayOfYear: doy)) * 12 * water
+                for i in r * W..<(r + 1) * W where ocean[i] < 0.5 && seen[1][i] > 0.10 { fall[i] = rainsFrom[i] < 3.5 ? max(0, terrainRain[i]) * wet / max(0.004, 0.5 * erfcf(rainsFrom[i] * 0.70710678)) : 600 * powf(seen[1][i], 2.2) } }
+            s.pass(days: Float(days), swing: 0.5, temp: temp, fall: fall); return
+        }
+        var t = temp, fall = temp
+        for k in 0..<n {
+            let doy = (Double(Self.startDayOfYear) + end - days + (Double(k) + 0.5) * d).truncatingRemainder(dividingBy: 365.2425), season = Float(sin(2 * .pi * (doy - 105) / 365))
+            for r in 0..<H { let wet = Float(Self.wetSeason(latitude: Double(rowLat[r]), dayOfYear: doy)) * 12 * water
+                for i in r * W..<(r + 1) * W where ocean[i] < 0.5 {
+                    let arid = biome[i] == Biome.desert.rawValue ? max(aridity[i], 0.85) : aridity[i] * 0.25
+                    t[i] = mean + staticClimateField[i] + zonalSeasonAmp[r] * (0.85 + 0.35 * arid) * season; fall[i] = max(0, terrainRain[i]) * wet } }
+            s.pass(days: Float(d), swing: 4, temp: t, fall: fall)
+        }
+    }
+    /// The snow that would lie at this date after some usual years.
+    private func settleSnow() { passSnow(days: 3 * 365.2425, live: false) }
     private var exposure: Float = 1, stormsSeen: Float = 1
     /// The weather as it is seen: cloud, rain, storm, temperature, instability, wind.
     private var seen: [[Float]] = []
+    /// The weather as it stands, for whoever looks without drawing the globe.
+    func look() { expose() }
+    /// Passing weather, and the date it has come to. In a month or a year a second it goes by more slowly than the
+    /// calendar, so that rain and dry spells can still be told apart.
+    private var systems: WeatherSystems?, systemsDay: Double?
+    private func passSystems(days: Double, longest: Double = .infinity) { systemsDay = (systemsDay ?? simSeconds / 86400 - days) + min(days, longest) }
+    /// For every cell, how deep inside a system it starts to rain and to cloud over, and how hard it rains; kept for a few days.
+    private var rainsFrom: [Float] = [], cloudsFrom: [Float] = [], limitsFor: (day: Double, water: Double) = (-1e9, 0)
+    private func setLimits(_ sys: WeatherSystems) {
+        let day = simSeconds / 86400, water = min(1.6, gases.h2oFactor); if rainsFrom.count == N, abs(day - limitsFor.day) < 2, water == limitsFor.water { return }
+        limitsFor = (day, water); if rainsFrom.count != N { rainsFrom = [Float](repeating: 9, count: N); cloudsFrom = rainsFrom }
+        let doy = Double(dayOfYear).truncatingRemainder(dividingBy: 365.2425)
+        for r in 0..<H {
+            let f = Float(Self.wetSeason(latitude: Double(rowLat[r]), dayOfYear: doy)), perDay = f * 12 / Float(Self.rainyDayMM) * Float(water)
+            for i in r * W..<(r + 1) * W {
+                // The same sums as in the table of the year.
+                let rainy = min(0.92, max(0, terrainRain[i]) * perDay), cover = clampf(terrainCloud[i], 0.02, 0.98) * clampf(0.85 + 0.35 * (f - 1), 0.55, 1.45) * 0.78 * min(1, Float(water))
+                rainsFrom[i] = rainy < 0.012 ? 9 : sys.limit(row: r, days: rainy); cloudsFrom[i] = WeatherSystems.spread(1 - clampf(cover, 0.01, 0.9))
+            }
+        }
+    }
     private func expose() {
+        var sys = systems ?? WeatherSystems(w: W, h: H, seed: worldSeed); systems = nil; if systemsDay == nil { systemsDay = simSeconds / 86400 }
+        sys.move(to: systemsDay!); setLimits(sys); let deep = sys.depth; systems = sys
         let k = seen.isEmpty ? 1 : exposure; exposure = 1; if seen.isEmpty { seen = Array(repeating: [Float](repeating: 0, count: N), count: 7) }
-        func take(_ j: Int, _ f: (Int) -> Float) { seen[j].withUnsafeMutableBufferPointer { b in if k >= 1 { for i in 0..<N { b[i] = f(i) } } else { for i in 0..<N { b[i] += (f(i) - b[i]) * k } } } }
-        take(0) { clampf(cloud[$0] + stormCloud[$0] * 0.9, 0, 1) }; take(1) { clampf(rain[$0] + stormRain[$0] * 1.15, 0, 1) }; take(2) { clampf(stormInt[$0], 0, 1) }
-        take(3) { temp[$0] }; take(4) { instab[$0] }; take(5) { u[$0] }; take(6) { v[$0] }
+        func take(_ j: Int, _ k: Float, _ f: (Int) -> Float) { seen[j].withUnsafeMutableBufferPointer { b in if k >= 1 { for i in 0..<N { b[i] = f(i) } } else { for i in 0..<N { b[i] += (f(i) - b[i]) * k } } } }
+        // The sky closes ahead of the rain and breaks up behind it.
+        let quick = k >= 1 ? 1 : max(k, 0.5)
+        take(0, quick) { let z = deep[$0], c = smoothstepf(-1.0, 0.7, z - cloudsFrom[$0]) * 0.92, wet = smoothstepf(-0.35, 0.2, z - rainsFrom[$0]) * 0.9; return clampf(max(c, wet) + stormCloud[$0] * 0.9, 0, 1) }
+// Mostly it rains lightly; hard only in the heart of a strong system, and harder in hot, unsettled air.
+        take(1, quick) {
+            let e = deep[$0] - rainsFrom[$0]; var fall = max(0, 0.10 + e * 0.5); if e > 0 { let x = e / (0.8 * expf(-0.42 * rainsFrom[$0])) * (0.85 + 0.3 * instab[$0]); fall = 0.101 + 0.05 * x + 0.013 * x * x }
+            return clampf(fall + stormRain[$0] * 1.15, 0, 1)
+        }
+        take(2, k) { clampf(stormInt[$0], 0, 1) }
+        take(3, k) { temp[$0] }; take(4, k) { instab[$0] }; take(5, k) { u[$0] }; take(6, k) { v[$0] }
     }
 
     /// Advances the weather by a single coarse step of `seconds` simulated time
@@ -934,8 +996,10 @@ final class WeatherSimulation {
         guard seconds > 0 else { return }
         simSeconds += seconds
         updateSolarPosition()
+        passSystems(days: seconds / 86400)
         let d = min(seconds / 86400.0, 0.12)
         stepWeather(dt: Float(d), dailyMeanOnly: false)
+        passSnow(days: seconds / 86400, live: seconds < 86400)
         advanceEcology(days: Float(seconds / 86400.0))
     }
 
@@ -986,8 +1050,10 @@ final class WeatherSimulation {
 
     private func step(dt: Float) {
         simSeconds += Double(dt) * 86400.0
+        passSystems(days: Double(dt))
         updateSolarPosition()
         stepWeather(dt: dt, dailyMeanOnly: false)
+        passSnow(days: Double(dt), live: true)
         advanceEcology(days: dt)
         civilization?.advance(dtDays: Double(dt), weather: self)
     }
@@ -1002,6 +1068,7 @@ final class WeatherSimulation {
     func jumpCalendar(days: Double) {
         guard days > 0 else { return }
         simSeconds += days * 86400.0
+        passSystems(days: days)
         updateSolarPosition()
         // 1. Coarse thermodynamic adjustment to the new date (temperature,
         //    clouds, rain and soil settle toward the new seasonal equilibrium).
@@ -1022,6 +1089,7 @@ final class WeatherSimulation {
         //    keep their weather; this also refreshes storms, pressure and winds.
         stepWeather(dt: 0.35, dailyMeanOnly: false)
         stepWeather(dt: 0.25, dailyMeanOnly: false)
+        passSnow(days: days, live: false)
         updateEcology(dtDays: Float(days), updateRainAvg: false)
         ecologyAccumDays = 0
         civilization?.advance(dtDays: days, weather: self)
@@ -1440,7 +1508,8 @@ final class WeatherSimulation {
             droughtYears: encodeFloats(droughtYears),
             aridity: encodeFloats(aridity),
             ecoRainAvg: encodeFloats(ecoRainAvg),
-            biomes: Data(biome)
+            biomes: Data(biome),
+            snow: snow?.saved
         )
     }
 
@@ -1454,6 +1523,7 @@ final class WeatherSimulation {
             return false
         }
         simSeconds = snapshot.simSeconds
+        systemsDay = nil; seen = []; limitsFor.day = -1e9
         updateSolarPosition()
         rng.state = snapshot.rngState
         storms = snapshot.storms.map {
@@ -1482,6 +1552,7 @@ final class WeatherSimulation {
         computeGlobalMeans()
         computePressure()
         computeWinds()
+        if let d = snapshot.snow, snow?.restore(d) == true {} else { settleSnow() }
         return true
     }
 
@@ -1577,6 +1648,9 @@ final class WeatherSimulation {
     /// borrow a neighbour's biome so that the shore is coloured like its hinterland.
     func buildLandCover(_ out: inout [UInt8]) {
         out = biome
+        // Ice lasts only where the summer is too cold to thaw it; elsewhere stony ground or moss shows when the snow has gone.
+        let mean = Float(gases.equilibriumMeanC)
+        for i in 0..<N where out[i] == Biome.iceCap.rawValue && mean + staticClimateField[i] + abs(zonalSeasonAmp[i / W]) * 0.85 > 1.2 { out[i] = (elevation[i] > 0.5 ? Biome.alpine : .tundra).rawValue }
         for i in 0..<N where ocean[i] > 0.5 || out[i] == Biome.seaIce.rawValue { out[i] = 0 }
         for _ in 0..<2 {
             let src = out
@@ -1629,6 +1703,7 @@ final class WeatherSimulation {
         var scloud: Float = 0
         var srain: Float = 0
         var sw: Float = 0
+        if seen.isEmpty { expose() }
         for r in 0..<H {
             let w = areaW[r]
             let base = r * W
@@ -1637,10 +1712,10 @@ final class WeatherSimulation {
                 st += w * temp[i]
                 sp += w * pressure[i]
                 swind += w * sqrtf(u[i] * u[i] + v[i] * v[i])
-                let co = clampf(cloud[i] + stormCloud[i] * 0.9, 0, 1)
-                let ro = clampf(rain[i] + stormRain[i] * 1.15, 0, 1)
+                let co = seen[0][i]
+                let ro = seen[1][i]
                 scloud += w * co
-                srain += w * (ro > 0.14 ? 1.0 : 0.0)
+                srain += w * (ro > 0.10 ? 1.0 : 0.0)
             }
             sw += w * Float(W)
         }
@@ -1685,7 +1760,7 @@ final class WeatherSimulation {
             condition = .cyclone
         } else if t < 0.5 && rn > 0.62 {
             condition = .blizzard
-        } else if t < 0.5 && (rn > 0.16 || (cl > 0.72 && qq > 0.7)) {
+        } else if t < 0.5 && rn > 0.10 {
             condition = .snow
         } else if rn > 0.62 && inst > 0.34 {
             condition = .thunderstorm
@@ -1720,7 +1795,7 @@ final class WeatherSimulation {
             windSpeedMS: Double(sp),
             windDirDeg: Double(dir),
             humidityPct: Double(clampf(qq, 0, 1) * 100),
-            precipMM: rn <= 0.10 ? 0.0 : Double(rn * 14.0),
+            precipMM: rn <= 0.10 ? 0.0 : Double(25 * powf(rn, 2.2)),
             pressureHPa: Double(sfcP),
             cloudPct: Double(cl * 100),
             stormIntensity: Double(si),
@@ -1732,6 +1807,15 @@ final class WeatherSimulation {
             isWater: bio.isWater,
             biomeType: bio
         )
+    }
+
+    /// What falls on a day of rain, on average.
+    static let rainyDayMM = 9.0
+    /// How wet this time of year is against the whole of it: tropical ITCZ wet season in local summer; mid-latitude
+    /// westerly storm track a little wetter in local winter; subtropics slightly drier in summer.
+    private static func wetSeason(latitude: Double, dayOfYear: Double) -> Double {
+        let a = abs(latitude), season = sin(2 * .pi * (dayOfYear - 105) / 365.2425) * (latitude >= 0 ? 1 : -1)
+        return max(0.25, 1 + (0.36 * exp(-pow(a / 24, 2)) - 0.14 * exp(-pow((a - 48) / 16, 2)) - 0.10 * exp(-pow((a - 27) / 11, 2))) * season)
     }
 
     /// Complete twelve-month climatology for the selected region cell:
@@ -1753,7 +1837,6 @@ final class WeatherSimulation {
         let sinL = rowSinLat[r]
         let cosLGeo = max(rowCosLat[r], 0.05)
         let absLat = abs(Double(rowLat[r]))
-        let hemi: Double = latDeg >= 0 ? 1.0 : -1.0
 
         let monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
         let monthNames = ["January", "February", "March", "April", "May", "June",
@@ -1767,19 +1850,7 @@ final class WeatherSimulation {
             cursor += Double(monthDays[m])
         }
 
-        // Seasonal precipitation/cloud modulation: tropical ITCZ wet season in
-        // local summer; mid-latitude westerly storm track a little wetter in
-        // local winter; subtropics slightly drier in summer. Normalised so the
-        // annual total matches the climate map's mean rainfall.
-        let tropW = exp(-pow(absLat / 24.0, 2))
-        let subtropW = exp(-pow((absLat - 27.0) / 11.0, 2))
-        let midW = exp(-pow((absLat - 48.0) / 16.0, 2))
-        var wetFactor = [Double](repeating: 1, count: 12)
-        for m in 0..<12 {
-            let localSeason = sin(2.0 * Double.pi * (monthMid[m] - 105.0) / 365.2425) * hemi
-            wetFactor[m] = max(0.25, 1.0 + 0.36 * tropW * localSeason
-                - 0.14 * midW * localSeason - 0.10 * subtropW * localSeason)
-        }
+        let wetFactor = monthMid.map { Self.wetSeason(latitude: latDeg >= 0 ? absLat : -absLat, dayOfYear: $0) }
         let avgFactor = wetFactor.reduce(0, +) / 12.0
         let mmPerDay = max(0, Double(terrainRain[i])) * 12.0
         let cloudBase = clampd(Double(terrainCloud[i]), 0.02, 0.98)
@@ -1799,7 +1870,7 @@ final class WeatherSimulation {
 
             var rainy = 0
             if monthRain >= 0.4 {
-                rainy = min(days, Int((monthRain / 9.0).rounded()))
+                rainy = min(days, Int((monthRain / Self.rainyDayMM).rounded()))
             }
             var cloudy = Int((Double(days) * clampd(cloudM * 0.78, 0, 0.90)).rounded())
             cloudy = max(cloudy, rainy)

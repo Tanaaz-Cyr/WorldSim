@@ -65,3 +65,41 @@ enum VenueTool {
         return true
     }
 }
+
+/// Developer tool: how often it really rains, place by place, against what the year's table of each place promises.
+///
+///   WorldSim --rain-check [days [speed as a multiple of real time]]
+enum RainTool {
+    static func runIfRequested() -> Bool {
+        let a = Array(CommandLine.arguments.dropFirst()); guard a.first == "--rain-check" else { return false }
+        if a.count > 1, a[1] == "shape" {      // how often a system of some depth passes: the share of the time, and of the days
+            var s = WeatherSystems(w: 256, h: 128, seed: 7); let t: [Float] = [-1.5, -1, -0.5, 0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5]; let bands = [(5, 20), (20, 35), (35, 55), (55, 70), (70, 120)]
+            var time = [[Double]](repeating: Array(repeating: 0, count: t.count), count: 5), day = time, n = [Double](repeating: 0, count: 5)
+            for d in 0..<400 { var top = [Float](repeating: -9, count: 256 * 128); for q in 0..<8 { s.move(to: Double(d) + Double(q) / 8); for (b, v) in bands.enumerated() { for r in stride(from: v.0, to: v.1, by: 3) { for c in stride(from: 0, to: 256, by: 8) { let z = s.depth[r * 256 + c]; top[r * 256 + c] = max(top[r * 256 + c], z); for k in t.indices where z > t[k] { time[b][k] += 1 / 8 } } } } }
+                for (b, v) in bands.enumerated() { for r in stride(from: v.0, to: v.1, by: 3) { for c in stride(from: 0, to: 256, by: 8) { n[b] += 1; for k in t.indices where top[r * 256 + c] > t[k] { day[b][k] += 1 } } } } }
+            print("deeper than", t.map { String(format: "%6.2f", $0) }.joined()); for b in 0..<5 { print("rows \(bands[b]) time", time[b].map { String(format: "%6.3f", $0 / n[b]) }.joined()); print("          days", day[b].map { String(format: "%6.3f", $0 / n[b]) }.joined()) }
+            return true
+        }
+        let days = a.count > 1 ? Int(a[1]) ?? 60 : 60, speed = a.count > 2 ? Double(a[2]) ?? 86400 : 86400, steps = 8
+        guard let dev = MTLCreateSystemDefaultDevice() else { return true }
+        let view = MTKView(frame: NSRect(x: 0, y: 0, width: 64, height: 64), device: dev); view.colorPixelFormat = .bgra8Unorm_srgb; view.depthStencilPixelFormat = .depth32Float; view.isPaused = true
+        let r = Renderer(device: dev, view: view); r.installWorld(TerrainGenerator(seed: 4711, displayName: "Check").generate()); let sim = r.sim
+        struct Spot { var lat, lon: Double, biome: String, wet = 0, wetDays = 0, today = false, cloudy = 0.0, mm = 0.0, run = 0, longest = 0, spells = 0, hard = 0, card = 0.0, cardMM = 0.0, cardCloud = 0.0 }
+        var spots: [Spot] = []; for la in stride(from: -66.0, through: 70, by: 4) { for lo in stride(from: -180.0, to: 180, by: 6) { let q = sim.regionInfo(latDeg: la, lonDeg: lo); if !q.isWater { spots.append(Spot(lat: la, lon: lo, biome: q.biome)) } } }
+        for k in spots.indices { let y = sim.regionYearSummary(latDeg: spots[k].lat, lonDeg: spots[k].lon); let m0 = Int(sim.dayOfYear / 30.44) % 12, n = max(1, days / 30); for j in 0..<n { let m = y.months[(m0 + j) % 12]; spots[k].card += Double(m.rainyDays) / 30.4 / Double(n); spots[k].cardMM += m.rainMM / Double(n); spots[k].cardCloud += Double(m.cloudyDays) / 30.4 / Double(n) } }
+        let real = 86400 / Double(steps) / speed, parts = max(1, Int((real / 0.25).rounded(.up))); var all = 0
+        for _ in 0..<(speed > 86400 * 20 ? 30 : 8) { _ = sim.advance(realDt: 1 / 30, speed: speed) }
+        for d in 0..<(days * steps) {
+            for _ in 0..<parts { _ = sim.advance(realDt: real / Double(parts), speed: speed) }; sim.look(); all += 1
+            for k in spots.indices { let q = sim.regionInfo(latDeg: spots[k].lat, lonDeg: spots[k].lon), w = ![.clear, .partlyCloudy, .cloudy].contains(q.condition)
+                if w { spots[k].wet += 1; spots[k].today = true; if spots[k].run == 0 { spots[k].spells += 1 }; spots[k].run += 1; spots[k].longest = max(spots[k].longest, spots[k].run) } else { spots[k].run = 0 }
+                if q.precipMM > 4 { spots[k].hard += 1 }; spots[k].cloudy += q.cloudPct; spots[k].mm += q.precipMM * 24 / Double(steps)
+                if d % steps == steps - 1 { if spots[k].today { spots[k].wetDays += 1 }; spots[k].today = false } }
+        }
+        func p(_ name: String, _ s: [Spot]) { guard !s.isEmpty else { return }; func m(_ f: (Spot) -> Double) -> Double { s.map(f).reduce(0, +) / Double(s.count) }
+            print(String(format: "%@ %4d places | raining %3.0f%% of the time, %2.0f%% hard | days with rain a month %4.1f, card %4.1f | mm %4.0f, card %4.0f | cloud %3.0f%%, card's cloudy days %3.0f%% | spell %.1f days, longest %.1f | always raining %3.0f%%, never %3.0f%%", name.padding(toLength: 18, withPad: " ", startingAt: 0), s.count, m { Double($0.wet) / Double(all) } * 100, m { Double($0.hard) / Double(all) } * 100, m { Double($0.wetDays) / Double(days) } * 30.4, m { $0.card } * 30.4, m { $0.mm / Double(days) } * 30.4, m { $0.cardMM }, m { $0.cloudy / Double(all) }, m { $0.cardCloud } * 100, m { Double($0.wet) / Double(max(1, $0.spells)) / Double(steps) }, m { Double($0.longest) / Double(steps) }, m { $0.wet > all * 95 / 100 ? 100 : 0 }, m { $0.wet == 0 ? 100 : 0 })) }
+        for b in Set(spots.map(\.biome)).sorted() { p(b, spots.filter { $0.biome == b }) }; p("ALL LAND", spots)
+        for c in 0...5 { p("card \(c * 5)-\(c * 5 + 5) days", spots.filter { Int($0.card * 30.4 / 5) == c }) }
+        return true
+    }
+}

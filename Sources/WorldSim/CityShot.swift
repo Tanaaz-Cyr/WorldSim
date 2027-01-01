@@ -39,6 +39,11 @@ enum CityShot {
         if let v = o["venues"] { let e = min(13, Int(dev)), day = d("day", 197) - 1 + d("hour", 15) / 24 + (d("lat", 42) >= 0 ? 0 : 182.5); layout.venues = (v == "all" ? VenueKind.allCases.filter { $0.facts.era <= e && $0.facts.people <= pop } : v.split(separator: ",").compactMap { VenueKind(rawValue: String($0)) }).map { k in CityVenueSite(kind: k, begun: o["vbuilt"].flatMap(Double.init).map { day - k.facts.days * $0 } ?? -1e6, worn: o["vworn"] != nil) } }
         if let n = o["saint"] { layout.preacher = CityPreacher(name: "Saint " + n, female: o["lady"] != nil, worship: layout.worship.last ?? CityWorship(faith: UUID(), name: "Velunism", form: .one, house: .church, teachings: [], share: 0.1, begun: -1e6)) }      // saint=Mara lady=1: someone preaches in the square
         CityWorld.checks = o["float"] != nil      // float=1: lists what hangs in the air
+        if let p = o["soului"] { MainActor.assumeIsolated { SoulTool.cards(to: p) }; return }      // soului=/tmp/card: the card of someone who talks with God
+        if let p = o["windowui"] { MainActor.assumeIsolated {      // windowui=/tmp/w: the city window with its two sides
+            for list in [false, true] { CityResidents.first = list; let app = AppState(), c = City(name: "Test", cellIndex: 3, lat: 40, lon: 0, ownerIndex: 0, founderIndex: 0, isCapital: true, population: pop, foundedDay: 0); app.cities = [c]; app.cityMapLayout = layout; app.cityMapCityID = c.id
+                let v = NSHostingView(rootView: CityMapWindowView().environmentObject(app)), w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 700), styleMask: [.borderless], backing: .buffered, defer: false); w.isReleasedWhenClosed = false; w.appearance = NSAppearance(named: .darkAqua); w.contentView = v; RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
+                let b = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: p + (list ? "_people.png" : "_city.png"))); w.close() } }; return }
         if let p = o["faithui"] { FaithDesigner.picture(to: p, show: o["show"] ?? "new"); return }      // faithui=x.png: the religion card and window
         if let p = o["venueui"] { MainActor.assumeIsolated {      // venueui=x.png: the card of a town in good and in hard times
             func town(_ people: Double, _ era: Int, _ state: Bool, hard: Bool) -> City { var c = City(name: "Test", cellIndex: 3, lat: 40, lon: 0, ownerIndex: 0, founderIndex: 0, isCapital: true, population: people, foundedDay: 0), b = VenueBooks(), gold = people * 400, s = 0.0, d = 0.0; while d < 9000 { let bad = hard && d > 7600, tax = people * 0.3 * Double(max(1, era)) * 0.25 * (bad ? 0.3 : 1); gold += bad ? 0 : tax * 2; _ = b.tend(.init(day: d, days: 10, era: era, people: people, seed: 5, founded: 0, state: state, tax: tax, costs: tax * 0.4, paid: bad ? 0.55 : 1, culture: 1), gold: &gold, spent: &s); d += 10 }; c.venues = b; return c }
@@ -50,6 +55,12 @@ enum CityShot {
         CityWorks.pinned = o["pin"].flatMap(Double.init)      // pin=0.4: every building site is that far along
         if o["census"] != nil { for j in CityJobs.summary(layout: layout, era: min(13, Int(dev)), population: pop) { print(j.count, j.name) }; return }
         var snap = CityMapSnapshot.sample(population: pop, development: dev)
+        // click=leader exercises the name button's camera action, including during initial loading.
+        if o["click"] == "leader" {
+            let day = SimClock.shared.civilDay
+            snap.leader = CityLeader(name: "Mara Holm", female: true, portrait: "", era: snap.era,
+                                     bornDay: day - 40 * CityLife.year, diesDay: day + 20 * CityLife.year, traits: LeaderTraits())
+        }
         snap.latitude = d("lat", 42)
         snap.longitude = d("lon", 0)
         snap.localSeconds = d("hour", 15) * 3600
@@ -79,6 +90,7 @@ enum CityShot {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 2)); print("reopened \(n) times without a crash"); return
         }
         if o["live"] != nil { live(layout, snap, device, o); return }
+        CityBeard.all = o["beard"].flatMap(Int.init).flatMap(CityBeard.init)      // beard=0…5: short, full, long, goatee, moustache, whiskers
         let view = MTKView(frame: NSRect(x: 0, y: 0, width: w, height: h), device: device)
         view.colorPixelFormat = .bgra8Unorm
         view.framebufferOnly = false
@@ -88,6 +100,7 @@ enum CityShot {
         let r = CitySceneRenderer(device: device, view: view)
         r.update(layout: layout, snapshot: snap)
         r.synchronous = true
+        if let l = snap.leader { r.followLeader(l.id) }
         r.debugCamera(o)
         for _ in 0..<2 { r.draw(in: view) }
         if let n = o["bench"].flatMap(Int.init) {      // average cost of a frame once everything has loaded
@@ -121,7 +134,42 @@ enum CityShot {
         if o["float"] != nil { print("afloat", r.afloat.count); for l in r.afloat.prefix(Int(d("float", 1)) < 2 ? 25 : Int(d("float", 1))) { print("  " + l) } }
         if o["engine"] != nil { r.tryEngine(); return }
         if let p = o["sound"] { print(r.record(Double(o["secs"] ?? "20") ?? 20, to: p)); return }      // sound=x.wav secs=20: what is heard there, without playing it
-        if o["click"] != nil { MainActor.assumeIsolated { clicks(r, view, layout, &snap, device, o) } }
+        if o["soul"] != nil { MainActor.assumeIsolated { SoulTool.street(r, view, layout, snap, o) { k in r.draw(in: view); let b = r.queue.makeCommandBuffer()!; b.commit(); b.waitUntilCompleted(); if let t = view.currentDrawable?.texture { r.draw(in: view); let c = r.queue.makeCommandBuffer()!; c.commit(); c.waitUntilCompleted(); save(t, w, h, (o["out"] ?? "/tmp/c.png").replacingOccurrences(of: ".png", with: "_\(k).png")) } } }; return }
+        if o["click"] == "leader", let leader = snap.leader {
+            let card = CityFollowed.shared
+            func check(_ ok: Bool, _ text: String) { print(ok ? "PASS" : "FAIL", text) }
+            let day = SimClock.shared.civilDay
+            var place = CityPlace()
+            place.name = "Halvora"
+            let life = card.story(place, day: day)
+            check(r.followed != nil && life?.name == leader.name && life?.born == leader.bornDay && life?.dies == leader.diesDay && life?.who.female == true, "name follows the leader with her own life")
+            let key = card.who?.key
+            if let i = r.followed, let point = r.spot(i) {
+                r.click(at: point, viewHeight: Float(h))
+                check(r.followed == i && card.who?.key == key, "a click on the figure reaches the same person")
+            }
+            snap.population *= 1.3
+            r.update(layout: layout, snapshot: snap)
+            r.draw(in: view)
+            check(r.followed != nil && card.story(place, day: day)?.who.key == key && r.person?.title == "City leader", "leader stays selected through a rebuild")
+            r.resetCamera()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            check(r.followed == nil && card.who == nil, "reset releases the leader")
+            r.followLeader(leader.id)
+            r.draw(in: view)
+            check(r.followed != nil && card.who?.key == key, "the same name can be followed again")
+            var next = leader
+            next.name = "Idris"
+            next.id = UUID()
+            next.female = false
+            snap.leader = next
+            r.update(layout: layout, snapshot: snap)
+            r.draw(in: view)
+            check(r.followed == nil && card.who == nil, "a successor does not inherit the camera")
+            r.followLeader(next.id)
+            r.draw(in: view)
+            check(r.followed != nil && card.story(place, day: day)?.name == next.name && card.who?.female == false && card.who?.key != key, "the new leader can be followed")
+        } else if o["click"] != nil { MainActor.assumeIsolated { clicks(r, view, layout, &snap, device, o) } }
         guard let tex = view.currentDrawable?.texture else { print("no drawable"); return }
         r.draw(in: view)
         let done = r.queue.makeCommandBuffer()!; done.commit(); done.waitUntilCompleted()

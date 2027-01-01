@@ -38,11 +38,12 @@ enum BattleTool {
         func d(_ k: String, _ v: Double) -> Double { o[k].flatMap(Double.init) ?? v }
         let (s, layout, snap) = setup(o)
         if o["stats"] != nil {
-            let g = CityGround(layout, development: 0, field: true), sim = BattleSim(s, ground: { g.height($0 * cityMetre) / cityMetre }, shore: s.coastal ? layout.shoreDistance / cityMetre : nil); let t0 = CACurrentMediaTime(); var n = 0, worst = 0.0
+            let g = CityGround(layout, development: 0, field: true), sim = BattleSim(s, ground: { g.height($0 * cityMetre) / cityMetre }, shore: s.coastal ? layout.shoreDistance / cityMetre : nil); let t0 = CACurrentMediaTime(); var n = 0, worst = 0.0, more = 0, last = sim.count, over: (Int, Float)?
             for k in 0..<Int(d("run", 120)) {
                 if k % 20 == 0 { let c = sim.count; print("era \(s.sides[0].era) t=\(k)", c.map { "men \($0.men) horse \($0.riders) guns \($0.guns) tanks \($0.tanks) ships \($0.ships) planes \($0.planes) | fallen \($0.fallen) sunk \($0.shipsLost) shot down \($0.planesLost) wrecked \($0.vehiclesLost)" }.joined(separator: "  ##  "), "puffs \(sim.puffs.count) corpses \(sim.corpses.count) front \(Int(front(sim)))") }
                 if k == Int(d("end", 1e9)) { sim.outcome = Int(d("winner", 0)) }
-                for _ in 0..<30 { let a = CACurrentMediaTime(); sim.step(1 / 30); worst = max(worst, CACurrentMediaTime() - a); n += 1 } }
+                for _ in 0..<30 { let a = CACurrentMediaTime(); sim.step(1 / 30); worst = max(worst, CACurrentMediaTime() - a); n += 1; for k in 0..<2 { let c = sim.count[k], l = last[k]; if c.men > l.men || c.riders > l.riders || c.guns > l.guns || c.tanks > l.tanks || c.ships > l.ships || c.planes > l.planes { more += 1 } }; last = sim.count; if let f = sim.fought, over == nil { over = (f, sim.time) } } }
+            print(more == 0 ? "PASS" : "FAIL", "nobody is added after the start"); print(over != nil ? "PASS" : "FAIL", over.map { "won by \($0.0) after \(Int($0.1)) s" } ?? "no end", "·", sim.start.map { "started with \($0.men)+\($0.riders) men, \($0.guns) guns, \($0.tanks) tanks, \($0.ships) ships, \($0.planes) planes" }.joined(separator: " ## "), "· fallen", sim.count.map(\.fallen))
             print(String(format: "step %.2f ms, slowest %.1f ms", (CACurrentMediaTime() - t0) / Double(n) * 1000, worst * 1000)); return
         }
         guard let device = MTLCreateSystemDefaultDevice() else { return }; let w = Int(d("w", 1600)), h = Int(d("h", 1000))
@@ -52,6 +53,14 @@ enum BattleTool {
                 let r = CitySceneRenderer(device: device, view: v); r.battle = BattleScene(s); v.renderer = r; v.delegate = r; r.update(layout: layout, snapshot: snap)
                 let end = CACurrentMediaTime() + (k % 3 == 0 ? 0.02 : 1.8); while CACurrentMediaTime() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005)); v.draw() }; for _ in 0..<3 { v.draw() } } }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 2)); print("reopened \(n) times without a crash"); return
+        }
+        if o["again"] != nil {      // leave a battle and come back to it: the same people, the fallen still fallen
+            let b = BattleScene(s); var was: [BattleCount] = []
+            for k in 0..<2 { autoreleasepool {
+                let v = CityMTKView(frame: NSRect(x: 0, y: 0, width: 1200, height: 750), device: device); v.colorPixelFormat = .bgra8Unorm; v.isPaused = true; v.framebufferOnly = false; v.layout()
+                let r = CitySceneRenderer(device: device, view: v); r.battle = b; v.renderer = r; v.delegate = r; r.update(layout: layout, snapshot: snap); let end = CACurrentMediaTime() + 14
+                while CACurrentMediaTime() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005)); v.draw(); if k == 1, b.ready { break } }
+                let c = b.sim.count; if k == 1 { print(zip(c, was).allSatisfy { $0.men <= $1.men && $0.fallen >= $1.fallen && $0.fallen > 0 } ? "PASS" : "FAIL", "left with \(was.map(\.men)) men, \(was.map(\.fallen)) fallen; back with \(c.map(\.men)), \(c.map(\.fallen)); started with \(b.sim.start.map(\.men))"); for _ in 0..<40 { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03)); v.draw() }; print("drawn again:", r.liveState) }; was = c } }; return
         }
         if o["live"] != nil { live(s, layout, snap, device, o); return }
         let view = MTKView(frame: NSRect(x: 0, y: 0, width: w, height: h), device: device); view.colorPixelFormat = .bgra8Unorm; view.framebufferOnly = false; view.autoResizeDrawable = false; view.isPaused = true; view.drawableSize = CGSize(width: w, height: h)

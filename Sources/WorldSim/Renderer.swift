@@ -103,6 +103,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var surfaceTex: MTLTexture?
     private var heightTex: MTLTexture?
     private var weatherTex: MTLTexture?
+    /// Snow on the ground at four heights, nearness to a river, and the level of the meltwater in it.
+    private var snowTex: MTLTexture?, riverTex: MTLTexture?, meltTex: MTLTexture?, snowBytes: [UInt8] = [], meltBytes: [UInt8] = []
     private var fieldsTex: MTLTexture?
     private var ecologyTex: MTLTexture?
     private var coverTex: MTLTexture?
@@ -250,6 +252,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         wd.storageMode = .shared
         weatherTex = device.makeTexture(descriptor: wd)
         weatherTex?.label = "Weather"
+        snowTex = device.makeTexture(descriptor: wd)
+        snowTex?.label = "Snow"
+        let md = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: TerrainGenerator.hydroW, height: TerrainGenerator.hydroH, mipmapped: false)
+        md.usage = [.shaderRead]; md.storageMode = .shared
+        meltTex = device.makeTexture(descriptor: md)
+        meltTex?.label = "Meltwater"
         fieldsTex = device.makeTexture(descriptor: wd)
         fieldsTex?.label = "Fields"
         ecologyTex = device.makeTexture(descriptor: wd)
@@ -309,6 +317,16 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             groundTex = tex
         }
+        let rd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: tw, height: th, mipmapped: false)
+        rd.usage = [.shaderRead]
+        rd.storageMode = .shared
+        if let tex = device.makeTexture(descriptor: rd) {
+            terrain.drainage.near.withUnsafeBytes { raw in
+                tex.replace(region: MTLRegionMake2D(0, 0, tw, th), mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: tw)
+            }
+            riverTex = tex
+        }
+        meltBytes = []
 
         hasWorld = true
         simAccumulator = 0
@@ -340,6 +358,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         ecologyBytes.withUnsafeBytes { raw in
             ecologyTex?.replace(region: region, mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: SimConst.W * 4)
+        }
+        if let snow = sim.snow {
+            snow.draw(snow: &snowBytes, water: &meltBytes, waterCells: TerrainGenerator.hydroW * TerrainGenerator.hydroH)
+            snowBytes.withUnsafeBytes { raw in snowTex?.replace(region: region, mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: SimConst.W * 4) }
+            meltBytes.withUnsafeBytes { raw in meltTex?.replace(region: MTLRegionMake2D(0, 0, TerrainGenerator.hydroW, TerrainGenerator.hydroH), mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: TerrainGenerator.hydroW) }
         }
         coverBytes.withUnsafeBytes { raw in
             coverTex?.replace(region: region, mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: SimConst.W)
@@ -685,6 +708,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentTexture(ecologyTex, index: 6)
             enc.setFragmentTexture(coverTex, index: 7)
             enc.setFragmentTexture(groundTex, index: 8)
+            enc.setFragmentTexture(snowTex, index: 9)
+            enc.setFragmentTexture(riverTex, index: 10)
+            enc.setFragmentTexture(meltTex, index: 11)
             drawSphere(radius: 1.0)
 
             // Clouds.

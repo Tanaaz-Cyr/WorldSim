@@ -22,7 +22,7 @@ struct Saint: Codable, Equatable {
 }
 
 /// The saint as the city map needs it.
-struct CityPreacher: Equatable { var name: String, female: Bool, worship: CityWorship }
+struct CityPreacher: Equatable { var name: String, female: Bool, worship: CityWorship, key: UInt64? = nil }
 
 /// One count of a city: everybody, and the part that follows each religion.
 struct FaithCount: Codable, Equatable { var day: Double, people: Double, shares: [UUID: Double] }

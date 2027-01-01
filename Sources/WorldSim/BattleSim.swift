@@ -141,22 +141,27 @@ final class BattleSim {
     private(set) var count = [BattleCount(), BattleCount()], time: Float = 0
     /// Strength of each side relative to the other; follows the war on the map.
     var strength: [Float]
-    /// Set when the war is over: the side that won, or 2 for peace without a winner.
+    /// Set when the battle or the war is over: the side that won, or 2 when nobody did.
     var outcome: Int?
+    /// The side that won on this field, before the war was over.
+    private(set) var fought: Int?
+    /// Everyone and everything that took the field. Nothing is added later.
+    private(set) var start = [BattleCount(), BattleCount()]
     var wind = SIMD2<Float>(1.5, 0.4), wet: Float = 0, snow: Float = 0, dustColor = SIMD3<Float>(0.36, 0.28, 0.19)
     /// Height of the ground (metres) and where the sea starts (distance towards -z), if any.
     let ground: (SIMD2<Float>) -> Float, shore: Float?
     static let looks = 48, halfLength: Float = 235, halfDepth: Float = 70
 
-    private var rng: SplitMix64, free: [Int] = [], members: [[Int]] = [], spawnT: [Float] = [0, 0], shipT: [Float] = [20, 20], planeT: [Float] = [12, 12], shipsLeft: [Int], planesLeft: [Int]
+    private var rng: SplitMix64, free: [Int] = [], members: [[Int]] = []
     private let cell: Float = 6, gw = 96, gh = 48
     private var heads: [Int32], nexts: [Int32] = []
 
     init(_ s: BattleSetup, ground g: @escaping (SIMD2<Float>) -> Float, shore sh: Float?) {
         setup = s; ground = g; shore = sh; rng = SplitMix64(seed: s.seed ^ 0x4241_5454_4C45); strength = s.sides.map(\.strength)
         armies = (0..<2).map { BattleTroop.army(s.sides[$0], airThreat: s.sides[1 - $0].air > 0 && s.sides[1 - $0].planes > 0) }
-        heads = Array(repeating: -1, count: 96 * 48); shipsLeft = s.sides.map(\.ships); planesLeft = s.sides.map(\.planes)
+        heads = Array(repeating: -1, count: 96 * 48)
         for side in 0..<2 { deploy(side); for i in 0..<fleet(side) { launch(side, Float(i)) }; for i in 0..<wing(side) { sortie(side, i) } }
+        tally(); start = count
     }
 
     func r(_ a: Float = 0, _ b: Float = 1) -> Float { a + (b - a) * rng.nextFloat() }
@@ -197,15 +202,10 @@ final class BattleSim {
             if let j = free.popLast() { fighters[j] = f } else { fighters.append(f) }
         }
     }
-    private func reinforce(_ dt: Float) {
-        guard outcome == nil else { return }
-        for side in 0..<2 {
-            spawnT[side] -= dt; if spawnT[side] > 0 { continue }; let have = points(side), want = budget(side); if have > want * 0.94 { continue }
-            // The type that is furthest below its share marches on next.
-            var best = 0, low: Float = 9; for (k, t) in armies[side].enumerated() { let s = points(side, troop: k) / max(want * t.weight, t.points * Float(t.count) * 0.9); if s < low { low = s; best = k } }
-            let t = armies[side][best], z = t.role == .cavalry ? (r() < 0.5 ? 1 : -1) * r(38, 68) : r(-0.85, 0.85) * Self.halfDepth
-            raise(side, best, SIMD2(-forward(side) * r(196, 215), z)); spawnT[side] = 1.6 + 3 * have / want
-        }
+    /// Nobody joins a battle once it has begun: it is over when one side has no one left to fight. Flak cannot fight on alone.
+    private func decide() {
+        guard outcome == nil else { return }; let left = (0..<2).map { side in squads.contains { $0.side == side && $0.alive > 0 && armies[side][$0.troop].role != .antiAir } }
+        if left[0] != left[1] { outcome = left[0] ? 0 : 1; fought = outcome } else if !left[0] { outcome = 2; fought = 2 }
     }
 
     // MARK: One moment
@@ -214,7 +214,7 @@ final class BattleSim {
         time += dt
         grid(); think(dt)
         for i in fighters.indices where fighters[i].alive { act(i, dt) }
-        reinforce(dt); fly(dt); sail(dt); flight(dt); settle(dt)
+        decide(); fly(dt); sail(dt); flight(dt); settle(dt)
     }
 
     private func grid() {
@@ -231,6 +231,8 @@ final class BattleSim {
     // MARK: Squads
 
     private func think(_ dt: Float) {
+        // With nobody left before them, the guns have to go to the enemy themselves.
+        let alone = (0..<2).map { side in !squads.contains { $0.side == side && $0.alive > 0 && ![.guns, .antiAir].contains(armies[side][$0.troop].role) } }
         for k in squads.indices {
             let m = members[k]; squads[k].alive = m.count; if m.isEmpty { continue }
             var c = SIMD2<Float>.zero; for i in m { c += fighters[i].pos }; c /= Float(m.count)
@@ -252,7 +254,7 @@ final class BattleSim {
             let want = facing(d), reach = t.shot == .none ? 34 : t.role == .antiAir ? 400 : t.range * 0.86; squads[k].heading = turn(squads[k].heading, want, dt * (t.body == .foot ? 0.7 : 0.5))
             // Guns and flak stay behind the line; everyone else closes to where their weapons tell.
             let post = -forward(side) * (t.role == .antiAir ? 104 : 84)
-            if t.role == .guns || t.role == .antiAir { if squads[k].pos.x * forward(side) < post * forward(side) { squads[k].pos.x += forward(side) * t.walk * 1.5 * dt; squads[k].mode = .advance } else { squads[k].mode = .hold }; continue }
+            if t.role == .guns || t.role == .antiAir { if squads[k].pos.x * forward(side) < post * forward(side) { squads[k].pos.x += forward(side) * t.walk * 1.5 * dt; squads[k].mode = .advance } else if t.role == .guns, alone[side], far > t.range * 0.8 { squads[k].pos += dir * t.walk * 1.5 * dt; squads[k].mode = .advance } else { squads[k].mode = .hold }; continue }
             if far > reach {
                 let edge = squads[k].pos.x * forward(side) > 150 && dir.x * forward(side) > 0
                 squads[k].mode = .advance; let v = far > reach + 45 ? t.run * 0.80 : t.walk; if !edge { let ahead = simd_dot(squads[k].pos - c, dir); if ahead < 7 { squads[k].pos += simd_normalize(dir + SIMD2(forward(side) * 0.35, 0)) * v * dt } }
@@ -478,14 +480,16 @@ final class BattleSim {
         let drag = expf(-dt * 1.3), w3 = SIMD3(wind.x, 0, wind.y)
         for i in puffs.indices { puffs[i].age += dt; switch puffs[i].kind { case .ring, .scorch: continue; case .streak: puffs[i].pos += puffs[i].vel * dt; case .spark: puffs[i].vel.y -= 9.8 * dt; puffs[i].pos += puffs[i].vel * dt; case .foam: puffs[i].vel.y -= 9.8 * dt; puffs[i].pos += puffs[i].vel * dt; puffs[i].size += puffs[i].grow * dt
         default: let v = puffs[i].vel; puffs[i].vel = v * drag + (puffs[i].kind == .smoke ? w3 * (1 - drag) : .zero); if puffs[i].kind == .dust, v.y > 1.5 { puffs[i].vel.y -= 7 * dt }; puffs[i].pos += puffs[i].vel * dt; puffs[i].size += puffs[i].grow * dt; puffs[i].grow *= expf(-dt * 0.45) } }
-        puffs.removeAll { $0.age >= $0.life }
+        puffs.removeAll { $0.age >= $0.life }; tally()
+    }
+    private func tally() {
         for side in 0..<2 { count[side].men = 0; count[side].riders = 0; count[side].guns = 0; count[side].tanks = 0; count[side].ships = ships.filter { $0.side == side && $0.sinking < 0 }.count; count[side].planes = planes.filter { $0.side == side && !$0.falling }.count }
         for f in fighters where f.alive { switch armies[f.side][f.troop].body { case .foot: count[f.side].men += 1; case .rider: count[f.side].riders += 1; case .chariot: count[f.side].riders += 2; case .gun: count[f.side].guns += 1; case .vehicle: armies[f.side][f.troop].role == .armour ? (count[f.side].tanks += 1) : (count[f.side].guns += 1) } }
     }
 
     // MARK: At sea
 
-    private func fleet(_ side: Int) -> Int { guard shore != nil, setup.sides[side].naval > 0 else { return 0 }; return min(shipsLeft[side], setup.sides[side].naval >= 4 ? 3 : 4) }
+    private func fleet(_ side: Int) -> Int { guard shore != nil, setup.sides[side].naval > 0 else { return 0 }; return min(setup.sides[side].ships, setup.sides[side].naval >= 4 ? 3 : 4) }
     /// Each fleet sails its own long oval; the two pass broadside to broadside.
     private func course(_ side: Int, _ phase: Float) -> (SIMD2<Float>, Float) {
         let half: Float = 105, rad: Float = 24, z0 = -(shore ?? 116) - (side == 0 ? 62 : 158), L = 4 * half + 2 * .pi * rad; var s = phase.truncatingRemainder(dividingBy: L); if s < 0 { s += L }
@@ -498,7 +502,7 @@ final class BattleSim {
     }
     private func launch(_ side: Int, _ i: Float) {
         let lv = setup.sides[side].naval, m: [BattleMesh] = [.galley, .galley, .cog, .shipOfLine, .ironclad, .battleship, .destroyer, .missileShip, .fusionShip]; let hp: Float = [1, 570, 750, 2000, 2900, 5000, 3300, 3500, 5200][min(lv, 8)]
-        shipsLeft[side] -= 1; ships.append(BattleShip(side: side, mesh: m[min(lv, 8)], level: lv, phase: 30 + i * (lv >= 4 ? 185 : 88) + r(0, 10), hp: hp, full: hp, reload: r(1, 6)))
+        ships.append(BattleShip(side: side, mesh: m[min(lv, 8)], level: lv, phase: 30 + i * (lv >= 4 ? 185 : 88) + r(0, 10), hp: hp, full: hp, reload: r(1, 6)))
     }
     private func sail(_ dt: Float) {
         guard let sh = shore else { return }
@@ -517,7 +521,6 @@ final class BattleSim {
             ships[k] = s
         }
         ships.removeAll { $0.sinking > 17 }
-        for side in 0..<2 where outcome == nil { if ships.filter({ $0.side == side }).count < min(fleet(side) + ships.filter { $0.side == side }.count, setup.sides[side].naval >= 4 ? 3 : 4), shipsLeft[side] > 0 { shipT[side] -= dt; if shipT[side] <= 0 { shipT[side] = 38; launch(side, 2) } } }
         _ = sh
     }
     private func gunfire(_ k: Int) {
@@ -536,10 +539,10 @@ final class BattleSim {
 
     // MARK: In the air
 
-    private func wing(_ side: Int) -> Int { setup.sides[side].air > 0 ? min(planesLeft[side], 5) : 0 }
+    private func wing(_ side: Int) -> Int { setup.sides[side].air > 0 ? min(setup.sides[side].planes, 5) : 0 }
     private func sortie(_ side: Int, _ i: Int) {
         let lv = min(setup.sides[side].air, 5), bomber = i % 3 == 2; let m: BattleMesh = [.biplane, .biplane, bomber ? .bomber : .monoplane, .jetFighter, bomber ? .drone : .stealthJet, .spaceplane][lv]
-        planesLeft[side] -= 1; planes.append(BattlePlane(side: side, mesh: m, level: lv, bomber: bomber, pos: SIMD3(-forward(side) * (330 + Float(i) * 45), r(55, 85), r(-90, 90)), dir: SIMD3(forward(side), 0, 0), speed: ([0, 33, 48, 78, 84, 96][lv] as Float) * (bomber ? (m == .drone ? 0.42 : 0.8) : 1), hp: ([0, 110, 165, 200, 235, 340][lv] as Float) * (bomber && lv == 2 ? 2 : 1), seed: r()))
+        planes.append(BattlePlane(side: side, mesh: m, level: lv, bomber: bomber, pos: SIMD3(-forward(side) * (330 + Float(i) * 45), r(55, 85), r(-90, 90)), dir: SIMD3(forward(side), 0, 0), speed: ([0, 33, 48, 78, 84, 96][lv] as Float) * (bomber ? (m == .drone ? 0.42 : 0.8) : 1), hp: ([0, 110, 165, 200, 235, 340][lv] as Float) * (bomber && lv == 2 ? 2 : 1), seed: r()))
     }
     private func strike(_ k: Int, _ d: Float) {
         guard k >= 0, k < planes.count, !planes[k].falling else { return }; planes[k].hp -= d
@@ -584,7 +587,6 @@ final class BattleSim {
         for p in planes where p.falling && p.pos.y <= max(0, ground(SIMD2(p.pos.x, p.pos.z))) + 1 { let g = SIMD2(p.pos.x, p.pos.z); if shore.map({ -g.y > $0 }) ?? false { splash(SIMD3(g.x, 0, g.y), 6) } else { blast(at(g, 0), 6); scorch(g, 3.5) } }
         let gone = planes.indices.filter { let p = planes[$0]; return (p.falling && p.pos.y <= max(0, ground(SIMD2(p.pos.x, p.pos.z))) + 1) || (outcome != nil && abs(p.pos.x) > 700) }
         if !gone.isEmpty { let map = Dictionary(uniqueKeysWithValues: planes.indices.filter { !gone.contains($0) }.enumerated().map { ($1, $0) }); for i in shots.indices where shots[i].plane >= 0 { shots[i].plane = map[shots[i].plane] ?? -1 }; for i in planes.indices { planes[i].target = map[planes[i].target] ?? -1 }; planes = planes.indices.filter { map[$0] != nil }.map { planes[$0] } }
-        for side in 0..<2 where outcome == nil && setup.sides[side].air > 0 && planesLeft[side] > 0 && planes.filter({ $0.side == side }).count < 5 { planeT[side] -= dt; if planeT[side] <= 0 { planeT[side] = 9; sortie(side, Int(r(0, 5.9))) } }
     }
     private func tracer(_ p: BattlePlane, _ far: Float) { if Float.random(in: 0...1) < 0.16 { sound(p.level >= 5 ? "laser" : "mg", p.pos, 0.6, 35, rate: 1.1) }; for sg in [Float(-1), 1] { let l = simd_normalize(simd_cross(SIMD3(0, 1, 0), p.dir)), from = p.pos + l * sg * (p.level <= 1 ? 0.3 : 1.8) + p.dir * 3; add(BattlePuff(kind: .streak, pos: from + p.dir * r(6, 20), vel: p.dir * 320, size: 0.06, life: min(0.3, far / 320), color: p.level >= 5 ? SIMD4(0.6, 2.4, 5, 1) : SIMD4(3.4, 2.0, 0.7, 1), axis: p.dir * 9)); if r() < 0.4 { flash(from, 0.6) } } }
 

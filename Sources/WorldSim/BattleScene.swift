@@ -17,7 +17,7 @@ final class BattleScene {
     /// Both armies are drawn up and the field is on screen.
     var ready = false
     private var world: CityWorld!, avatars: [String: CityAvatar] = [:], clips: [String: [CityAvatar.Clip?]] = [:], casts: [[String]] = [[], []]
-    private struct Look { var avatar: String; var skin, hair, cloth, cloth2: SIMD4<Float>; var scale: Float; var headgear: Int }
+    private struct Look { var avatar: String; var skin, hair, cloth, cloth2: SIMD4<Float>; var scale: Float; var headgear: Int; var beard: CityBeard? = nil, beardColor = SIMD4<Float>.zero }
     private var looks: [[[Look]]] = [[], []]                // side, troop, variant
     private struct Pose { var clip = -1; var frame: Float = 0; var old: Float = 0; var since: Float = 9 }
     private var poses: [Pose] = []
@@ -49,6 +49,7 @@ final class BattleScene {
         DispatchQueue.concurrentPerform(iterations: list.count) { i in guard let a = autoreleasepool(invoking: { CityAvatar(name: list[i], materials: m, motions: true) }) else { return }; lock.lock(); avatars[list[i]] = a; lock.unlock() }
         for (n, a) in avatars { clips[n] = BattleClip.allCases.map { a.clips[$0.name] } }
         for side in 0..<2 { casts[side] = casts[side].filter { avatars[$0] != nil }; looks[side] = sim.armies[side].map { t in outfit(side, t) } }
+        for l in looks.joined().joined() { if let b = l.beard { _ = avatars[l.avatar]?.beard(b, close: false, wait: true) } }
     }
 
     // MARK: Uniforms
@@ -76,7 +77,9 @@ final class BattleScene {
             case 13: a = mix(SIMD3(0.16, 0.165, 0.17), coat, 0.50); b = SIMD3(0.05, 0.052, 0.056); k = 0.85
             default: a = mix(SIMD3(0.125, 0.130, 0.075), coat, 0.34); b = a * 0.92; k = 0.62 }
             if e >= 10 { hm = (e == 13 ? SIMD3(0.5, 0.5, 0.52) : a / 0.13) }
-            return Look(avatar: n, skin: SIMD4(skin, lum), hair: SIMD4(hm, 1), cloth: SIMD4(a * shade, k), cloth2: SIMD4(b * shade, split), scale: r(0.965, 1.045), headgear: t.head.isEmpty ? -1 : (n.hasPrefix("Military") && avatars[n]!.lods[0][2][1] > 0 && e != 13 ? -1 : t.head[i % t.head.count].rawValue))
+            // Hair on their faces as at home; gas masks and orders put an end to it.
+            let lot = setup.seed &+ UInt64(side * 131 + i) &* 0x9E37_79B9 &+ UInt64(t.name.utf8.count) &* 977, beard = e > 9 ? nil : CityBeard.worn(lot: lot, age: 20 + Double(lot % 23), era: e, east: CityWardrobe.east(s.climate))
+            return Look(avatar: n, skin: SIMD4(skin, lum), hair: SIMD4(hm, 1), cloth: SIMD4(a * shade, k), cloth2: SIMD4(b * shade, split), scale: r(0.965, 1.045), headgear: t.head.isEmpty ? -1 : (n.hasPrefix("Military") && avatars[n]!.lods[0][2][1] > 0 && e != 13 ? -1 : t.head[i % t.head.count].rawValue), beard: beard, beardColor: SIMD4(simd_max(hair, SIMD3(0.010, 0.007, 0.005)), 1))
         }
     }
     /// Colour of painted things: shields, plumes, flags and hulls.
@@ -99,7 +102,7 @@ final class BattleScene {
     /// Everything visible this frame: people (grouped for drawing), items by model, and sprites sorted from far to near.
     func collect(eye: SIMD3<Float>, planes: [SIMD4<Float>], sharpness: Float, people out: inout [CityPersonInstance], items: inout [BattleItemInstance], sprites: inout [BattleSprite]) -> ([CityCrowd.Draw], [Item]) {
         out.removeAll(keepingCapacity: true); items.removeAll(keepingCapacity: true); sprites.removeAll(keepingCapacity: true)
-        let cm = cityMetre, ground = world.ground, time = sim.time; var groups: [String: [[CityPersonInstance]]] = [:], byMesh: [[BattleItemInstance]] = Array(repeating: [], count: BattleMesh.allCases.count)
+        let cm = cityMetre, ground = world.ground, time = sim.time; var groups: [String: [[CityPersonInstance]]] = [:], beards: [ObjectIdentifier: (CityAvatar, CityGarment, [[CityPersonInstance]])] = [:], byMesh: [[BattleItemInstance]] = Array(repeating: [], count: BattleMesh.allCases.count)
         func seen(_ p: SIMD3<Float>, _ r: Float) -> Bool { for q in planes where simd_dot(q, SIMD4(p, 1)) < -r { return false }; return true }
         func put(_ m: BattleMesh, _ t: simd_float4x4, _ c: SIMD3<Float>, char: Float = 0, wave: Float = 0, phase: Float = 0, mud: Float = 0) { byMesh[m.rawValue].append(BattleItemInstance(m: t, color: SIMD4(c, 1), misc: SIMD4(char, wave, phase, mud))) }
         func on(_ p: SIMD2<Float>) -> SIMD3<Float> { let q = p * cm; return SIMD3(q.x, ground.height(q) + 0.0002, q.y) }
@@ -119,6 +122,7 @@ final class BattleScene {
                 if t < 1, p.old >= 0 { f1 = b < 0.5 ? f0 : f1; f0 = p.old; b = t * t * (3 - 2 * t) } else { p.frame = b < 0.5 ? f0 : f1 }; poses[id] = p }
             let d = simd_distance(SIMD3(model.columns.3.x, model.columns.3.y, model.columns.3.z), eye) * sharpness, lod = d < 0.42 ? 0 : d < 1.15 ? 1 : 2
             groups[look.avatar, default: [[], [], []]][lod].append(CityPersonInstance(model: model, skin: look.skin, hair: look.hair, cloth: look.cloth, cloth2: look.cloth2, anim: SIMD4(f0, f1, b, a.clothLuminance)))
+            if d < 5, let w = look.beard, let g = a.beard(w, close: false, wait: false) { beards[ObjectIdentifier(g), default: (a, g, [[], [], []])].2[lod].append(CityPersonInstance(model: model, skin: look.skin, hair: .one, cloth: look.beardColor, cloth2: .zero, anim: SIMD4(f0, f1, b, 0))) }
             return (a, f0, f1, b)
         }
         func track(_ r: (CityAvatar, Float, Float, Float), _ slot: Int, _ model: simd_float4x4) -> simd_float4x4? {
@@ -220,6 +224,7 @@ final class BattleScene {
         let marks = sprites.partition { $0.misc.x > 1.5 }; let f = sprites[marks...].map { s -> (Float, BattleSprite) in (simd_distance_squared(SIMD3(s.pos.x, s.pos.y, s.pos.z), eye), s) }.sorted { $0.0 > $1.0 }.map(\.1); sprites.replaceSubrange(marks..., with: f)
 
         var draws: [CityCrowd.Draw] = []; for (n, g) in groups { for l in 0..<3 where !g[l].isEmpty { draws.append(CityCrowd.Draw(avatar: avatars[n]!, lod: l, first: out.count, count: g[l].count)); out += g[l] } }
+        for (_, g) in beards { for l in 0..<3 where !g.2[l].isEmpty { draws.append(CityCrowd.Draw(avatar: g.0, lod: l, first: out.count, count: g.2[l].count, wear: g.1)); out += g.2[l] } }
         var list: [Item] = []; for (k, g) in byMesh.enumerated() where !g.isEmpty { list.append(Item(mesh: k, first: items.count, count: g.count, small: BattleMesh(rawValue: k)!.small)); items += g }
         return (draws, list)
     }

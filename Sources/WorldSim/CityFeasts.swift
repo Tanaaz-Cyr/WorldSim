@@ -19,14 +19,17 @@ struct CityFeast {
     /// Share of those who could come.
     var draw: Float = 0.3
     /// Who preaches.
-    var speaker = ""
+    var speaker = "", lady = false, speakerKey: UInt64? = nil
+
+    /// What is spoken about when it is not a religion, and how the one guest this is asked for takes it: 0 believes … 1 does not.
+    var topic = "", mood: Float?
 
     /// Dev tool: this kind of feast every day.
     static var always: String?, clock: Float?
 
     // MARK: The calendar
 
-    static func calendar(day: Double, worship: [CityWorship], population pop: Double, era e: Int, sun: CityHours.Sun, seed: UInt64, preacher: CityPreacher? = nil) -> [CityFeast] {
+    static func calendar(day: Double, worship: [CityWorship], population pop: Double, era e: Int, sun: CityHours.Sun, seed: UInt64, preacher: CityPreacher? = nil, herald: CityPreacher? = nil) -> [CityFeast] {
         let d = Int(floor(day)), year = ((d % 365) + 365) % 365; var r = SplitMix64(seed: seed ^ UInt64(bitPattern: Int64(d)) &* 0x9E37_79B9_7F4A_7C15 ^ 0xFEA5); guard pop >= 15 else { return [] }; var out: [CityFeast] = []
         func has(_ t: FaithTeaching) -> Bool { worship.contains { $0.teachings.contains(t) } }
         for (i, w) in worship.enumerated() where day > w.begun {
@@ -51,7 +54,8 @@ struct CityFeast {
             var q = CityFeast(kind: .party, faith: nil, era: e, seed: r.next(), hour: feast != nil && year != 355 ? max(13, sun.set - 4.5) : max(16, sun.set - 1.2), span: feast != nil ? 9000 : 7200, title: feast ?? (e >= 10 ? "An open-air concert" : e >= 6 ? "Dancing in the square" : "Dancing round the fire"), place: pop >= 500 ? "the square" : "the middle of the village"); q.evening = q.hour > sun.set - 2.2; q.pole = e >= 3 && e <= 9 && (feast == "Spring festival" || feast == "Midsummer festival"); q.draw = feast != nil ? 0.5 : 0.3; out.append(q)
         }
         // A saint speaks to whoever will listen, in the morning and, unless there is a feast, again before the evening.
-        if let p = preacher { for (k, h) in [Float(9.25), 16.75].enumerated() where k == 0 || !out.contains(where: { $0.kind != .worship }) { var q = CityFeast(kind: .sermon, faith: p.worship, era: e, seed: seed ^ UInt64(bitPattern: Int64(d * 2 + k)) &* 0xA24B_AED4_963E_E407, hour: h, span: 3300, title: "\(p.name) preaches", place: pop >= 500 ? "the square" : "the middle of the village"); q.speaker = p.name; q.draw = Float(0.16 + 0.34 * p.worship.share); out.append(q) } }
+        // Whoever God sent to preach shares the day with the saint.
+        if let one = preacher ?? herald { for (k, h) in [Float(9.25), 16.75].enumerated() where k == 0 || !out.contains(where: { $0.kind != .worship }) { let p = k == 0 ? one : herald ?? one; var q = CityFeast(kind: .sermon, faith: p.worship, era: e, seed: seed ^ UInt64(bitPattern: Int64(d * 2 + k)) &* 0xA24B_AED4_963E_E407, hour: h, span: 3300, title: "\(p.name) preaches", place: pop >= 500 ? "the square" : "the middle of the village"); q.speaker = p.name; q.lady = p.female; q.speakerKey = p.key; q.draw = Float(0.16 + 0.34 * p.worship.share); out.append(q) } }
         return out.sorted { $0.hour < $1.hour }
     }
 
@@ -129,10 +133,10 @@ struct CityFeast {
                 o.append(!kid && k < m ? ring(k, r0, of: m, joy, c, "dancing at the wedding") : Scene(from: joy, at: a, yaw: face(a, c), clip: h(i, 6) < 0.55 ? "Clap" : "Talk", doing: "celebrating the wedding")); return o
             }
         case .sermon:
-            let a = SIMD2<Float>(0, -g.half * 0.45), f = faith!; func say(_ t: Float, _ c: String, _ d: String, _ y: Float = 0) -> Scene { Scene(from: t, at: a, yaw: y, clip: c, doing: d) }
-            if p == .priest { var o = [say(-3600, "Idle", "waiting for people to come and listen")]; for k in 0..<12 { let i = k % 4; o.append(say(L * 0.9 * Float(k) / 12, ["Talk", "Bless", "Talk", "Hail"][i], ["telling people about \(f.name)", "calling people to \(f.name)", "answering questions about \(f.name)", f.form == .one ? "praying aloud" : "calling on \(f.form == .spirits ? "the spirits" : "the gods")"][i], h(k, 9) * 0.9 - 0.45)) }; o.append(say(L * 0.9, "Bless", "blessing those who believe")); return o }
+            let a = SIMD2<Float>(0, -g.half * 0.45), form = faith?.form, about = topic.isEmpty ? faith?.name ?? "God" : topic; func say(_ t: Float, _ c: String, _ d: String, _ y: Float = 0) -> Scene { Scene(from: t, at: a, yaw: y, clip: c, doing: d) }
+            if p == .priest { var o = [say(-3600, "Idle", "waiting for people to come and listen")]; for k in 0..<12 { let i = k % 4; o.append(say(L * 0.9 * Float(k) / 12, ["Talk", "Bless", "Talk", "Hail"][i], ["telling people about \(about)", topic.isEmpty ? "calling people to \(about)" : "asking everyone to think about \(about)", "answering questions about \(about)", form == nil && about != "God" ? "speaking so that all can hear" : form == .one || form == nil ? "praying aloud" : "calling on \(form == .spirits ? "the spirits" : "the gods")"][i], h(k, 9) * 0.9 - 0.45)) }; o.append(say(L * 0.9, "Bless", "blessing those who believe")); return o }
             var k = 0; if case .guest(let i) = p { k = i } else if case .kid(let i) = p { k = n + i }; var row = 0, left = k, seats = 5; while left >= seats { left -= seats; row += 1; seats = 5 + row * 2 }
-            let R = 2.3 + Float(row) * 1.15, turn = (Float(left) - Float(seats - 1) / 2) * 1.05 / R, at = a + SIMD2(sinf(turn), cosf(turn)) * (R + (h(k, 2) - 0.5) * 0.4), y = face(at, a), x = h(k, 11), ready = 0.22 + 0.6 * Float(f.share)
+            let R = 2.3 + Float(row) * 1.15, turn = (Float(left) - Float(seats - 1) / 2) * 1.05 / R, at = a + SIMD2(sinf(turn), cosf(turn)) * (R + (h(k, 2) - 0.5) * 0.4), y = face(at, a), x = mood ?? h(k, 11), ready = 0.22 + 0.6 * Float(faith?.share ?? 0.2)
             func s(_ t: Float, _ c: String, _ d: String, _ q: Float = 0) -> Scene { Scene(from: t, at: at, yaw: y + q, clip: c, doing: d) }; let who = speaker, wait = s(-3600, h(k, 1) < 0.5 ? "Talk" : "Look", "waiting to hear \(who)", (h(k, 3) - 0.5) * 1.4)
             if x < ready { return [wait, s(0, "Idle", "listening to \(who)"), s(L * 0.35, h(k, 4) < 0.5 ? "Pray" : "Kneel", "praying with \(who)"), s(L * 0.9, "Hail", "thanking \(who)")] }
             if x < ready + 0.45 { return [wait, s(0, "Look", "listening to \(who)"), s(L * 0.5, h(k, 4) < 0.5 ? "Talk" : "Idle", "wondering what to believe"), s(L * 0.75, "Look", "listening to \(who)")] }

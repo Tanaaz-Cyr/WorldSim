@@ -204,7 +204,7 @@ private final class Studio {
             it.cover = w.cover; it.age.w = w.cut; if a.capped, w.cover.z > 1, w.cover.x > 0 { it.cover.z = 0.01 }; if l.tight { it.legs = w.legs }
             if !l.wear.shells.isEmpty { it.cloth = SIMD4(l.sleeve, 0.95 + ((l.bareArms ? 2 : 0) + (l.bareLegs ? 4 : barelegged(a) ? 8 : 0) + (o.scan.hasPrefix("Medical") || o.scan.hasPrefix("Gardener") ? 16 : 0) + (l.bareArms ? 32 : 0))); it.cloth2 = SIMD4(l.legs, l.split == nil ? w.cover.x + 0.12 : w.knee) }
             if l.wear.wrapOnly { it.cloth = SIMD4(l.bare, it.cloth.w) }
-            people.append(it); it.cloth = l.main; it.cloth2 = l.second; it.skin = l.trim; it.hair = l.top; it.cover = .zero; it.legs = .zero; it.age = SIMD4(l.bare, 9); people.append(it)
+            people.append(it); it.cloth = l.main; it.cloth2 = l.second; it.skin = l.trim; it.hair = l.top; it.cover = l.over ?? l.second; it.legs = l.bib; it.age = SIMD4(l.bare, 9); people.append(it)
         } else { people.append(it) }
         let ib = device.makeBuffer(bytes: people, length: people.count * MemoryLayout<CityPersonInstance>.stride)!
 

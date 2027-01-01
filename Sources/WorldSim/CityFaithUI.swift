@@ -12,7 +12,7 @@ struct CityFaithCard: View {
     private var era: Int { min(13, max(layout?.foundingEra ?? 0, Int(snapshot.development))) }
     private var today: [CityFeast] {
         guard let l = layout else { return [] }
-        return CityFeast.calendar(day: snapshot.growDay, worship: l.worship, population: snapshot.population, era: era, sun: CityHours.sun(latitude: snapshot.latitude, day: snapshot.growDay, hot: snapshot.temperatureC > 26), seed: l.seed, preacher: l.preacher)
+        return CityFeast.calendar(day: snapshot.growDay, worship: l.worship, population: snapshot.population, era: era, sun: CityHours.sun(latitude: snapshot.latitude, day: snapshot.growDay, hot: snapshot.temperatureC > 26), seed: l.seed, preacher: l.preacher, herald: l.herald)
     }
     private func clock(_ h: Float) -> String { String(format: "%d:%02d", Int(h), Int(h * 60) % 60 / 5 * 5) }
     var body: some View {

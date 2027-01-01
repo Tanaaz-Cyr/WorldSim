@@ -44,6 +44,7 @@ final class CityAvatar {
     private var wears: [CityWear: CityGarment?] = [:], asked: Set<CityWear> = []
     private var hold: CityUmbrellaHold??, holdAsked = false
     private var near: [Bool: CityCloseUp?] = [:], nearAsked: Set<Bool> = [], askedClose: Set<CityWear> = []
+    private var beards: [Int: CityGarment?] = [:], beardAsked: Set<Int> = []
     private lazy var tailor = CityTailor(self)
     private static let timing = ProcessInfo.processInfo.environment["WS_TAILOR"] != nil
     private static let tailoring = DispatchQueue(label: "worldsim.city.tailor", qos: .userInitiated)
@@ -149,6 +150,15 @@ final class CityAvatar {
         let work = { [self] in let t0 = CACurrentMediaTime(), c = tailor.flatMap { CityGarment($0.make(w, close: true), device: device) }; if Self.timing { print(name, "close clothes", Int((CACurrentMediaTime() - t0) * 1000), "ms", (c?.lods.first?.count ?? 0) / 3, "triangles") }; wearLock.lock(); g.close = c; wearLock.unlock() }
         if first { if wait { Self.tailoring.sync(execute: work); return g.close != nil }; Self.tailoring.async(execute: work) }
         return false
+    }
+
+    /// A beard for this face; `nil` while it is being made.
+    func beard(_ b: CityBeard, close: Bool, wait: Bool) -> CityGarment? {
+        let k = b.rawValue * 2 + (close ? 1 : 0); wearLock.lock(); let done = beards[k], first = done == nil && beardAsked.insert(k).inserted; wearLock.unlock(); if let done { return done }
+        let work = { [self] in let t0 = CACurrentMediaTime(), g = b.make(self, device: device, close: close); if Self.timing { print(name, "beard", b, close ? "close" : "", Int((CACurrentMediaTime() - t0) * 1000), "ms", g?.lods.map { $0.count / 3 } ?? []) }; wearLock.lock(); beards[k] = .some(g); wearLock.unlock() }
+        if wait { if first { Self.tailoring.sync(execute: work) }; wearLock.lock(); defer { wearLock.unlock() }; return beards[k] ?? nil }
+        if first { Self.tailoring.async(execute: work) }
+        return nil
     }
 
     /// The arm and the umbrellas of someone out in the rain; `nil` while they are being made or when this scan cannot hold one.

@@ -257,6 +257,10 @@ struct CityMapLayout {
     var worship: [CityWorship] = []
     /// A saint who is preaching in the streets.
     var preacher: CityPreacher? = nil
+    /// Someone of the city whom God sent to preach.
+    var herald: CityPreacher? = nil
+    /// People who came from other cities at God's word, and the keys of those who went away.
+    var guests: [CityGuest] = []
     /// Graveyard, halls, arenas, theatres and the like.
     var venues: [CityVenueSite] = []
     let seed: UInt64

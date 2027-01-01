@@ -65,6 +65,8 @@ struct SimSnapshot: Codable {
     var aridity: Data?
     var ecoRainAvg: Data?
     var biomes: Data?
+    /// Snow on the ground and meltwater in the rivers.
+    var snow: Data?
 }
 
 struct PersistedSession: Codable {

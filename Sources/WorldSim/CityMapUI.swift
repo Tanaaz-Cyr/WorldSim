@@ -3,6 +3,7 @@ import SwiftUI
 // MARK: - Snapshot of the live city state used to draw the map
 
 struct CityMapSnapshot {
+    var leader: CityLeader?
     var population: Double
     var level: Int
     var crime: Double
@@ -68,6 +69,7 @@ extension CityMapSnapshot {
     var moment: Double { Double(calendarDay - 1 - Int(WeatherSimulation.startDayOfYear)) * 86400 + localSeconds }
 
     init(city c: City, nation n: Nation?, region r: RegionInfo?) {
+        leader = c.leader
         population = c.population
         level = c.level
         crime = c.crimeRate ?? 0.05
@@ -166,6 +168,9 @@ struct CityConditionsCard: View {
 // MARK: - City map window content (3D city view + live details)
 
 struct CityMapWindowView: View {
+    @StateObject private var camera = CitySceneView.Camera()
+    /// The column beside the city shows its people instead of its figures.
+    @StateObject private var people = Held(CityResidents.first)
     @EnvironmentObject var app: AppState
 
     private func wealthTier(_ perCapita: Double) -> (String, Color) {
@@ -277,13 +282,13 @@ struct CityMapWindowView: View {
                         // Live 3D city.
                         VStack(alignment: .leading, spacing: 6) {
                             ZStack(alignment: .bottomLeading) {
-                                CitySceneView(layout: layout, snapshot: snap)
+                                CitySceneView(layout: layout, snapshot: snap, camera: camera)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8))
                                     .overlay(alignment: .topTrailing) {
-                                        Text((app.paused ? "PAUSED · " : "") + "CLICK A PERSON TO FOLLOW THEM · DRAG TO PAN · RIGHT-DRAG TO ROTATE · SCROLL TO ZOOM · DOUBLE-CLICK TO RESET")
+                                        Text((app.paused ? "PAUSED · " : "") + "CLICK A PERSON TO FOLLOW AND TALK TO THEM · ARROW KEYS OR DRAG TO MOVE · RIGHT-DRAG TO ROTATE · SCROLL TO ZOOM · DOUBLE-CLICK TO RESET")
                                             .font(.system(size: 8.2, weight: .bold, design: .rounded))
-                                            .tracking(0.8)
+                                            .tracking(0.8).lineLimit(1).minimumScaleFactor(0.7)
                                             .foregroundColor(Color.white.opacity(0.72))
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 5)
@@ -291,10 +296,12 @@ struct CityMapWindowView: View {
                                             .padding(10)
                                     }
                                     .overlay(alignment: .topLeading) {
-                                        CityPersonCard(place: CityPlace(city: c, nation: nation, layout: layout, wars: app.civWarHistory, era: snap.era, wealth: snap.wealthPerCapita), day: app.civilDays, clock: formatLocalClock(snap.localSeconds))
+                                        CityPersonCard(place: CityPlace(city: c, nation: nation, layout: layout, wars: app.civWarHistory, era: snap.era, wealth: snap.wealthPerCapita), day: app.civilDays, clock: formatLocalClock(snap.localSeconds), soul: { app.soul($0) }, voice: app.aiProvider.isOn, say: { app.speakToPerson(cityID: c.id, life: $0, text: $1) },
+                                                       leaderTalk: { app.meetLeader(of: c.id) }, visit: { app.visit($0) }, faith: { id in app.faiths.first { $0.id == id }?.name })
+                                            .onReceive(SoulTalk.shared.$open.combineLatest(SoulTalk.shared.$watching)) { app.personTalkChanged($0 || $1) }.onDisappear { app.personTalkChanged(false) }
                                             .padding(.horizontal, 10).padding(.top, 34).padding(.bottom, 40)
                                     }
-                                    .overlay(alignment: .bottomTrailing) { SoundControl().padding(10) }
+                                    .overlay(alignment: .bottomTrailing) { VStack(alignment: .trailing, spacing: 8) { HappeningPanel(); SoundControl() }.padding(10) }
                                     .overlay(alignment: .bottomLeading) {
                                         HStack(spacing: 10) {
                                             legend(ownerColor, "buildings")
@@ -336,11 +343,20 @@ struct CityMapWindowView: View {
 
                         Divider().overlay(Color.white.opacity(0.08))
 
-                        // City details column.
+                        // City details column, or everyone who lives here.
+                        VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 5) { side(layout.settlementClass.title.capitalized, "building.2.fill", false); side("People", "person.2.fill", true) }.padding(.horizontal, 12).padding(.top, 12)
+                        if people.value {
+                            CityPeopleList(place: CityPlace(city: c, nation: nation, layout: layout, wars: app.civWarHistory, era: snap.era, wealth: snap.wealthPerCapita), day: app.civilDays, population: c.population, leader: c.leader, souls: (c.souls ?? []).reduce(0) { $0 &* 31 &+ $1.stamp &+ 1 },
+                                           soul: { app.soul($0) }, meetLeader: { if let l = c.leader { camera.followLeader(l.id) }; app.meetLeader(of: c.id) }).equatable().padding(.horizontal, 12).padding(.bottom, 12)
+                        } else {
                         ScrollView(.vertical, showsIndicators: true) {
                             VStack(alignment: .leading, spacing: 9) {
                                 CityConditionsCard(lat: c.lat, lon: c.lon, snapshot: snap, region: app.cityMapRegion)
-                                if let l = c.leader { CityLeaderCard(leader: l, day: app.civilDays, open: { app.meetLeader(of: c.id) }) { app.choosingLeader = true } }
+                                if let l = c.leader {
+                                    CityLeaderCard(leader: l, day: app.civilDays, open: { app.meetLeader(of: c.id) },
+                                                   follow: { camera.followLeader(l.id) }, choose: { app.choosingLeader = true })
+                                }
                                 CityFaithCard(city: c, faiths: app.faiths, layout: app.cityMapLayout, snapshot: snap, day: app.civilDays, introduce: { app.openFaith(.new, in: c.id) }, teach: { app.faithDesk = .teach($0.id) }, record: { app.faithDesk = .record }, canonize: { app.openFaith(.saint($0.id), in: c.id) })
                                 CityVenuesCard(city: c, era: nation?.era ?? 0, day: app.civilDays)
                                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
@@ -610,7 +626,9 @@ struct CityMapWindowView: View {
                                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.04)))
                                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.06), lineWidth: 0.8))
                             }
-                            .padding(12)
+                            .padding(12).padding(.top, -3)
+                        }
+                        }
                         }
                         .frame(width: 318)
                         .background(Color.black.opacity(0.18))
@@ -651,6 +669,13 @@ struct CityMapWindowView: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private func side(_ t: String, _ symbol: String, _ on: Bool) -> some View {
+        Button { people.value = on } label: {
+            Label(t, systemImage: symbol).font(.system(size: 11, weight: .bold, design: .rounded)).foregroundColor(people.value == on ? .black : Theme.dim).frame(maxWidth: .infinity).frame(height: 26)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(people.value == on ? Theme.cyan : Color.white.opacity(0.07))).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 
     private func headline(_ label: String, _ value: String, _ color: Color) -> some View {

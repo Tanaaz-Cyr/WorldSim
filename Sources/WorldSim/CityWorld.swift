@@ -223,10 +223,17 @@ final class CityWorld {
     }
     /// How far a camera can back away from `t` along `d` before a building is in the way.
     func clearance(from t: SIMD3<Float>, along d: SIMD3<Float>, upTo far: Float) -> Float {
-        func inside(_ q: SIMD3<Float>) -> Bool { let p = SIMD2(q.x, q.z); for i in plotGrid[cell(p)] ?? [] { guard let y = tops[i], q.y < y + 0.01 else { continue }; let o = plots[i], (ax, az) = axes(o), v = p - o.c; if abs(simd_dot(v, ax)) < o.h.x + 0.012, abs(simd_dot(v, az)) < o.h.y + 0.012 { return true } }; return false }
-        if inside(t) { return far }; var s: Float = 0.004; while s < far { if inside(t + d * s) { return max(s - 0.006, 0.01) }; s += 0.008 }; return far
+        var gap: Float = 0.012
+        func inside(_ q: SIMD3<Float>) -> Bool { let p = SIMD2(q.x, q.z); for i in plotGrid[cell(p)] ?? [] { guard let y = tops[i], q.y < y + 0.01 else { continue }; let o = plots[i], (ax, az) = axes(o), v = p - o.c; if abs(simd_dot(v, ax)) < o.h.x + gap, abs(simd_dot(v, az)) < o.h.y + gap { return true } }; return false }
+        // Someone close to a wall has the wall behind them all the same.
+        if inside(t) { gap = 0.002; if inside(t) { return far } }; var s: Float = 0.004; while s < far { if inside(t + d * s) { return max(s - 0.006, 0.01) }; s += 0.008 }; return far
     }
     /// Whether a point on the ground is inside a building.
+    /// How far a path runs over the plot it starts on, whose paving may lie higher than the ground about it.
+    func terrace(_ path: [SIMD2<Float>]) -> Float {
+        guard let a = path.first else { return 0 }; func on(_ i: Int, _ q: SIMD2<Float>) -> Bool { let o = plots[i], (ax, az) = axes(o), v = q - o.c; return abs(simd_dot(v, ax)) < o.h.x + 0.003 && abs(simd_dot(v, az)) < o.h.y + 0.003 }
+        let mine = (plotGrid[cell(a)] ?? []).filter { on($0, a) }; if mine.isEmpty { return 0 }; var d: Float = 0; for k in 1..<max(1, path.count) { let v = path[k] - path[k - 1], L = simd_length(v); var s: Float = 0; while s < L { if !mine.contains(where: { on($0, path[k - 1] + v * (s / L)) }) { return d + s }; s += 0.01 }; d += L }; return d
+    }
     func indoors(_ q: SIMD2<Float>) -> Bool { for i in plotGrid[cell(q)] ?? [] where tops[i] != nil { let o = plots[i], (ax, az) = axes(o), v = q - o.c; if abs(simd_dot(v, ax)) < o.h.x - 0.01, abs(simd_dot(v, az)) < o.h.y - 0.01 { return true } }; return false }
     /// Whether a point is in a building or a working yard, where nobody walks through.
     func solid(_ q: SIMD2<Float>) -> Bool { for i in plotGrid[cell(q)] ?? [] where tops[i] != nil || yards.contains(i) { let o = plots[i], (ax, az) = axes(o), v = q - o.c; if abs(simd_dot(v, ax)) < o.h.x + 0.004, abs(simd_dot(v, az)) < o.h.y + 0.004 { return true } }; return false }

@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 /// What people do for a living. Every grown-up of a settlement has one of these.
-enum CityTrade: Int, CaseIterable {
+enum CityTrade: Int, CaseIterable, Codable {
     case hunter, gatherer, fisher, farmer, herder, woodcutter
     case knapper, tanner, basketMaker, potter, weaver, dyer, miller, baker, cook, washer, waterCarrier
     case smith, carpenter, mason, builder, cobbler, printer

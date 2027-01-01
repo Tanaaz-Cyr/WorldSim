@@ -658,9 +658,18 @@ fragment float4 personFS(POut in [[stage_in]], bool front [[front_facing]], cons
     if (in.m == 0 && I.cover.x > 0.0 && in.lp.y > I.cover.x && abs(in.lp.x) < I.cover.y) discard_fragment();
     if (I.cover.z > 0.0 && ((in.m == 2 && in.lp.y > I.cover.z) || (in.m == 1 && I.cover.z > 0.5 && in.lp.y > I.cover.z + 0.035) || (in.m == 1 && in.lp.z < I.cover.w))) discard_fragment();
     float neckUp; bool onNeck = in.m == 1 && neckAt(in.lp, I, neckUp); if (onNeck && neckUp < 0.0) discard_fragment();      // below this the neck belongs to the bare body
-    if (in.m >= 4) {      // period clothes: cloth, fur, straw and felt
+    if (in.m >= 40) {      // beards: 40 the body of hair, 41 the tufts that stand out of it
+        bool tuft = in.m == 41; float thick = tuft ? 1.0 : saturate(length(in.n) / max(length(I.model[0].xyz), 1e-6)), near = 1.0 - smoothstep(1.5, 9.0, dist); if (dot(N, V) < 0.0 && tuft) N = normalize(N - 2.0 * dot(N, V) * V * 0.6);
+        // Hairs lie side by side: fine across, long down.
+        float2 q = tuft ? float2(in.uv.x * 91.0, in.uv.y * 2.0) : float2((in.uv.x - 0.5) * 620.0 + fbm(in.uv * 60.0, 2) * 5.0, in.uv.y * 95.0); float h = vnoise(q) * 0.55 + vnoise(q * float2(2.3, 1.4) + 5.0) * 0.45, own = tuft ? fract(in.uv.x * 57.3) : vnoise(q * 0.31 + 3.0);
+        alpha = tuft ? 1.0 : smoothstep(0.16, 0.62, thick + (h - 0.5) * 0.55); if (alpha < 0.03) discard_fragment();
+        float3 c = I.cloth.rgb * (tuft ? mix(0.75, 1.30, in.uv.y) * (0.70 + 0.75 * own) : mix(1.0, 0.45 + 1.1 * h, 0.35 + 0.65 * near)); c.r *= 1.0 + 0.25 * own;      // often redder than the hair of the head
+        float grey = saturate(I.age.x * 1.9 - 0.75 * own); c = mix(c, float3(0.56, 0.545, 0.52) * (0.55 + 0.6 * (tuft ? 0.5 + 0.4 * in.uv.y : h)), grey);
+        if (!tuft) N = normalize(N + (float3(h, vnoise(q + 7.0), vnoise(q + 13.0)) - 0.5) * 0.55 * near);
+        o = makeSurf(c, N, 0.58); o.trans = c * 0.25;
+    } else if (in.m >= 4) {      // period clothes: cloth, fur, straw and felt
         uint slot = in.m - 4; if (dot(N, V) < 0.0) N = -N;
-        float4 c = slot == 0 ? I.cloth : slot == 1 ? I.cloth2 : slot == 2 ? I.skin : slot == 4 ? float4(I.hair.rgb * 0.22, 0.0) : slot == 5 ? I.age : I.hair; int kind = int(c.w + 0.5); float seed = I.cloth.r * 91.0 + I.cloth2.g * 57.0;
+        float4 c = slot == 0 ? I.cloth : slot == 1 ? I.cloth2 : slot == 2 ? I.skin : slot == 4 ? float4(I.hair.rgb * 0.22, 0.0) : slot == 5 ? I.age : slot == 6 ? I.cover : slot == 7 ? I.legs : I.hair; int kind = int(c.w + 0.5); float seed = I.cloth.r * 91.0 + I.cloth2.g * 57.0;
         float near = 1.0 - smoothstep(9.0, 26.0, dist), w1 = fbm(in.uv * float2(9.0, 3.2) + seed, 3), w2 = fbm(in.uv * float2(26.0, 9.0) + seed, 2);
         float3 col = c.rgb; float rough = 0.86;
         if (kind == 9) {      // bare skin: uneven in colour, redder where it is thin, with pores and fine lines close by

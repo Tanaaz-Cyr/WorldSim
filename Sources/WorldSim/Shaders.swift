@@ -404,7 +404,10 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
                               texture3d<float> noiseLattice [[texture(5)]],
                               texture2d<float> ecologyTex [[texture(6)]],
                               texture2d<uint> coverTex [[texture(7)]],
-                              texture2d<float> groundTex [[texture(8)]]) {
+                              texture2d<float> groundTex [[texture(8)]],
+                              texture2d<float> snowTex [[texture(9)]],
+                              texture2d<float> riverTex [[texture(10)]],
+                              texture2d<float> meltTex [[texture(11)]]) {
     constexpr sampler texSampler(coord::normalized, filter::linear, mip_filter::none, address::repeat);
     float3 n = normalize(in.normal);
     float3 V = normalize(U.camPos.xyz - in.worldPos);
@@ -461,6 +464,7 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
     // The land wears the colours of its living biomes. The 256x128 biome map is
     // read through a noise warp, so borders wander and interlock like real
     // vegetation, and they move when the climate turns forest to steppe or sand.
+    float woods = 0.0;
     if (land > 0.001) {
         float4 eco = ecologyTex.sample(texSampler, uv);
         float2 ground = groundTex.sample(texSampler, surfUV).rg;
@@ -484,7 +488,9 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
                 c = mix(c * float3(1.08, 0.99, 0.94), c * float3(0.84, 0.97, 0.86), smoothstep(0.32, 0.60, damp));
                 c = mix(c, float3(0.055, 0.085, 0.026), 0.55 * smoothstep(0.06, 0.24, micro));      // groves of trees
             }
-            cover += c * (o.x == 1 ? gf.x : 1.0 - gf.x) * (o.y == 1 ? gf.y : 1.0 - gf.y);
+            float share = (o.x == 1 ? gf.x : 1.0 - gf.x) * (o.y == 1 ? gf.y : 1.0 - gf.y);
+            cover += c * share;
+            if (id == 4u || id == 5u) woods += share;
         }
         albedo = mix(albedo, mix(cover * (ground.g * 2.0), surf.rgb, ground.r), land);
     }
@@ -497,6 +503,22 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
     // A touch of vibrance so the sea and its reefs read clearly from orbit.
     float albLuma = dot(albedo, float3(0.2126, 0.7152, 0.0722));
     albedo = max(mix(float3(albLuma), albedo, 1.16) * 1.06, 0.0) + (1.0 - land) * float3(0.003, 0.012, 0.036);
+
+    // Snow lies as deep as it has fallen and not yet thawed, by height: valleys clear first, peaks last. It goes in
+    // patches, and forest stands dark above it. The thaw then comes down the rivers, which spread over their banks.
+    if (land > 0.001) {
+        float2 drift = float2(macro / cosLat, micro) * 0.006;
+        float4 s4 = snowTex.sample(texSampler, uv + drift);
+        float up = clamp(heightTex.sample(texSampler, surfUV).r, 0.0, 1.0) * 3.0;
+        float root = up < 1.0 ? mix(s4.x, s4.y, up) : up < 2.0 ? mix(s4.y, s4.z, up - 1.0) : mix(s4.z, s4.w, up - 2.0);
+        float deep = root * root * 400.0 * clamp(1.0 + macro * 2.2 + micro * 1.8 + patch * 1.2, 0.15, 2.2);
+        float thaw = meltTex.sample(texSampler, uv).r, bank = riverTex.sample(texSampler, surfUV).r;
+        float channel = smoothstep(0.62, 0.85, bank);
+        float white = smoothstep(2.0, 34.0, deep) * (1.0 - 0.45 * woods * (0.75 + micro)) * (1.0 - 0.40 * channel);
+        albedo = mix(albedo, float3(0.80, 0.85, 0.90) * (1.0 + 0.16 * micro + 0.10 * macro), white * land);
+        float edge = 0.86 - 0.66 * thaw, wet = smoothstep(edge - 0.10, edge + 0.08, bank + (macro + micro) * 0.10) * smoothstep(0.04, 0.22, thaw);
+        albedo = mix(albedo, mix(float3(0.022, 0.110, 0.180), float3(0.045, 0.205, 0.330), thaw), wet * land * 0.92);
+    }
 
     // Bump mapping from the high resolution height field. Open water has no
     // relief, so the four height taps are skipped for ocean pixels.

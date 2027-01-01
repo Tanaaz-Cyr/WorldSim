@@ -4,13 +4,14 @@ import SwiftUI
 // MARK: - The life of anyone in the street
 
 /// What the city knows about someone who has been clicked on.
-struct CitySomeone: Equatable {
+struct CitySomeone: Equatable, Codable {
     var key: UInt64, female: Bool, child: Bool, elder: Bool, era: Int
     /// Days of civil history on which they were born and will die.
     var born: Double, dies: Double
     /// Metres from head to foot, and how far along childhood a child is (0…1).
     var height: Float, growth: Float
     var trade: CityTrade?, title: String
+    var leaderName: String?
     var schooled = false, umbrella = false
     /// From the front door to work, in metres; 0 when they work about the town.
     var walk: Float = 0
@@ -20,7 +21,13 @@ struct CitySomeone: Equatable {
     var children: [Child] = []
     /// What others around here do for a living: a partner, both parents, an earlier job.
     var around: [CityTrade] = []
-    struct Child: Equatable { var key: UInt64, female: Bool, growth: Float, born: Double }
+    /// How they look: body, skin, hair and build.
+    var scan = "", skin = SIMD4<Float>(1, 1, 1, 0.2), hair = SIMD4<Float>(1, 1, 1, 1), build: Float = 1
+    /// The clothes they own.
+    var closet: CityCloset?
+    /// From a land where beards grow as they do in East Asia.
+    var east: Bool?
+    struct Child: Equatable, Codable { var key: UInt64, female: Bool, growth: Float, born: Double }
 }
 
 /// What has happened in the city and its country, for the lives of its people.
@@ -30,12 +37,14 @@ struct CityPlace {
     var leader: String?, leaderSince: Double?, captured: Double?, wars: [War] = [], expectancy: Double?
 }
 
-struct CityLife {
-    struct Event: Identifiable, Equatable { var id = 0; var day: Double, text: String, mark: String }
-    struct Kin { var name: String, female: Bool, born: Double, dies: Double, trade: CityTrade? }
+struct CityLife: Codable {
+    struct Event: Identifiable, Equatable, Codable { var id = 0; var day: Double, text: String, mark: String }
+    /// `chosen`: God gave this child its name.
+    struct Kin: Codable { var name: String, female: Bool, born: Double, dies: Double, trade: CityTrade?, chosen: Bool? = nil }
     private(set) var who: CitySomeone
-    let name: String, born: Double, dies: Double
-    let mother: Kin, father: Kin, siblings: Int
+    private(set) var name: String
+    let  born: Double, dies: Double
+    private(set) var mother: Kin, father: Kin; let siblings: Int
     private(set) var partner: Kin?, married: Double?, children: [Kin] = []
     let traits: [String], pastimes: [String], belongings: [String], health: String, schooling: String, home: String
     private(set) var events: [Event] = []
@@ -84,6 +93,9 @@ struct CityLife {
     private static func roll(_ key: UInt64, _ salt: UInt64) -> SplitMix64 { var s = SplitMix64(seed: key ^ (salt &* 0xD1B5_4A32_D192_ED03)); return SplitMix64(seed: s.next()) }
     private static func given(_ female: Bool, _ era: Int, _ key: UInt64, _ family: String) -> String { var r = roll(key, 3); let first = CityLeadership.name(female: female, era: 0, taken: [], &r); return family.isEmpty ? first : first + " " + family }
     private static func family(_ era: Int, _ key: UInt64) -> String { guard era >= 4 else { return "" }; var r = roll(key, 5); return String(CityLeadership.name(female: true, era: era, taken: [], &r).split(separator: " ").last ?? "") }
+    /// The name and the character of anyone in the street, without the rest of their life.
+    static func name(of w: CitySomeone) -> String { let e = min(13, max(0, w.era)); return w.leaderName ?? given(w.female, e, w.key, family(e, w.parent ?? w.key)) }
+    static func character(of key: UInt64) -> [String] { var g = roll(key, 1), l = character, o: [String] = []; for _ in 0..<3 { _ = g.nextFloat() }; for _ in 0..<3 { o.append(l.remove(at: min(l.count - 1, Int(Double(g.nextFloat()) * Double(l.count))))) }; return o }
     private static func lasts(_ era: Int, from age: Double, _ r: Double, _ p: CityPlace) -> Double { let m = max(CityLeadership.lifespan[era], (p.expectancy ?? 0) * 0.9), s = 9.0; return max(age + 0.3, m + s * log(-log(max(1e-6, 1 - r * 0.999)) + exp((age - m) / s))) }
     private static func craft(_ t: CityTrade) -> Bool { [.knapper, .tanner, .basketMaker, .potter, .weaver, .dyer, .miller, .baker, .smith, .carpenter, .mason, .cobbler, .printer, .mechanic].contains(t) }
     private static func study(_ t: CityTrade) -> Bool { [.teacher, .clerk, .scientist, .healer, .technician, .scribe, .priest].contains(t) }
@@ -94,11 +106,11 @@ struct CityLife {
         func pick(_ l: [String], _ n: Int) -> [String] { var l = l, o: [String] = []; for _ in 0..<min(n, l.count) { o.append(l.remove(at: min(l.count - 1, Int(r() * Double(l.count))))) }; return o }
         let oldest = w.children.map { (day - $0.born) / y }.max() ?? 0
         let b0 = w.born, age = (day - b0) / y; born = b0
-        let out = max((w.dies - b0) / y, age + 0.01); dies = b0 + out * y
+        let out = max((w.dies - b0) / y, age + 0.01); dies = w.leaderName == nil ? b0 + out * y : w.dies
         // A child out with a parent has that parent's name.
-        let own = w.parent ?? w.key, line = Self.family(e, own); name = Self.given(w.female, e, w.key, line)
+        let own = w.parent ?? w.key, line = Self.family(e, own); name = w.leaderName ?? Self.given(w.female, e, w.key, line)
         func kin(_ f: Bool, _ key: UInt64, older: Double, trade: CityTrade?) -> Kin { let a = age + older; return Kin(name: Self.given(f, e, key, line), female: f, born: b0 - older * y, dies: b0 - older * y + Self.lasts(e, from: max(older + 0.8, 0), Double(SplitMix64.first(key)), place) * y, trade: trade ?? (a > 12 ? w.around.first : nil)) }
-        let mk = w.parent != nil && w.parentFemale ? w.parent! : own &+ 0x51, fk = w.parent != nil && !w.parentFemale ? w.parent! : own &+ 0x52, ma = 19 + 12 * r(), pa = ma + 6 * r()
+        let mk = w.parent.map { w.parentFemale ? $0 : $0 &+ 0x91 } ?? own &+ 0x51, fk = w.parent.map { w.parentFemale ? $0 &+ 0x91 : $0 } ?? own &+ 0x52, ma = 19 + 12 * r(), pa = ma + 6 * r()
         var m = kin(true, mk, older: ma, trade: w.parent != nil && w.parentFemale ? w.parentTrade : w.around.first), f = kin(false, fk, older: pa, trade: w.parent != nil && !w.parentFemale ? w.parentTrade : w.around.dropFirst().first)
         if w.parent != nil { m.dies = max(m.dies, day + 9 * y); f.dies = max(f.dies, day + 9 * y) }; mother = m; father = f
         siblings = max(0, Int(Self.families[e] * (0.4 + 1.1 * r()) - 0.6))
@@ -148,11 +160,67 @@ struct CityLife {
         settle(log)
     }
     mutating func grow(_ height: Float) { who.height = height }
+
+    // MARK: What God changes
+
+    mutating func note(_ day: Double, _ text: String, _ mark: String) { settle(events + [Event(day: day, text: text, mark: mark)]) }
+    private var family: String { let w = name.split(separator: " "); return who.era >= 4 && w.count > 1 ? " " + w[w.count - 1] : "" }
+    /// Whether another child can still come.
+    func fertile(_ day: Double) -> Bool {
+        guard !who.child, age(day) >= 18, let p = partner, let m = married, m <= day, p.dies > day + 300 else { return false }
+        let mother = who.female ? born : p.born; return (day - mother) / Self.year < 43
+    }
+    private mutating func bear(_ c: Kin) {
+        children.append(c); children.sort { $0.born < $1.born }; let first = c.name.split(separator: " ").first.map(String.init) ?? c.name
+        settle(events + [Event(day: c.born, text: "\(c.female ? "Daughter" : "Son") \(first) born" + (c.chosen == true ? ", with the name God had chosen" : ""), mark: "figure.and.child.holdinghands")])
+    }
+    /// Gives the next child its name. False when no child can be expected.
+    mutating func nameNext(_ n: String, female: Bool?, day: Double) -> Bool {
+        if let i = children.firstIndex(where: { $0.born > day && $0.born < dies }) {
+            let old = children.remove(at: i), was = old.name.split(separator: " ").first.map(String.init) ?? old.name
+            settle(events.filter { !($0.mark == "figure.and.child.holdinghands" && abs($0.day - old.born) < 0.01) }.map { e in var e = e; if e.mark == "leaf.fill", abs(e.day - old.dies) < 0.01 { e.text = e.text.replacingOccurrences(of: "Lost \(was),", with: "Lost \(n),") }; return e })
+            bear(Kin(name: n + family, female: female ?? old.female, born: old.born, dies: old.dies, trade: nil, chosen: true)); return true
+        }
+        guard fertile(day) else { return false }; var r = Self.roll(who.key, UInt64(children.count) + 0x77); let at = day + 290 + 400 * Double(r.nextFloat()); guard at < dies else { return false }
+        bear(Kin(name: n + family, female: female ?? (r.nextFloat() < 0.5), born: at, dies: at + 50 * Self.year, trade: nil, chosen: true)); return true
+    }
+    /// As another person's husband, wife or parent would be written down.
+    var kin: Kin { Kin(name: name, female: who.female, born: born, dies: dies, trade: who.trade) }
+    /// A child's parents are the couple that the parent's own life tells of.
+    mutating func adopt(_ p: CityLife) {
+        let one = p.kin, mate = p.married.map { $0 <= born } == true ? p.partner.flatMap { $0.female != one.female ? $0 : nil } : nil
+        if one.female { mother = one; if let m = mate { father = m } } else { father = one; if let m = mate { mother = m } }
+        func lost(_ k: Kin) -> Event? { k.dies > born && k.dies < dies ? Event(day: k.dies, text: "\(k.female ? "Mother" : "Father") \(k.name.split(separator: " ").first ?? "") died", mark: "leaf.fill") : nil }
+        settle(events.filter { !($0.mark == "leaf.fill" && ($0.text.hasPrefix("Mother ") || $0.text.hasPrefix("Father "))) } + [mother, father].compactMap(lost))
+    }
+    /// Known by the name God used for them.
+    mutating func rename(_ first: String) { name = first + family }
+    /// Marries: someone of the town (`to`), or else someone of their own age. It is God's word, so an earlier marriage ends. `brood`: the children to come, when the other has them already.
+    mutating func marry(_ n: String?, day: Double, to mate: Kin? = nil, brood: [Kin]? = nil) -> Bool {
+        guard !who.child, age(day) >= 18 else { return false }; let living = partner.flatMap { p in married.map { $0 <= day && p.dies > day } == true ? p : nil }; if let p = living, let m = mate, p.name == m.name, p.born == m.born { return false }
+        var r = Self.roll(who.key, UInt64(bitPattern: Int64(day)) ^ 0x3A); let girl = !who.female, years = max(18.5, (day - born) / Self.year + (girl ? -1 : 1) * 4 * Double(r.nextFloat())), first = n ?? Self.given(girl, who.era, who.key &+ UInt64(bitPattern: Int64(day)), "")
+        // A marriage that lay ahead gives way to this one, with the children it would have brought.
+        let lost = children.filter { $0.born > day }, old = living ?? (married.map { $0 > day } == true ? partner : nil); children.removeAll { $0.born > day }
+        settle(events.filter { e in !(e.mark == "heart.fill" && e.day > day) && !(lost.contains { abs($0.born - e.day) < 0.01 } && e.mark == "figure.and.child.holdinghands") && !(lost.contains { abs($0.dies - e.day) < 0.01 } && e.mark == "leaf.fill") && !(old.map { abs($0.dies - e.day) < 0.01 } ?? false && e.mark == "leaf.fill") })
+        func one(_ s: String) -> String { s.split(separator: " ").first.map(String.init) ?? s }
+        if let q = living { note(day, "Left \(one(q.name)), because God had chosen someone else", "heart.slash.fill") }
+        var p = Kin(name: first + family, female: girl, born: day - years * Self.year, dies: 0, trade: who.around.first); p.dies = day + (20 + 20 * Double(r.nextFloat())) * Self.year; if let m = mate { p = m }; partner = p; married = day
+        note(day, "Married \(one(p.name)), as God had told them to", "heart.fill"); if p.dies < dies { note(p.dies, "\(one(p.name)) died after \(max(1, Int((p.dies - day) / Self.year))) years of marriage", "leaf.fill") }
+        if let l = brood { for c in l where c.born < dies { bear(c) }; return true }; if p.female == who.female { return true }
+        var at = day + (330 + 400 * Double(r.nextFloat())), n = Int(Self.families[who.era] * (0.4 + 0.8 * Double(r.nextFloat()))); let mother = who.female ? born : p.born
+        while n > 0, at < min(dies, p.dies), (at - mother) / Self.year < 43 { n -= 1; let girl = r.nextFloat() < 0.5; bear(Kin(name: Self.given(girl, who.era, who.key &+ UInt64(0x900 + n), "") + family, female: girl, born: at, dies: at + 50 * Self.year, trade: nil)); at += (1.6 + 2.6 * Double(r.nextFloat())) * Self.year }
+        return true
+    }
+    /// The same life with what the city sees of them today.
+    func seen(as w: CitySomeone) -> CityLife { var l = self; let old = who; l.who = w; l.who.key = old.key; l.who.parent = old.parent; l.who.parentFemale = old.parentFemale; l.who.parentTrade = old.parentTrade; l.who.children = old.children; l.who.around = old.around; l.who.schooled = old.schooled; l.who.closet = Self.kept(old.closet, w); return l }
+    /// Clothes stay one's own until they are outgrown, or until nobody dresses like that any more.
+    private static func kept(_ c: CityCloset?, _ w: CitySomeone) -> CityCloset? { c.map { $0.fits(era: w.era, child: w.child, female: w.female) } == true ? c : w.closet }
+    mutating func own(_ c: CityCloset?) { who.closet = c }
     private mutating func settle(_ l: [Event]) { events = l.filter { $0.day <= dies }.sorted { $0.day < $1.day }; for i in events.indices { events[i].id = i } }
 
     /// The same person in the city as it has become: grown up, or in other work.
     mutating func carry(on w: CitySomeone, day: Double) {
-        let old = who; who = w; who.key = old.key; who.parent = old.parent; who.parentFemale = old.parentFemale; who.parentTrade = old.parentTrade; who.children = old.children; who.around = old.around; who.schooled = old.schooled; if old.child, w.child { who.height = max(old.height, w.height) }
+        let old = who; who = w; who.key = old.key; who.parent = old.parent; who.parentFemale = old.parentFemale; who.parentTrade = old.parentTrade; who.children = old.children; who.around = old.around; who.schooled = old.schooled; who.closet = Self.kept(old.closet, w); if old.child, w.child { who.height = max(old.height, w.height) }
         if let t = w.trade, t != old.trade { settle(events + [Event(day: day, text: "\(old.child ? "Started work as" : "Took up work as") \(Self.an(w.title))", mark: "briefcase.fill")]) }
     }
 }
@@ -168,18 +236,40 @@ final class CityFollowed: ObservableObject {
     /// Asked of the city view: to let go, or to show someone who has grown up as a grown-up.
     var letGo = false, grownUp = false
     private var known: [UInt64: CityLife] = [:], city: UUID?
+    /// What people of the city went through while nobody asked about them, written into their lives when somebody does.
+    private var memories: [UInt64: [(Double, SoulMemory)]] = [:]
+    func remember(_ m: SoulMemory, day: Double) { if memories.count > 600 { memories = [:] }; memories[m.key, default: []].append((day, m)) }
+    /// Someone's life as far as it has been told on the card.
+    func life(of key: UInt64) -> CityLife? { life?.who.key == key ? life : known[key] }
 
-    func begin(_ w: CitySomeone, _ n: Now) { letGo = false; grownUp = false; life = nil; now = n; who = w }
+    func begin(_ w: CitySomeone, _ n: Now) { if who?.key != w.key { SoulTalk.shared.draft = ""; SoulTalk.shared.open = false; SoulTalk.shared.tasks = [] }; left = false; stamp = 0; pending = nil; letGo = false; grownUp = false; life = nil; now = n; who = w; if let k = SoulTalk.shared.greet { SoulTalk.shared.greet = nil; if k == w.key { SoulTalk.shared.open = true } } }
     func update(_ n: Now, tall: Float?) { if let t = tall { life?.grow(t) }; if n != now { now = n } }
     func carry(on w: CitySomeone, _ n: Now) { grownUp = false; pending = w; now = n }
-    private var pending: CitySomeone?
-    func end() { letGo = false; grownUp = false; pending = nil; if who != nil { who = nil; life = nil } }
+    private var pending: CitySomeone?, stamp = 0
+    /// True when they have left the city for good; the card tells where to.
+    @Published private(set) var left = false
+    func parted() { left = true }
+    func end() { letGo = false; grownUp = false; pending = nil; if who != nil { who = nil; life = nil; SoulTalk.shared.open = false; SoulTalk.shared.tasks = [] } }
+    /// The life of anyone in the open city, the same in the list of its people as on the card.
+    func resident(_ w: CitySomeone, _ place: CityPlace, day: Double, soul: (UInt64) -> CitySoul?) -> CityLife {
+        enter(place); if let s = soul(w.key) { return s.life.seen(as: w) }; if let l = life, who?.key == w.key { return l }; return recall(w, place, day, soul)
+    }
+    private func enter(_ p: CityPlace) { if city != p.id || known.count > 4000 { known = [:]; city = p.id } }
+    /// Someone met again is the same person, unless their time has passed.
+    private func recall(_ w: CitySomeone, _ place: CityPlace, _ day: Double, _ soul: (UInt64) -> CitySoul?) -> CityLife {
+        if let l = known[w.key], day < l.dies, l.who.child == w.child, !l.who.child || l.age(day) < 14 { return l }
+        var l = CityLife(known[w.key] == nil ? w : { var q = w; q.key = w.key &+ UInt64(max(0, day)); return q }(), place, day: day)
+        if let k = w.parent, let p = CityResidents.shared.find?(k) { l.adopt(resident(p, place, day: day, soul: soul)) }
+        known[w.key] = l; return l
+    }
     /// The life of whoever is followed, as of today.
-    func story(_ place: CityPlace, day: Double) -> CityLife? {
-        guard let w = who else { return nil }; if city != place.id || known.count > 400 { known = [:]; city = place.id }
-        // Someone met again is the same person, unless their time has passed.
-        if life == nil { if let l = known[w.key], day < l.dies, l.who.child == w.child, !l.who.child || l.age(day) < 14 { life = l } else { let n = known[w.key] == nil ? w : { var q = w; q.key = w.key &+ UInt64(max(0, day)); return q }(); life = CityLife(n, place, day: day) } }
+    func story(_ place: CityPlace, day: Double, soul: CitySoul? = nil, souls: (UInt64) -> CitySoul? = { _ in nil }) -> CityLife? {
+        guard let w = who else { return nil }; enter(place)
+        // Whoever has talked with God is remembered as they were, with all that came of it.
+        if let s = soul, s.key == w.key, life == nil || s.stamp != stamp { stamp = s.stamp; life = s.life.seen(as: life?.who ?? w) }
+        if life == nil { life = recall(w, place, day, souls) }
         if let p = pending { life?.carry(on: p, day: day); pending = nil }
+        if let m = memories.removeValue(forKey: w.key) { for (d, q) in m { life?.note(d, q.text, q.mark) } }
         if let l = life { known[w.key] = l; if day >= l.dies { letGo = true } else if l.who.child, l.age(day) >= 14 { grownUp = true } }
         return life
     }
@@ -189,10 +279,13 @@ final class CityFollowed: ObservableObject {
 
 struct CityPersonCard: View {
     let place: CityPlace, day: Double, clock: String
+    /// Who has talked with God before, whether a voice is there to answer, and where words go.
+    var soul: (UInt64) -> CitySoul? = { _ in nil }, voice = true, say: (CityLife, String?) -> Void = { _, _ in }, leaderTalk: () -> Void = {}, visit: (CitySoul) -> Void = { _ in }, faith: (UUID) -> String? = { _ in nil }
     @ObservedObject var followed = CityFollowed.shared
+    @ObservedObject var talk = SoulTalk.shared
 
     var body: some View {
-        if followed.who != nil, let l = followed.story(place, day: day) { card(l) }
+        if let w = followed.who { let s = soul(w.key); if let l = followed.story(place, day: day, soul: s, souls: soul) { card(l, s) } }
     }
     private func label(_ s: String) -> some View { Text(s).font(.system(size: 8.2, weight: .bold, design: .rounded)).tracking(1.25).foregroundColor(Theme.faint) }
     private func line(_ k: String, _ v: String) -> some View {
@@ -201,10 +294,11 @@ struct CityPersonCard: View {
     private func up(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }
     private func kin(_ p: CityLife.Kin, _ e: Int) -> String { let a = Int((min(day, p.dies) - p.born) / CityLife.year); return p.name + (p.dies <= day ? ", died aged \(a)" : ", \(a)" + (p.trade.map { a > 13 ? " · \($0.title(era: e).lowercased())" : "" } ?? "")) }
 
-    private func card(_ l: CityLife) -> some View {
-        let e = l.who.era, dead = day >= l.dies, age = l.age(day), sex = l.who.child ? (l.who.female ? "girl" : "boy") : l.who.female ? "woman" : "man", kids = l.children.filter { $0.born <= day }, past = l.events.filter { $0.day <= day }
+    private func card(_ l: CityLife, _ s: CitySoul?) -> some View {
+        let e = l.who.era, dead = day >= l.dies, age = l.age(day), sex = l.who.child ? (l.who.female ? "girl" : "boy") : l.who.female ? "woman" : "man", kids = l.children.filter { $0.born <= day }, past = l.events.filter { $0.day <= day }, gone = followed.left || s?.journey != nil
         return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .top, spacing: 8) {
+                if l.who.leaderName == nil { CityFace(who: l.who, day: day, size: 46) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(l.name).font(.system(size: 17, weight: .heavy, design: .rounded)).foregroundColor(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
                     Text("\(up(sex)) · \(age) years old · \(l.who.child ? (l.who.schooled ? "pupil" : "child") : l.who.title.lowercased())").font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundColor(Theme.cyan).fixedSize(horizontal: false, vertical: true)
@@ -213,31 +307,67 @@ struct CityPersonCard: View {
                 Button { followed.end(); followed.letGo = true } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .heavy)).foregroundColor(Theme.dim).frame(width: 22, height: 22).background(Circle().fill(Color.white.opacity(0.10))).contentShape(Circle()) }.buttonStyle(.plain).help("Stop following")
             }
             HStack(alignment: .top, spacing: 7) {
-                Circle().fill(dead ? Theme.faint : Theme.green).frame(width: 7, height: 7).padding(.top, 4)
-                VStack(alignment: .leading, spacing: 1) { Text(dead ? "Died in \(civilYearLabel(elapsedDays: l.dies)), aged \(age)" : up(followed.now.doing)).font(.system(size: 11.5, weight: .bold, design: .rounded)).foregroundColor(Theme.text).fixedSize(horizontal: false, vertical: true)
-                    if !dead { Text("\(clock) · \(followed.now.place)").font(.system(size: 9.4, weight: .medium, design: .rounded)).foregroundColor(Theme.dim) } }
+                Circle().fill(dead ? Theme.faint : gone ? Theme.amber : Theme.green).frame(width: 7, height: 7).padding(.top, 4)
+                VStack(alignment: .leading, spacing: 1) { Text(dead ? "Died in \(civilYearLabel(elapsedDays: l.dies)), aged \(age)" : followed.left ? up(whither(s)) : up(followed.now.doing)).font(.system(size: 11.5, weight: .bold, design: .rounded)).foregroundColor(Theme.text).fixedSize(horizontal: false, vertical: true)
+                    if !dead, followed.left { if let s, let j = s.journey, j.to != nil, day >= j.arrives { visitButton(s) } else if let s, s.journey == nil, s.moved { visitButton(s) } } else if !dead { Text("\(clock) · \(followed.now.place)").font(.system(size: 9.4, weight: .medium, design: .rounded)).foregroundColor(Theme.dim) } }
                 Spacer(minLength: 0)
             }.padding(8).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.06)))
-            ScrollView(.vertical, showsIndicators: true) { details(l, e, age, kids, past).padding(.trailing, 6) }
+            if l.who.leaderName != nil {
+                ScrollView(.vertical, showsIndicators: true) { details(l, e, age, kids, past, s).padding(.trailing, 6) }
+                if !dead { Button(action: leaderTalk) { Label("Talk with \(l.name)", systemImage: "bubble.left.and.bubble.right.fill").font(.system(size: 11.5, weight: .bold, design: .rounded)).foregroundColor(.black).frame(maxWidth: .infinity).frame(height: 30).background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.amber)).contentShape(Rectangle()) }.buttonStyle(.plain) }
+            } else {
+                HStack(spacing: 4) { tab("Life", false); tab("Talk", true); Spacer(minLength: 0) }
+                if talk.open { SoulChat(words: s?.talk ?? [], name: l.name, waiting: talk.waiting.contains(l.who.key), trouble: talk.trouble[l.who.key], voice: voice) { say(l, $0) } }
+                else { ScrollView(.vertical, showsIndicators: true) { details(l, e, age, kids, past, s).padding(.trailing, 6) } }
+                if dead { Text("\(l.name.split(separator: " ").first ?? "") can no longer answer.").font(.system(size: 10.5, weight: .medium, design: .rounded)).foregroundColor(Theme.faint) }
+                else if voice { SoulLine(name: l.name, waiting: talk.waiting.contains(l.who.key)) { talk.open = true; say(l, $0) } }
+                else { Text("A person's voice comes from an AI model. The AI tab is set to Off.").font(.system(size: 10.5, weight: .medium, design: .rounded)).foregroundColor(Theme.amber).fixedSize(horizontal: false, vertical: true) }
+            }
         }
-        .padding(11).frame(width: 292).background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(red: 0.03, green: 0.045, blue: 0.08).opacity(0.86))).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+        .padding(11).frame(width: talk.open && l.who.leaderName == nil ? 348 : 292).background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(red: 0.03, green: 0.045, blue: 0.08).opacity(0.86))).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
     }
-    func details(_ l: CityLife, _ e: Int, _ age: Int, _ kids: [CityLife.Kin], _ past: [CityLife.Event]) -> some View {
+    private func tab(_ t: String, _ open: Bool) -> some View {
+        Button { talk.open = open } label: { Text(t).font(.system(size: 11, weight: .bold, design: .rounded)).foregroundColor(talk.open == open ? .black : Theme.dim).padding(.horizontal, 13).padding(.vertical, 4.5).background(Capsule().fill(talk.open == open ? Theme.cyan : Color.white.opacity(0.08))).contentShape(Capsule()) }.buttonStyle(.plain)
+    }
+    /// Where someone went who is no longer here.
+    private func whither(_ s: CitySoul?) -> String {
+        guard let s else { return "has left \(place.name)" }; guard let j = s.journey else { return s.moved ? "lives in another city now" : "has left \(place.name)" }
+        return j.to == nil ? "ran away from \(j.from) and lives in the wild" : day < j.arrives ? "on the road to \(j.place) of \(j.people), \(max(1, Int((j.arrives - day).rounded(.up)))) day\(j.arrives - day > 1 ? "s" : "") to go" : "lives in \(j.place) among the \(j.people)"
+    }
+    private func visitButton(_ s: CitySoul) -> some View {
+        Button { visit(s) } label: { Text("Go to them").font(.system(size: 10.5, weight: .bold, design: .rounded)).foregroundColor(Theme.cyan) }.buttonStyle(.plain)
+    }
+    func details(_ l: CityLife, _ e: Int, _ age: Int, _ kids: [CityLife.Kin], _ past: [CityLife.Event], _ s: CitySoul? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4.5) {
             label("ABOUT")
             line("Born", "\(civilYearLabel(elapsedDays: l.born)), \(age) years ago")
             if let t = l.who.trade { line("Work", l.who.title + (l.who.walk > 5 ? ", \(Int((l.who.walk / 10).rounded()) * 10) m from home" : ", all over town")); if !l.who.hours.isEmpty { line("Hours", l.who.hours) }; line("Earns", String(format: "about %.1f gold a day", place.wealth * CityPersonCard.pay(t))) }
             line("Schooling", l.schooling); line("Home", up(l.home)); line("Height", String(format: "%.0f cm", l.who.height * 100)); line("Health", l.health)
             line("Character", up(l.traits.joined(separator: ", "))); line("Likes", up(l.pastimes.joined(separator: ", "))); line("Owns", up(l.belongings.joined(separator: ", ")))
+            if l.who.leaderName == nil { let m = CityMind(key: l.who.key, traits: l.traits); line("Mind", "\(up(m.words)) · intelligence \(m.intelligence), ego \(m.ego)") }
+            if let s { if let f = s.faith.flatMap(faith) { line("Religion", f + (s.preaches != nil ? s.journey == nil ? ", and spreads it" : ", and spread it" : "") + (s.won >= 1 ? "; \(formatCompactNumber(s.won)) came to it through \(l.who.female ? "her" : "him")" : "")) }; if let t = s.secret { line("Secret", t) } }
+            if let c = l.who.closet { clothes(c) }
             label("FAMILY").padding(.top, 5)
             if let p = l.partner, let m = l.married, m <= day { line(p.female ? "Wife" : "Husband", kin(p, e)) } else if !l.who.child { line("Partner", "Not married") }
             ForEach(Array(kids.enumerated()), id: \.offset) { _, c in line(c.female ? "Daughter" : "Son", kin(c, e)) }
+            if let c = l.children.first(where: { $0.born > day }), c.chosen == true, day < l.dies { line("Next child", "Will be called \(c.name.split(separator: " ").first ?? "")") } else if let n = s?.nextChild { line("Next child", "Will be called \(n.name), if one comes") }
             line("Mother", kin(l.mother, e)); line("Father", kin(l.father, e)); line("Siblings", l.siblings == 0 ? "None" : "\(l.siblings)")
             label("LIFE SO FAR").padding(.top, 5)
             ForEach(past.reversed()) { v in
                 HStack(alignment: .top, spacing: 7) { Image(systemName: v.mark).font(.system(size: 9.5)).foregroundColor(Theme.amber).frame(width: 15, height: 14)
                     VStack(alignment: .leading, spacing: 0) { Text(v.text).font(.system(size: 10.6, weight: .semibold, design: .rounded)).foregroundColor(Theme.text).fixedSize(horizontal: false, vertical: true); Text(civilYearLabel(elapsedDays: v.day) + (v.day > l.born + 300 ? " · aged \(Int((v.day - l.born) / CityLife.year))" : "")).font(.system(size: 9, weight: .medium, design: .rounded)).foregroundColor(Theme.faint) }; Spacer(minLength: 0) }
             }
+        }
+    }
+    /// What they have on, and what else hangs at home.
+    private func clothes(_ c: CityCloset) -> some View {
+        func row(_ p: CityCloset.Piece, _ on: Bool) -> some View {
+            func g(_ x: Float) -> Double { Double(powf(max(0, min(1, x)), 1 / 2.2)) }; let dyed = p.look != nil || p.kind != .body || (p.dyes?.first?.w ?? 0) > 0.05 && p.color.x >= 0
+            return HStack(spacing: 7) { Circle().fill(dyed ? Color(.sRGB, red: g(p.color.x), green: g(p.color.y), blue: g(p.color.z)) : Color.white.opacity(0.25)).frame(width: 10, height: 10).overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.7)); Text(up(p.name) + (p.best && !on ? ", for feasts" : "")).font(.system(size: 10.6, weight: .semibold, design: .rounded)).foregroundColor(on ? Theme.text : Theme.dim); Spacer(minLength: 0) }
+        }
+        return VStack(alignment: .leading, spacing: 3.5) {
+            label("WEARING").padding(.top, 5); ForEach(c.wearing) { row($0, true) }
+            if !c.spare.isEmpty { label("OTHER CLOTHES").padding(.top, 4); ForEach(c.spare) { row($0, false) } }
         }
     }
     /// What a trade brings in against the average.

@@ -205,7 +205,7 @@ struct ScoreBadge: View {
 
 /// The leader in the side panel of the city window.
 struct CityLeaderCard: View {
-    let leader: CityLeader, day: Double, open: () -> Void, choose: () -> Void
+    let leader: CityLeader, day: Double, open: () -> Void, follow: () -> Void, choose: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
@@ -215,7 +215,15 @@ struct CityLeaderCard: View {
                         Text("CITY LEADER").font(.system(size: 8.2, weight: .bold, design: .rounded)).tracking(1.25).foregroundColor(Theme.faint)
                         Spacer(minLength: 2); ScoreBadge(traits: leader.traits)
                     }
-                    Text(leader.name).font(.system(size: 15, weight: .heavy, design: .rounded)).foregroundColor(Theme.text).lineLimit(1).minimumScaleFactor(0.65)
+                    Button(action: follow) {
+                        HStack(spacing: 4) {
+                            Text(leader.name).font(.system(size: 15, weight: .heavy, design: .rounded)).lineLimit(1).minimumScaleFactor(0.65)
+                            Image(systemName: "scope").font(.system(size: 11, weight: .semibold))
+                        }.foregroundColor(Theme.cyan).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Follow \(leader.name) on the 3D map")
+                    .accessibilityLabel("Follow \(leader.name) on the 3D map")
                     LeaderLine(leader: leader, day: day)
                     Text("\(leader.chosenByPlayer == true ? "Chosen by you" : "Best of the candidates") · since \(civilYearLabel(elapsedDays: leader.tookOfficeDay ?? day))")
                         .font(.system(size: 9, weight: .medium, design: .rounded)).foregroundColor(Theme.faint).lineLimit(2).fixedSize(horizontal: false, vertical: true)

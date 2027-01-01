@@ -148,6 +148,9 @@ final class AppController: NSObject, NSWindowDelegate {
     /// The clock was stopped by a conversation with a leader and goes on after it.
     private var leaderPausedClock = false
     private var battleWindow: NSWindow?
+    /// The battle that was last watched, and the day it was left: whoever fell in it stays fallen when the window is opened again.
+    private var leftBattle: (battle: LiveBattle, day: Double)?
+    private func leaveBattle() { if let b = state.battle, let c = civilization { leftBattle = (b, c.elapsedDayCount) }; state.battle = nil }
 
     // Key codes.
     private let kA: UInt16 = 0, kS: UInt16 = 1, kD: UInt16 = 2, kQ: UInt16 = 12, kW: UInt16 = 13
@@ -300,7 +303,7 @@ final class AppController: NSObject, NSWindowDelegate {
             return (self.renderer?.isPlacingResource ?? false) || (self.state.selectedDraftNation != nil)
         }
         let civ = CivilizationSimulation(weather: r.sim)
-        civilization = civ
+        civilization = civ; leftBattle = nil
         r.civilization = civ
         r.sim.civilization = civ
         civ.onWarStarted = { [weak self] in self?.warStarted() }
@@ -317,7 +320,7 @@ final class AppController: NSObject, NSWindowDelegate {
         }
         r.placementType = state.resourceSelection
         r.setGases(state.gasState)
-        r.simSpeed = state.speed
+        r.simSpeed = pace
         r.paused = state.paused
         r.overlayMode = Float(state.overlayMode.rawValue)
     }
@@ -366,7 +369,7 @@ final class AppController: NSObject, NSWindowDelegate {
         pendingSession = nil
 
         renderer.setGases(state.gasState)
-        renderer.simSpeed = state.speed
+        renderer.simSpeed = pace
         renderer.paused = state.paused
         renderer.overlayMode = Float(state.overlayMode.rawValue)
         renderer.installWorld(terrain)
@@ -459,7 +462,7 @@ final class AppController: NSObject, NSWindowDelegate {
         state.tempHistory.removeAll()
 
         renderer.setGases(state.gasState)
-        renderer.simSpeed = state.speed
+        renderer.simSpeed = pace
         renderer.paused = state.paused
         renderer.overlayMode = Float(state.overlayMode.rawValue)
         renderer.installWorld(terrain)
@@ -913,7 +916,7 @@ final class AppController: NSObject, NSWindowDelegate {
                                                      terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness, farming: fields.known, crops: fields.crops, markets: civ.cityHasMarket(id: id),
                                                      course: renderer.sim.shoreCourse(forCellIndex: c.cellIndex, kind: info.waterKind, side: info.waterSide),
                                                      modern: c.ownerIndex >= 0 && c.ownerIndex < civ.nations.count && civ.nations[c.ownerIndex].era >= 10)
-            state.cityMapLayout?.worship = civ.cityWorship(id: id); state.cityMapLayout?.venues = civ.cityVenues(id: id)
+            state.cityMapLayout?.worship = civ.cityWorship(id: id); state.cityMapLayout?.venues = civ.cityVenues(id: id); soulsToCity(civ, id)
 
             let w = cityMapWindowIfNeeded()
             w.title = "City Map — \(c.name)"
@@ -938,6 +941,7 @@ final class AppController: NSObject, NSWindowDelegate {
         }
     }
     func clockSetByHand() { leaderPausedClock = false }
+    private var naturalPace = false
 
     func speakToLeader(cityID: UUID, leaderID: UUID, text: String?) {
         let talk = LeaderTalk.shared
@@ -960,6 +964,77 @@ final class AppController: NSObject, NSWindowDelegate {
                 talk.trouble[leaderID] = "No answer came: \(error.localizedDescription)"
             }
         }
+    }
+
+    // MARK: Talking, as God, with anyone in the street
+
+    private var pace: Double { naturalPace ? min(1, state.speed) : state.speed }
+    func personTalkChanged(_ open: Bool) {
+        if SoulTalk.shared.tell == nil { SoulTalk.shared.tell = { [weak self] reports, memories in
+            guard let self, let civ = self.civilization else { return }; for r in reports { civ.gathered(r) }; for m in memories where !civ.remember(m) { CityFollowed.shared.remember(m, day: civ.elapsedDayCount) }; if !reports.isEmpty { self.syncCivilizationUI(force: true); self.saveSession() } } }
+        guard naturalPace != open else { return }; naturalPace = open; renderer?.simSpeed = pace }
+
+    /// Tells the city view who was sent to preach, who came from elsewhere, and who went away.
+    private func soulsToCity(_ civ: CivilizationSimulation, _ id: UUID) {
+        let h = civ.herald(cityID: id); if state.cityMapLayout?.herald != h { state.cityMapLayout?.herald = h }
+        let day = civ.elapsedDayCount, c = civ.city(id: id), g = (c?.souls ?? []).filter { $0.moved && $0.journey == nil && day < $0.life.dies }.map { s in CityGuest(key: s.key, born: s.life.born, dies: s.life.dies, female: s.life.who.female, child: s.life.who.child, scan: s.life.who.scan, skin: s.life.who.skin, hair: s.life.who.hair, build: s.life.who.build) }
+        if state.cityMapLayout?.guests != g { state.cityMapLayout?.guests = g }
+        CityClosets.set(Dictionary(civ.cities.flatMap { ($0.souls ?? []).compactMap { s in s.life.who.closet.map { (s.key, $0) } } }, uniquingKeysWith: { $1 }))
+        CityBorn.set(away: Dictionary(civ.cities.flatMap { ($0.gone ?? []).map { ($0.key, $0.day) } }, uniquingKeysWith: max))
+    }
+
+    func speakToPerson(cityID: UUID, life: CityLife, text: String?) {
+        let talk = SoulTalk.shared, seen = CityFollowed.shared, key = seen.who?.key ?? life.who.key
+        guard let civ = civilization, state.aiProvider.isOn, !talk.waiting.contains(key) else { return }
+        if let text { guard civ.addSoulWord(cityID: cityID, key: key, life: life, byGod: true, text: String(text.prefix(2000))) else { return }; syncCivilizationUI(force: true) }
+        guard let soul = civ.soul(key), let city = civ.soulCity(key), let said = soul.talk.last, said.visitor, civ.elapsedDayCount < soul.life.dies, let place = leaderBrief(city, city.leader ?? CityLeader(name: "nobody", female: false, portrait: "", era: 0, bornDay: 0, diesDay: 0, traits: LeaderTraits()), civ) else { return }
+        let settings = civ.nations.indices.contains(city.ownerIndex) ? aiSettings(for: civ.nations[city.ownerIndex]) : state.aiSettings
+        guard !settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { talk.trouble[key] = "No AI model is selected in the AI tab."; return }
+        let here = seen.who?.key == key && !seen.left, near = civ.peoples(near: city).map { (people: civ.nations[$0.ownerIndex].name, place: $0.name) }, faiths = Array(Set((city.faiths ?? []).compactMap { civ.faith($0.faith)?.name } + civ.peoples(near: city, most: 4).compactMap { $0.faiths?.first.flatMap { civ.faith($0.faith)?.name } })).sorted()
+        let single = soul.life.who.child ? [] : suitors(for: soul, in: city, civ).prefix(5).map { "\(CityHappening.first($0.name)) (\($0.age(civ.elapsedDayCount)), \($0.who.title.lowercased()))" }
+        let brief = SoulBrief(soul: soul, place: place, faith: soul.faith.flatMap { civ.faith($0) }, faiths: faiths, peoples: near, singles: Array(single), doing: here && !talk.open ? seen.now.doing : "", at: here ? seen.now.place : "")
+        talk.trouble[key] = nil; talk.waiting.insert(key); state.aiRequestCount += 1
+        OllamaClient.chat(settings: settings, messages: LeaderMind.messages(soul.talk, system: SoulMind.prompt(brief)), temperature: 0.8) { [weak self] result in
+            talk.waiting.remove(key); guard let self, let civ = self.civilization else { return }
+            switch result {
+            case .success(let raw): self.personAnswered(civ, cityID: city.id, key: key, asked: said.text, raw: raw, name: soul.life.name, faiths: faiths, places: near.flatMap { [$0.people, $0.place] })
+            case .failure(let error): talk.trouble[key] = "No answer came: \(error.localizedDescription)"
+            }
+        }
+    }
+    /// Writes down what was said and has the deeds done.
+    private func personAnswered(_ civ: CivilizationSimulation, cityID: UUID, key: UInt64, asked: String, raw: String, name: String, faiths: [String], places: [String]) {
+        let (read, words) = SoulOrder.read(raw), said = LeaderMind.spoken(words, name: name), orders = SoulOrder.complete(read, with: SoulOrder.guess(asked, reply: said, faiths: faiths, places: places)), talk = SoulTalk.shared
+        if said.isEmpty, orders.isEmpty { talk.trouble[key] = "The model sent no words."; return }
+        guard civ.addSoulWord(cityID: cityID, key: key, life: nil, byGod: false, text: said.isEmpty ? "…" : said) else { return }
+        var mate: CityLife?; for o in orders { if case .marry(let n) = o, let s = civ.soul(key), let c = civ.soulCity(key) { mate = match(n, for: s, in: c, civ); if mate == nil, let n { talk.trouble[key] = "\(n) cannot be married." } } }
+        let all = civ.obey(key, orders.filter { if case .marry(let n) = $0 { return mate != nil || n == nil }; return true }, spouse: mate), pause = Float(min(9, 1.5 + Double(said.count) / 16)); var tasks: [SoulTask] = []
+        // Gatherings and weddings go on in the streets whether or not anyone is watched there.
+        for t in all { switch t {
+            case .gather(var g): g.pause = pause; if talk.near?(key).isEmpty == false { talk.calls.append((key, .gather(g))) } else if g.invites { let n = Int(min(40, (civ.soulCity(key)?.population ?? 0) * 0.3)); civ.gathered(SoulReport(wedding: false, host: key, mate: nil, topic: g.topic, faith: g.worship?.faith, place: "the middle of the place", asked: n, came: Int(Double(n) * (0.3 + 0.6 * g.persuasion)), won: Int(Double(n) * 0.25 * g.persuasion))) }
+            case .wed(var w): w.pause = pause; if talk.near?(key).isEmpty == false { talk.calls.append((key, .wed(w))) }
+            default: tasks.append(t) } }
+        if CityFollowed.shared.who?.key == key, !CityFollowed.shared.left { talk.tasks += [(key, .speak(Float(min(14, 2 + said.count / 14))))] + tasks.map { (key, $0) } }
+        for t in tasks { if case .lacks(let w) = t { talk.trouble[key] = "\(name.split(separator: " ").first ?? "") does not own: \(w)." } }
+        syncCivilizationUI(force: true); saveSession()
+    }
+
+    private func lifeInTown(_ w: CitySomeone, _ place: CityPlace, _ civ: CivilizationSimulation) -> CityLife { civ.soul(w.key)?.life ?? { let l = CityFollowed.shared.resident(w, place, day: civ.elapsedDayCount) { civ.soul($0) }; return l.who.key == w.key ? l : CityLife(w, place, day: civ.elapsedDayCount) }() }
+    private func townOf(_ c: City, _ civ: CivilizationSimulation) -> CityPlace? { guard let l = state.cityMapLayout, civ.nations.indices.contains(c.ownerIndex) else { return nil }; let n = civ.nations[c.ownerIndex]; return CityPlace(city: c, nation: n, layout: l, wars: state.civWarHistory, era: n.era, wealth: 2) }
+    /// Those near someone who are not married and of an age with them, the likeliest first.
+    private func suitors(for s: CitySoul, in c: City, _ civ: CivilizationSimulation, married: Bool = false) -> [CityLife] {
+        guard let place = townOf(c, civ), let all = SoulTalk.shared.near?(s.key) else { return [] }; let day = civ.elapsedDayCount, y = CityLife.year; var out: [(CityLife, Double)] = []
+        for (i, w) in all.enumerated() where !w.child && w.female != s.life.who.female && (day - w.born) / y >= 18 && abs(w.born - s.life.born) < 16 * y { let l = lifeInTown(w, place, civ), taken = l.partner.map { $0.dies > day } == true && l.married.map { $0 <= day } == true; if taken && !married || civ.soul(w.key)?.journey != nil { continue }; out.append((l, Double(i) * 0.25 + abs(w.born - s.life.born) / y + (taken ? 40 : 0))); if out.count > 24 { break } }
+        return out.sorted { $0.1 < $1.1 }.map(\.0)
+    }
+    /// Whom God means: someone of that name or that work, or else whoever suits best, who is then known by that name. Nobody under age is ever married.
+    private func match(_ n: String?, for s: CitySoul, in c: City, _ civ: CivilizationSimulation) -> CityLife? {
+        let day = civ.elapsedDayCount; guard let place = townOf(c, civ), let all = SoulTalk.shared.near?(s.key), !all.isEmpty, s.life.age(day) >= 18 else { return nil }
+        if let n { let low = n.lowercased(), one = CityHappening.first(low)
+            func called(_ w: CitySomeone) -> String { civ.soul(w.key)?.life.name ?? CityFollowed.shared.life(of: w.key)?.name ?? CityLife.name(of: w) }
+            let hits = all.filter { let q = called($0).lowercased(); return q == low || CityHappening.first(q) == one }; if let w = hits.first(where: { !$0.child && (day - $0.born) / CityLife.year >= 18 }) { return lifeInTown(w, place, civ) }; if !hits.isEmpty { return nil }
+            if let w = all.first(where: { !$0.child && (day - $0.born) / CityLife.year >= 18 && $0.title.lowercased() == low.replacingOccurrences(of: "the ", with: "") }) { return lifeInTown(w, place, civ) } }
+        guard var l = suitors(for: s, in: c, civ).first ?? suitors(for: s, in: c, civ, married: true).first else { return nil }; if let n, civ.soul(l.who.key) == nil { l.rename(CityHappening.first(n)) }; return l
     }
 
     /// What this leader knows of their own life, people and surroundings today.
@@ -1065,6 +1140,7 @@ final class AppController: NSObject, NSWindowDelegate {
     func openBattle(id: UUID) {
         guard let civ = civilization, let renderer = renderer, let war = civ.wars.first(where: { $0.id == id }), civ.nations.indices.contains(war.attacker), civ.nations.indices.contains(war.defender) else { return }
         closeModal()
+        if state.battle == nil, let l = leftBattle, l.battle.war.id == id, l.battle.ending == nil, civ.elapsedDayCount - l.day < 30 { state.battle = l.battle; refreshBattle() }
         if state.battle?.war.id != id || state.battle?.ending != nil {
             let terrain = civ.warTerrainInfo(for: war), place = civ.warFrontLocation(war), a = civ.nations[war.attacker], d = civ.nations[war.defender]
             let home = civ.cities.first { $0.id == d.capitalCityID }, lat = place?.lat ?? home?.lat ?? 0, lon = place?.lon ?? home?.lon ?? 0, cell = terrain.battleCell ?? home?.cellIndex ?? 0
@@ -1098,7 +1174,7 @@ final class AppController: NSObject, NSWindowDelegate {
 
     private func closeBattleWindow() {
         guard state.battle != nil else { return }
-        state.battle = nil; battleWindow?.orderOut(nil)
+        leaveBattle(); battleWindow?.orderOut(nil)
         if state.cityMapCityID == nil { planetView?.preferredFramesPerSecond = 60 }
     }
 
@@ -1512,7 +1588,7 @@ final class AppController: NSObject, NSWindowDelegate {
                                                              terrainElevation: tprof.elevation, terrainRuggedness: tprof.ruggedness, farming: fields.known, crops: fields.crops, markets: civ.cityHasMarket(id: id),
                                                      course: renderer.sim.shoreCourse(forCellIndex: c.cellIndex, kind: info.waterKind, side: info.waterSide), modern: modern)
                 }
-                let faiths = civ.cityWorship(id: id); if state.cityMapLayout?.worship != faiths { state.cityMapLayout?.worship = faiths }; let venues = civ.cityVenues(id: id); if state.cityMapLayout?.venues != venues { state.cityMapLayout?.venues = venues }; let saint = civ.preacher(cityID: id); if state.cityMapLayout?.preacher != saint { state.cityMapLayout?.preacher = saint }
+                let faiths = civ.cityWorship(id: id); if state.cityMapLayout?.worship != faiths { state.cityMapLayout?.worship = faiths }; let venues = civ.cityVenues(id: id); if state.cityMapLayout?.venues != venues { state.cityMapLayout?.venues = venues }; let saint = civ.preacher(cityID: id); if state.cityMapLayout?.preacher != saint { state.cityMapLayout?.preacher = saint }; soulsToCity(civ, id)
             }
         }
         refreshBattle()
@@ -2883,7 +2959,8 @@ final class AppController: NSObject, NSWindowDelegate {
     }
 
     func speedChanged() {
-        renderer.simSpeed = state.speed
+        naturalPace = false
+        renderer.simSpeed = pace
     }
 
     func overlayChanged() {
@@ -3108,7 +3185,7 @@ final class AppController: NSObject, NSWindowDelegate {
         if let w = notification.object as? NSWindow {
             if w === battleWindow {
                 battleWindow = nil
-                state.battle = nil
+                leaveBattle()
                 if state.cityMapCityID == nil { planetView?.preferredFramesPerSecond = 60 }
                 DispatchQueue.main.async { [weak self] in
                     self?.focusGlobe()

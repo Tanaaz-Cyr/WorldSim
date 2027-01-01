@@ -42,10 +42,22 @@ over territory, resources and ambition.
   still bring a shower. Cyclones are tracked
   as moving systems that intensify over warm ocean, decay over land and are rendered as animated
   vortices with an eye, spiral bands and lightning.
+- **Beards and moustaches** — men wear them as their age did: nearly all in the Stone, Bronze and Iron
+  Ages, few in the century of wigs, whiskers and moustaches under steam. They are modelled in hair, follow
+  the face as it moves, take the colour of the man's hair and go grey with him; soldiers wear them too.
+- **Passing weather** — lows and fronts form, travel with the prevailing wind and fade, so rain comes
+  in spells with dry days between. Every place gets about as many rainy and cloudy days, and as much
+  rain, as its twelve-month table says (`WorldSim --rain-check` measures it).
 - **True land colours** — the globe is coloured from the live biome map: rainforest and forest dark
   green, boreal forest blue-green, grassland light green, savanna yellow-green with groves, desert
   sand, tundra olive-brown. Borders wander and interlock, damp grass is greener than dry, and the
-  colours move when the climate changes a biome. Rock, snow, beaches and rivers are painted on top.
+  colours move when the climate changes a biome. Rock, beaches and rivers are painted on top.
+- **Snow that builds up and melts into the rivers** — snow falls where it is cold and piles up over the
+  winter, at four heights in every cell, so that peaks stay white above green valleys. When it gets warmer
+  (spring, or a warmer atmosphere) the snow line climbs, the meltwater soaks into the streams and travels
+  down the river network, and rivers swell and spread over their banks until the flood has reached the sea,
+  weeks later. Ice lasts all year only where summers are too cold to thaw it. The same snow lies at every
+  speed of time, and it is saved with the world (`WorldSim --snow-check sums` and `speeds` check it).
   In the Weather view a nation's colour only just tints its land; the Political view shows it fully.
 - **Living biome patches that change in real time** — a slow ecology layer tracks plant-available
   wetness, monthly rain, drought memory and greenness on every land cell. Rain events green the
@@ -381,6 +393,37 @@ over territory, resources and ambition.
   `Resources/Portraits/Photos` holds photographic pictures of the same people, in the surroundings of their age, generated
   with Z-Image Turbo; where there is one it is shown instead. The set is still being completed.
   Leaders are saved with the world; the traits do not affect how a city performs.
+- **Clothes people own** (`CityCloset.swift`) — everyone has a wardrobe, listed on their card: what they have on and what
+  else they own. Outfits come apart into pieces (something on the body, a coat or waistcoat, a cloak or shawl, an apron,
+  something on the head) that go together in any mix. Tell people to change, to put on or to take off a piece, and they do it before
+  your eyes, if they own it; what they do not own they cannot wear. Nobody undresses further than a shirt, a shift
+  or hide wraps. People own little in the Stone Age and more later, by their means; some have a best
+  outfit. What they wear is saved with the world. `--city-shot soul=dress do="something else/off hat"` shows it.
+- **Talk to anyone, as God** (`CitySoul.swift`) — click a person in the 3D city and write to them on their card. They
+  stop, look up and answer out of their own life, age, family, work and religion, through the model of the AI tab.
+  What you ask of them happens: they run away or leave for another people (on the road for as long as the distance
+  takes, then found in the new city), spread a known or a new religion and preach in the square every day, tell a
+  secret, give the next child the name you chose, marry, kneel, dance. People who have talked with you are saved with
+  the world. Time keeps to its natural pace while you talk. `WorldSim --soul-check copy.plist` tests it without a model.
+- **Everyone in the city** (`CityResidents.swift`, `CityFaces.swift`) — the column beside the 3D city has two sides: the place
+  itself, and **People**, a list of everyone who lives in its streets with a small picture, name and age, work, husband or wife,
+  parents and children. Names, work and family can be searched. Click someone and the camera goes to them and the conversation opens;
+  whoever is at home or at work indoors comes out. The pictures show their own face, hair, beard and the clothes they have on.
+  A large city shows fewer people than it counts; the list says how many. A child and the parent it is out with tell of the same family.
+- **Arrow keys** move the camera in the 3D city: round the person you follow (left and right round them, up and down higher and
+  lower) without letting go of them, and over the city when nobody is followed. While you are typing they belong to the text.
+  `--city-shot soul=list` tests the list, the way to a conversation and the keys.
+- **Others take part** (`CityCalls.swift`, "Called together" in `CityCrowd.swift`) — what you tell one person to do draws in
+  the rest of the town. "Go to the city center, invite people and talk to them about God": the person goes at once, calls
+  to everyone on the way and speaks in the square; word goes round, some fall in behind, others come from their work or
+  their homes. Each person has an **intelligence** and an **ego** (on the card under *Mind*) which decide whether they
+  come: the proud do not let themselves be called, the clever come to a good speaker, the simple go where the others
+  go. Those who listened may be won over and then count as followers. Whoever dances, prays or preaches in the street
+  draws onlookers in the same way. **Marriage**: "Marry Nesa" (a name, a trade, or nobody in particular) is obeyed without a
+  question by both, even by those who are married already; only grown-ups can be married. The one goes to the other, they
+  walk to the place of worship or the square, inviting people, and are married before their guests with music and dancing. A panel in
+  the city view tells who was asked and what they said; **Watch the wedding** / **Go to the gathering** takes the camera
+  there, and every name can be followed. Time goes at its natural pace while you follow one of them.
 - **Talk to a leader** (`LeaderTalk.swift`) — click a leader's portrait to see them from head to foot, in the
   clothes of their age and with what they carry (a feathered staff, a clay tablet, a charter, a cane, a
   briefcase…), and to talk with them. The nation's AI model speaks for them. It is told what people of that
@@ -496,6 +539,7 @@ over territory, resources and ambition.
   parent's family. As the years pass people age (`CityAges.swift`): children grow up and take up work, hair turns grey and
   faces line, and everyone dies in the end at an age usual for their era, with someone new in their place; then the
   camera lets go and the card stays. Close the card, click elsewhere or drag the city to stop following.
+  Click the **leader’s name** in the side panel to follow them on their rounds. Click their portrait to talk to them.
 - **People from close by** — the fourteen people nearest the camera, and whoever is followed, are drawn with sixteen times the
   triangles: 73,000 to 144,000 for body and head, curved between the points of the scan (PN triangles), and period clothes cut anew
   at centimetre detail, with gathers, creases, turned hems and each layer lying clear of the one
@@ -1785,8 +1829,11 @@ sky gains up to +25 % strength as attacker or +35 % as defender, and whoever rul
 **Battlefield view.** The battle window simulates both armies unit by unit at 30–60 steps a second,
 apart from the world simulation: the war decides who fights, with what arms, how strongly and who
 wins, and the battlefield shows it. Troop types follow the nation's real mix of infantry, missile troops,
-cavalry, artillery and armour and its era; formations advance, shoot, charge, brace, break ranks to
-fight and are relieved by fresh units; guns, bombs and missiles leave craters, smoke and wrecks.
+cavalry, artillery and armour and its era; formations advance, shoot, charge, brace and break ranks to
+fight. Everyone who fights is on the field when the battle begins; no soldier, gun, ship or aircraft is added
+later, and the window shows how many are left of how many. The battle is over when one side has nobody left to
+fight, though the war may go on. Leaving the window and coming back within 30 days of game time shows the same battle with its
+dead; after that, or when another war was watched in between, a new one is fought. Guns, bombs and missiles leave craters, smoke and wrecks.
 Fleets fight offshore when the front is near the sea and aircraft duel, bomb and strafe above it.
 Land, sea, trees, light, shadows, clouds, fog, wet or snowy ground and wind are those of the front
 line, drawn by the same renderer as the cities and refreshed with the simulation. The camera has a
@@ -2283,6 +2330,8 @@ Sources/WorldSim/
   BattleScene.swift            Turns the battle into animated figures, equipment, smoke and fire for the renderer
   BattleUI.swift               Battle window and Watch the battle button
   SimClock.swift               The one clock that the globe, the cities and the battles run on
+  SnowCover.swift              Snow on the ground, its thaw, and the meltwater travelling down the rivers
+  SnowTool.swift               Developer tool: follows snow and rivers through a year (`--snow-check`)
   TimeTool.swift               Developer tool: checks that every speed keeps time (`--time-check`)
   BattleTool.swift             Developer tool: off-screen battle stills and timings (`--battle-shot`)
   CityScene.swift              City 3D shaders, geometry (buildings, terrain, waterfront, people, vehicles, boats, trains, planes)

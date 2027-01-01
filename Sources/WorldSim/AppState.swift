@@ -904,6 +904,17 @@ final class AppState: ObservableObject {
         choosingLeader = false; LeaderTalk.shared.draft = ""; talkingToLeader = true
     }
     /// Says something to a leader; `nil` asks again for an answer that did not come.
+    /// Says something, as God, to someone in the street; `nil` asks again for an answer that did not come.
+    func speakToPerson(cityID: UUID, life: CityLife, text: String?) { controller?.speakToPerson(cityID: cityID, life: life, text: text) }
+    /// What is remembered of someone, wherever they are.
+    func soul(_ key: UInt64) -> CitySoul? { for c in cities { if let s = c.souls?.first(where: { $0.key == key }) { return s } }; return nil }
+    /// Opens the city where someone lives now, and finds them there.
+    func visit(_ s: CitySoul) {
+        guard let c = cities.first(where: { $0.souls?.contains { $0.key == s.key } == true }) else { return }
+        controller?.openCityDetails(id: c.id); SoulTalk.shared.wanted = (s.key, CACurrentMediaTime() + 40)
+    }
+    /// While the player talks with someone in the street, time keeps to its natural pace.
+    func personTalkChanged(_ open: Bool) { controller?.personTalkChanged(open) }
     func speakToLeader(cityID: UUID, leaderID: UUID, text: String?) {
         controller?.speakToLeader(cityID: cityID, leaderID: leaderID, text: text)
     }

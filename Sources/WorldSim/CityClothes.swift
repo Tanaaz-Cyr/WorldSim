@@ -4,9 +4,9 @@ import simd
 
 /// One set of period clothes: which pieces are worn, cut in fractions of the wearer's height so
 /// that the same pattern fits a man, a woman or a child.
-struct CityWear: Hashable {
-    enum Hat: Int { case none, band, cap, furCap, straw, cone, turban, beret, tricorne, bonnet, topHat, bowler, flatCap, cloche, fedora }
-    struct Shell: Hashable {
+struct CityWear: Hashable, Codable {
+    enum Hat: Int, Codable { case none, band, cap, furCap, straw, cone, turban, beret, tricorne, bonnet, topHat, bowler, flatCap, cloche, fedora }
+    struct Shell: Hashable, Codable {
         var hem: Float, slot = 0, ease: Float = 0.014, flare: Float = 0.10, folds: Float = 1, trim = false, belt = false
         var open: Float = 0          // half angle of an open front, in radians, at the hem
         var openTop: Float = 0       // the same at the neck: lapels over a waistcoat
@@ -14,7 +14,7 @@ struct CityWear: Hashable {
         var hoop: Float = 0          // gowns held out by petticoats, in metres
         var tiers = 0, neck: Float = 0, band: Float = 0.045, inset: Float = 0      // inner layers lie closer to the body
     }
-    struct Sleeve: Hashable { var length: Float, slot = 0, ease: Float = 0.012, bell: Float = 0.01, puff: Float = 0, trim = false }
+    struct Sleeve: Hashable, Codable { var length: Float, slot = 0, ease: Float = 0.012, bell: Float = 0.01, puff: Float = 0, trim = false }
     var shells: [Shell] = []
     var sleeve: Sleeve?
     var cloak: Float = 0             // hem of a cloak, 0 = none
@@ -34,6 +34,8 @@ final class CityGarment {
     let cover: SIMD4<Float>, cut: Float, knee: Float, legs: SIMD4<Float>
     /// The same clothes sewn from some forty times as many pieces, for the camera close by (see CityCloseUp.swift).
     var close: CityGarment?
+    /// A beard: drawn strand by strand, with an edge that thins out.
+    var hairy = false
     init?(_ t: CityTailor.Cut, device: MTLDevice) {
         guard !t.index.isEmpty, let v = device.makeBuffer(bytes: t.verts, length: t.verts.count * MemoryLayout<CityTailor.Vertex>.stride, options: .storageModeShared),
               let i = device.makeBuffer(bytes: t.index, length: t.index.count * 4, options: .storageModeShared) else { return nil }
@@ -303,11 +305,31 @@ final class CityTailor {
             }
         }
         if !move.isEmpty { relax(&move, &sure, cols: across, closed: false, times: 7); for i in move.indices { g.p[i] += move[i] }
+            hang(&g, ys, cols: cols, open: open)
             // The edge at the neck runs round evenly.
             for r in 0..<g.rows where ys[r] > top - 0.06 { let k = Self.ss(top - 0.06, top - 0.02, ys[r]), row = r * across; var q = Array(g.p[row..<(row + across)]); for _ in 0..<40 { let o = q; for c in 0..<across { let l = c > 0 ? c - 1 : open ? 0 : cols - 1, e = c < cols ? c + 1 : open ? cols : 1; q[c] = (o[l] + o[e] + o[c] * 2) / 4 } }; for c in 0..<across where !(open && (c == 0 || c == cols)) { g.p[row + c] += (q[c] - g.p[row + c]) * k } }
             if !open { for r in 0..<g.rows { let a = r * across; g.p[a + cols] = g.p[a] } } }
         for i in g.p.indices { g.s[i] = skin(g.p[i], near, stiff: c.hoop > 0 ? 1 : 0) }
         lay(&g, clear: 0.004); remember(g); add(hemmed(g))
+    }
+    /// Cloth hangs from what stands out and spans the hollows between: nothing small of the body shows through it.
+    private func hang(_ g: inout Grid, _ ys: [Float], cols: Int, open: Bool) {
+        let n = cols + 1, rows = g.rows, z = ys.map { _ in centre(hipY) }; func at(_ i: Int) -> V { V(g.p[i].x, 0, g.p[i].z - z[i / n]) }; let r0 = g.p.indices.map { simd_length(at($0)) }
+        func blur(_ v: [Float], around: Int, along: Int) -> [Float] {
+            var v = v
+            for _ in 0..<around { let q = v; for r in 0..<rows { for c in 0..<n { let i = r * n + c, l = c > 0 ? i - 1 : open ? i : i + cols - 1, e = c < cols ? i + 1 : open ? i : i - cols + 1; v[i] = (q[l] + 2 * q[i] + q[e]) / 4 } } }
+            for _ in 0..<along { let q = v; for r in 0..<rows { for c in 0..<n { let i = r * n + c; v[i] = (q[max(0, r - 1) * n + c] + 2 * q[i] + q[min(rows - 1, r + 1) * n + c]) / 4 } } }
+            return v
+        }
+        let even = blur(r0, around: 36, along: 12); var over = zip(r0, even).map { max(0, $0 - $1) }
+        for _ in 0..<3 { let q = over; for r in 0..<rows { for c in 0..<n { let i = r * n + c; over[i] = max(q[i], q[c > 0 ? i - 1 : open ? i : i + cols - 1], q[c < cols ? i + 1 : open ? i : i - cols + 1], q[max(0, r - 1) * n + c], q[min(rows - 1, r + 1) * n + c]) } } }
+        over = blur(over, around: 24, along: 6)
+        for r in 0..<rows { let y = ys[r], k = Self.ss(0.36 * H, 0.47 * H, y) * Self.ss(0.80 * H, 0.765 * H, y); if k <= 0 { continue }
+            for c in 0..<n { let i = r * n + c, a = at(i), l = max(r0[i], 1e-4), x = a.x / l, f = a.z / l, pleat = fold(x * 4 + y * 3, y * 7 - abs(x) * 3, f * 4) * 0.0035; g.p[i] += a / l * (even[i] + over[i] + pleat - r0[i]) * k } }
+        // From the widest place of the hips it falls straight, rather than clinging to what is below.
+        guard !seated else { return }; var more = [Float](repeating: 0, count: g.p.count)
+        for c in 0..<n { var run: Float = 0; for r in 0..<rows where ys[r] < 0.60 * H { let i = r * n + c, l = simd_length(at(i)); if r > 0 { run -= 0.05 * (ys[r - 1] - ys[r]) }; more[i] = max(0, run - l); run = max(run, l) } }
+        more = blur(more, around: 12, along: 3); for i in more.indices where more[i] > 0 { let v = at(i); g.p[i] += simd_normalize(v) * more[i] }
     }
     /// A wrap round bare hips is pulled close at the belt and only hangs free below them.
     private func tied(_ R: Float, _ y: Float, _ a: Float) -> Float {
@@ -368,7 +390,7 @@ final class CityTailor {
                 // Over the shoulders the cloak spans the arms, then falls straight.
                 let slope = Self.ss(0, 0.105 * H, down), over = V(sinf(a) * (0.075 + (sh - 0.075) * slope) , 0, cosf(a) * (0.085 + (0.115) * slope)), hang = 1 + 0.16 * Self.ss(0.1, 0.8, down), w = sinf(u * 13) * 0.012 * Self.ss(0.1, 0.5, down) + (fine ? (fold(u * 9, y * 1.6, 3) * 0.012 + fold(u * 22, y * 2.6, 9) * 0.004) * Self.ss(0.04, 0.5, down) : 0)
                 let R = max(simd_length(SIMD2(over.x, over.z)) * hang + w, down < 0.16 ? reach(y, a) + 0.030 : 0), p = V(sinf(a) * R, y, centre(max(y, hipY)) + cosf(a) * R)
-                let l = Self.ss(0.05, 0.9, down) * 0.62; g.p.append(p); g.s.append(Skin(j: SIMD4(Self.spine2, 2, Self.pelvis, Self.neck), w: SIMD4((1 - l) * 0.85, (1 - l) * 0.15, l, 0))); g.uv.append(SIMD2(u * 0.7, y)); g.slot.append((fine ? y < hem + 0.022 : r == rows - 1) && detail < 2 ? 2 : 1) } }
+                let l = Self.ss(0.05, 0.9, down) * 0.62; g.p.append(p); g.s.append(Skin(j: SIMD4(Self.spine2, 2, Self.pelvis, Self.neck), w: SIMD4((1 - l) * 0.85, (1 - l) * 0.15, l, 0))); g.uv.append(SIMD2(u * 0.7, y)); g.slot.append((fine ? y < hem + 0.022 : r == rows - 1) && detail < 2 ? 2 : 6) } }
         let n = cols; lay(&g, clear: 0.006) { 0.9 * Self.ss(0.34, 0.05, Float($0 / n) * step) }; add(hemmed(g))
     }
 
@@ -378,13 +400,13 @@ final class CityTailor {
         for r in 0..<rows { let f = Float(r) / Float(rows - 1)
             for k in 0..<cols { let a = Float(k) / Float(cols) * 2 * .pi, left = 0.5 + 0.5 * sinf(a), top = 0.60 * H + (neckY - 0.012 - 0.60 * H) * powf(left, 0.8), hem = (0.20 + 0.10 * left) * H, y = top + (hem - top) * f
                 var R = max(reach(y, a), y < hipY ? reach(hipY, a) * 0.96 : 0) + 0.034 + 0.05 * Self.ss(0.55 * H, hem, y); R += sinf((y - a * 0.17) * 62 + (fine ? 1.6 * fold(sinf(a) * 2, y * 4, cosf(a) * 2) : 0)) * 0.006 * (detail == 0 ? 1 : 0.4) + (fine ? fold(sinf(a) * 4, y * 16 - a * 2.7, cosf(a) * 4) * 0.004 : 0) + sinf(a * 8) * 0.008 * f; R = max(R, spread(c, y, a, detail: detail) + [0.016, 0.022, 0.032][detail]); if y > neckY - 0.06 { R = min(R, 0.155) }
-                let p = V(sinf(a) * R, y, centre(max(y, hipY)) + cosf(a) * R); g.p.append(p); g.s.append(skin(p, near)); g.uv.append(SIMD2(a * 0.18, y)); g.slot.append(fine ? (f < 0.035 || f > 0.965 ? 2 : 1) : r == 0 || r == rows - 1 ? 2 : 1) } }
+                let p = V(sinf(a) * R, y, centre(max(y, hipY)) + cosf(a) * R); g.p.append(p); g.s.append(skin(p, near)); g.uv.append(SIMD2(a * 0.18, y)); g.slot.append(fine ? (f < 0.035 || f > 0.965 ? 2 : 6) : r == 0 || r == rows - 1 ? 2 : 6) } }
         lay(&g, clear: 0.006); remember(g); add(hemmed(hemmed(g), first: true))
     }
 
     private func apron(hem h: Float, over c: CityWear.Shell, detail: Int, near: [Body]) {
         let cols = fine ? 64 : [11, 7, 4][detail], rows = fine ? 80 : [16, 8, 4][detail], top = 0.61 * H, hem = h * H; var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: false, hole: [])
-        for r in 0..<rows { let y = top + (hem - top) * Float(r) / Float(rows - 1); for k in 0..<cols { let u = Float(k) / Float(cols - 1) * 2 - 1, a = u * (0.85 - (c.hoop > 0 ? 0.20 : 0)), R = spread(c, y, a, detail: detail) + [0.012, 0.018, 0.028][detail], p = V(sinf(a) * R, y, centre(max(y, hipY)) + cosf(a) * R); g.p.append(p); g.s.append(skin(p, near, stiff: c.hoop > 0 ? 1 : 0)); g.uv.append(SIMD2(u * 0.25, y)); g.slot.append(3) } }
+        for r in 0..<rows { let y = top + (hem - top) * Float(r) / Float(rows - 1); for k in 0..<cols { let u = Float(k) / Float(cols - 1) * 2 - 1, a = u * (0.85 - (c.hoop > 0 ? 0.20 : 0)), R = spread(c, y, a, detail: detail) + [0.012, 0.018, 0.028][detail], p = V(sinf(a) * R, y, centre(max(y, hipY)) + cosf(a) * R); g.p.append(p); g.s.append(skin(p, near, stiff: c.hoop > 0 ? 1 : 0)); g.uv.append(SIMD2(u * 0.25, y)); g.slot.append(7) } }
         lay(&g, clear: 0.004); remember(g); add(hemmed(g))
     }
 
