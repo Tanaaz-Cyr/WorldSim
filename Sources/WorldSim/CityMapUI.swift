@@ -270,7 +270,7 @@ struct CityMapWindowView: View {
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8))
                                     .overlay(alignment: .topTrailing) {
-                                        Text("DRAG TO PAN · RIGHT-DRAG TO ROTATE · SCROLL TO ZOOM · DOUBLE-CLICK TO RESET")
+                                        Text("CLICK A PERSON TO FOLLOW THEM · DRAG TO PAN · RIGHT-DRAG TO ROTATE · SCROLL TO ZOOM · DOUBLE-CLICK TO RESET")
                                             .font(.system(size: 8.2, weight: .bold, design: .rounded))
                                             .tracking(0.8)
                                             .foregroundColor(Color.white.opacity(0.72))
@@ -278,6 +278,10 @@ struct CityMapWindowView: View {
                                             .padding(.vertical, 5)
                                             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.black.opacity(0.42)))
                                             .padding(10)
+                                    }
+                                    .overlay(alignment: .topLeading) {
+                                        CityPersonCard(place: CityPlace(city: c, nation: nation, layout: layout, wars: app.civWarHistory, era: snap.era, wealth: snap.wealthPerCapita), day: app.civilDays, clock: formatLocalClock(snap.localSeconds))
+                                            .padding(.horizontal, 10).padding(.top, 34).padding(.bottom, 40)
                                     }
                                     .overlay(alignment: .bottomLeading) {
                                         HStack(spacing: 10) {

@@ -88,11 +88,38 @@ enum CityShot {
             for k in 1...20 { let e = event(right ? .rightMouseDragged : .leftMouseDragged, x + m[0] * Double(k) / 20, y + m[1] * Double(k) / 20); right ? v.rightMouseDragged(with: e) : v.mouseDragged(with: e) }
             r.draw(in: view)
         }
+        if o["click"] != nil { MainActor.assumeIsolated { clicks(r, view, layout, &snap, device, o) } }
         guard let tex = view.currentDrawable?.texture else { print("no drawable"); return }
         r.draw(in: view)
         let done = r.queue.makeCommandBuffer()!; done.commit(); done.waitUntilCompleted()
         save(tex, w, h, o["out"] ?? "/tmp/city.png")
-        print("wrote", o["out"] ?? "", r.stats); if o["homes"] != nil { print(CitySettlementLine.text(layout, snap, homes: CityHomes.shared.homes, beds: CityHomes.shared.beds)) }; if let q = r.person { print("following:", q.title, "—", q.doing) }
+        print("wrote", o["out"] ?? "", r.stats); if o["homes"] != nil { print(CitySettlementLine.text(layout, snap, homes: CityHomes.shared.homes, beds: CityHomes.shared.beds)) }; if let q = r.person { print("following:", q.title, "—", q.doing, r.scan) }
+    }
+
+    /// Clicks on people through the city view, follows them through a rebuilt city, growing up and dying, and prints their lives.
+    @MainActor private static func clicks(_ r: CitySceneRenderer, _ view: MTKView, _ layout: CityMapLayout, _ snap: inout CityMapSnapshot, _ device: MTLDevice, _ o: [String: String]) {
+        r.synchronous = false; let W = view.bounds.width, H = view.bounds.height, v = CityMTKView(frame: view.bounds, device: device); v.renderer = r; let F = CityFollowed.shared
+        func run(_ s: Double) { let e = CACurrentMediaTime() + s; while CACurrentMediaTime() < e { r.draw(in: view); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.004)) } }
+        func event(_ t: NSEvent.EventType, _ p: NSPoint) -> NSEvent { NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)! }
+        func click(_ q: SIMD2<Float>, shake: CGFloat = 1) { let p = NSPoint(x: CGFloat(q.x + 1) / 2 * W, y: CGFloat(q.y + 1) / 2 * H); v.mouseDown(with: event(.leftMouseDown, p)); v.mouseDragged(with: event(.leftMouseDragged, NSPoint(x: p.x + shake, y: p.y))); v.mouseUp(with: event(.leftMouseUp, p)) }
+        func check(_ ok: Bool, _ s: String) { print(ok ? "PASS" : "FAIL", s) }
+        run(1); let day0 = 365.2425 * (3000 + (o["year"].flatMap(Double.init) ?? 900)); var day = day0, place = CityPlace(); place.name = "Halvora"; place.nation = "Keltia"; place.era = snap.era; place.founded = day - 365 * 60; place.leader = "Mara Holm"; place.leaderSince = day - 365 * 4; place.wars = [.init(enemy: "Orsini", start: day - 365 * 12, end: day - 365 * 9, won: true)]
+        var hits = 0, tried = 0, exact = 0; for i in 0..<400 { guard r.look(at: i) else { continue }; run(0.03); guard let q = r.spot(i) else { continue }; tried += 1; if tried > 40 { break }; click(q); if let w = F.who { hits += 1; if r.followed == i { exact += 1 }; _ = w }; r.resetCamera() }
+        print("clicked", tried, "people in view; followed", hits, "the very one", exact); check(hits > 0, "a click follows someone")
+        func meet(_ child: Bool) -> Int? { r.resetCamera(); r.debugCamera(o); run(0.1); for i in 0..<600 { guard r.look(at: i) else { continue }; run(0.03); guard let q = r.spot(i) else { continue }; click(q); if let w = F.who, w.child == child, w.trade != nil || child { return r.followed }; r.resetCamera() }; return nil }
+        for child in [false, true] {
+            guard meet(child) != nil, let w = F.who, let l = F.story(place, day: day) else { print("no", child ? "child" : "grown-up", "in view"); continue }
+            run(1.5); check(r.followed != nil && F.who == w, "\(l.name) is still followed after a while: \(F.now.doing) (\(F.now.place))")
+            let again = CityLife(w, place, day: day); check(again.name == l.name && again.events.count == l.events.count, "the same life every time"); check(l.events == l.events.sorted { $0.day < $1.day } && l.events.allSatisfy { $0.day >= l.born - 1 || $0.day >= place.founded }, "events in order")
+            let c = CityPersonCard(place: place, day: day, clock: "13:05"), kids = l.children.filter { $0.born <= day }, past = l.events.filter { $0.day <= day }
+            let card = VStack(alignment: .leading, spacing: 8) { Text("\(l.name), \(l.age(day)), \(l.who.title)").font(.system(size: 17, weight: .heavy, design: .rounded)).foregroundColor(Theme.text); c.details(l, l.who.era, l.age(day), kids, past) }.padding(11).frame(width: 292).background(Color(red: 0.03, green: 0.045, blue: 0.08)).environment(\.colorScheme, .dark)
+            for (n, x) in [("all", AnyView(card)), ("top", AnyView(c.frame(width: 300, height: 560)))] { let f = NSHostingView(rootView: x); f.appearance = NSAppearance(named: .darkAqua); f.frame = NSRect(origin: .zero, size: f.fittingSize); f.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1)); if let b = f.bitmapImageRepForCachingDisplay(in: f.bounds) { f.cacheDisplay(in: f.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: (o["out"] ?? "/tmp/c.png").replacingOccurrences(of: ".png", with: "_\(child ? "child" : "adult")_\(n).png"))) } }
+            snap.population *= 1.12; r.update(layout: layout, snapshot: snap); run(7); check(r.followed != nil && F.who != nil && F.story(place, day: day)?.name == l.name, "still with \(l.name) after the city was rebuilt")
+            if child { day = l.born + 15 * 365.2425; if day < l.dies { _ = F.story(place, day: day); run(0.3); let g = F.story(place, day: day); check(g?.who.child == false && g?.name == l.name && g?.who.trade != nil && r.followed != nil, "grew up: \(g?.name ?? "-"), \(g?.age(day) ?? 0), \(g?.who.title ?? "-"), \(g?.events.last { $0.day <= day }?.text ?? "")") } }
+            _ = F.story(place, day: l.dies + 2); run(0.3); check(r.followed == nil && F.who != nil, "after \(l.name) died at \(l.age(l.dies + 2)) the camera lets go and the card stays"); day = day0
+            let gone = F.who?.key; click(SIMD2(-0.98, 0.98)); run(0.1); if let g = gone, F.who?.key == g { print("  hit", r.followed ?? -1, r.followed.flatMap { r.spot($0) } ?? .zero) }; check(F.who == nil || F.who?.key != gone, "a click elsewhere closes the card")
+        }
+        if meet(false) != nil { click(SIMD2(0.2, 0.2), shake: 60); run(0.1); check(r.followed == nil && F.who == nil, "dragging the city lets go") }
     }
 
     static func save(_ tex: MTLTexture, _ w: Int, _ h: Int, _ out: String) {

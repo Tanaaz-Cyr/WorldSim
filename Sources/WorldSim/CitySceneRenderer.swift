@@ -217,7 +217,7 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
     func update(layout new: CityMapLayout, snapshot snap: CityMapSnapshot) {
         let fresh = layout == nil || layout!.seed != new.seed || layout!.sizeClass != new.sizeClass || layout!.foundingEra != new.foundingEra || layout!.waterKind != new.waterKind || layout!.waterSide != new.waterSide
         layout = new; snapshot = snap
-        if fresh { scene = nil; builtKey = 0; resetForLayout(new) }
+        if fresh { release(card: true); scene = nil; builtKey = 0; resetForLayout(new) }
     }
 
     /// Changes whenever the built city would look different.
@@ -238,7 +238,7 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
         let work = { [weak self] in
             let world = CityWorld(input), crowd = CityCrowd(world: world, climate: climate); let made = Scene(world, crowd, device: dev, queue: q, pipe: pipe); if first { fight!.prepare(world: world, materials: materials) }
             let finish = { guard let self else { return }; self.building = false; self.builtKey = key; self.builtAt = CACurrentMediaTime(); if fight == nil { CityHomes.shared.set(l.seed, world.homes, world.beds) }; guard let made, self.layout?.seed == l.seed else { return }
-                self.scene = made; self.follow = nil; fight?.ready = true; if world.growing { self.growStart = CACurrentMediaTime() }
+                let was = self.scene; self.scene = made; let time = Float(CACurrentMediaTime() - self.startTime); if let f = self.follow, self.pinned, fight == nil, let w = was { made.crowd.weather(rain: 0, hour: Float((s.localSeconds / 3600).truncatingRemainder(dividingBy: 24)), day: s.growDay, time: time, dt: -1); self.hand(f, from: w.crowd, to: made.crowd, time: time) } else { self.follow = nil; self.pinned = false }; fight?.ready = true; if world.growing { self.growStart = CACurrentMediaTime() }
                 if fight == nil { CityAvatarStore.shared.keep(only: Set(crowd.cast)) } }
             if self?.synchronous == true { finish() } else { DispatchQueue.main.async(execute: finish) }
         }
@@ -257,7 +257,36 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
         if battle != nil { minDistance = 0.05; maxDistance = 7.5; distance = 2.45; pitch = 0.42; yaw = 0.10; target = SIMD3(0, 0.05, l.waterKind == 2 ? -0.30 : 0) }      // over the shoulder of the field, armies left and right
         goalDistance = distance; goalTarget = target
     }
-    func resetCamera() { if let l = layout { resetForLayout(l) } }
+    /// True while someone is followed because they were clicked on; then only the user ends it.
+    private var pinned = false, identity: UInt64 = 0, goalPitch: Float?
+    private func release(card: Bool) { follow = nil; pinned = false; if card { DispatchQueue.main.async { CityFollowed.shared.end() } } }
+    /// A click on the city: follows the person under it, or lets go of whoever was followed.
+    func click(at n: SIMD2<Float>, viewHeight: Float) {
+        guard battle == nil, let s = scene else { return }; let p = viewRay.inv * SIMD4(n.x, n.y, 0.5, 1), eye = viewRay.eye, dir = simd_normalize(SIMD3(p.x, p.y, p.z) / p.w - eye), time = Float(CACurrentMediaTime() - startTime)
+        let point = 2 * tanf(fieldOfView * .pi / 360) / max(viewHeight, 1)
+        let hit = s.crowd.pick(origin: eye, dir: dir, time: time, slack: point * 9) { q in let d = eye - q, l = simd_length(d); return s.world.clearance(from: q, along: d / l, upTo: l) >= l * 0.999 }
+        guard let (i, _) = hit, let w = s.crowd.someone(i, time: time) else { release(card: true); return }
+        follow = i; pinned = true; identity = w.key; CityFollowed.shared.begin(w, now(i, time)); goalDistance = min(goalDistance, 0.105); if pitch > 0.34 { goalPitch = 0.24 }
+    }
+    /// Dev tool: where on the view someone stands, and who is followed.
+    func spot(_ i: Int) -> SIMD2<Float>? {
+        guard let h = scene?.crowd.head(i, time: Float(CACurrentMediaTime() - startTime)) else { return nil }; let p = h.0 - SIMD3(0, 0.005, 0), q = viewRay.inv.inverse * SIMD4(p, 1); return q.w > 0 ? SIMD2(q.x, q.y) / q.w : nil
+    }
+    var followed: Int? { follow }
+    var scan: String { follow.flatMap { scene?.crowd.scan($0) } ?? "" }
+    func look(at i: Int) -> Bool { guard let s = scene, s.crowd.whereabouts(i, time: Float(CACurrentMediaTime() - startTime)) != "at home", let h = s.crowd.head(i, time: Float(CACurrentMediaTime() - startTime)) else { return false }; target = h.0 + SIMD3(0.06, 0, 0.04); goalTarget = target; distance = 0.7; goalDistance = 0.7; pitch = 1.1; return true }
+    private func now(_ i: Int, _ time: Float) -> CityFollowed.Now { let a = scene?.crowd.about(i, time: time); return .init(title: a?.title ?? "", doing: a?.doing ?? "", place: scene?.crowd.whereabouts(i, time: time) ?? "") }
+    /// The person followed goes on living in the rebuilt city, or as a grown-up.
+    private func hand(_ i: Int, from old: CityCrowd, to new: CityCrowd, time: Float, grown: Bool = false) {
+        let at = old.head(i, time: time)?.0 ?? target
+        if let k = new.takeIn(old, i, at: at, time: time, key: identity, grown: grown), let w = new.someone(k, time: time) { follow = k; CityFollowed.shared.carry(on: w, now(k, time)) } else { release(card: true) }
+    }
+    /// Keeps the card beside the city up to date and does what it asks for.
+    private func attend(_ time: Float) {
+        guard pinned else { return }; let c = CityFollowed.shared; if c.letGo { c.letGo = false; release(card: false); return }; if follow == nil { release(card: true); return }
+        if c.grownUp, let f = follow, let s = scene { hand(f, from: s.crowd, to: s.crowd, time: time, grown: true) }; if let f = follow { c.update(now(f, time)) }
+    }
+    func resetCamera() { release(card: true); if let l = layout { resetForLayout(l) } }
 
     /// Places the camera for off-screen shots.
     func debugCamera(_ o: [String: String]) {
@@ -266,7 +295,7 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
         if let v = f("tx") { target.x = v }; if let v = f("ty") { target.y = v }; if let v = f("tz") { target.z = v }
         goalDistance = distance; goalTarget = target
     }
-    func orbit(dx: Float, dy: Float) { yaw -= dx * 0.0052; pitch = min(max(pitch + dy * 0.0045, 0.02), 1.45) }
+    func orbit(dx: Float, dy: Float) { goalPitch = nil; yaw -= dx * 0.0052; pitch = min(max(pitch + dy * 0.0045, 0.02), 1.45) }
 
     /// How far from the centre the camera may look: past the edge of town, out to the airfield.
     private func keepNearTown(_ p: SIMD3<Float>) -> SIMD3<Float> {
@@ -275,7 +304,7 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
     }
     /// Slides the view over the city as if the ground were held under the cursor (movement in points, up is positive).
     func pan(dx: Float, dy: Float, viewHeight: Float) {
-        follow = nil
+        release(card: pinned); goalPitch = nil
         let perPoint = 2 * distance * cameraReach * tanf(fieldOfView * .pi / 360) / max(viewHeight, 1), away = dy / max(sinf(pitch), 0.30)
         let move = SIMD3(-cosf(yaw) * dx + sinf(yaw) * away, 0, sinf(yaw) * dx + cosf(yaw) * away) * perPoint
         func slide(_ p: SIMD3<Float>) -> SIMD3<Float> {
@@ -288,7 +317,7 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
     func zoom(by factor: Float, at ndc: SIMD2<Float>? = nil) {
         let old = goalDistance; goalDistance = min(max(goalDistance * factor, minDistance), maxDistance)
         guard let s = scene else { return }
-        if factor > 1 { if goalDistance > 0.6 { follow = nil }; if let l = layout, goalDistance > l.radius { goalTarget += (SIMD3(0, 0.1, 0) - goalTarget) * min(1, (goalDistance / old - 1) * 1.5) }; return }
+        if factor > 1 { if goalDistance > 0.6, !pinned { follow = nil }; if let l = layout, goalDistance > l.radius { goalTarget += (SIMD3(0, 0.1, 0) - goalTarget) * min(1, (goalDistance / old - 1) * 1.5) }; return }
         guard follow == nil, let n = ndc else { return }
         let p = viewRay.inv * SIMD4(n.x, n.y, 0.5, 1), dir = simd_normalize(SIMD3(p.x, p.y, p.z) / p.w - viewRay.eye), time = Float(CACurrentMediaTime() - startTime)
         if let b = battle { if goalDistance < 0.75, let i = b.pick(origin: viewRay.eye, dir: dir) { follow = i; return } } else if goalDistance < 1.6, let hit = s.crowd.pick(origin: viewRay.eye, dir: dir, time: time, slack: 0.03) { follow = hit.0; return }
@@ -345,7 +374,8 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
         if synchronous, let k = debug["person"].flatMap(Int.init) { follow = k }; if synchronous, let k = debug["job"]?.replacingOccurrences(of: "_", with: " ") { let t0 = time; for i in 0..<60 { time = t0 + Float(i) * 12; if let c = scene?.crowd { live(c, time) }; follow = scene?.crowd.find(k, time: time, skip: Int(debug["n"] ?? "0") ?? 0); if follow != nil { break } }; if follow == nil { print("nobody:", k) } }; if synchronous, drawn == 0, let n = debug["audit"].flatMap(Float.init), let c = scene?.crowd { print(c.audit(speed: n, from: snapshot?.growDay ?? 197)) }; if synchronous, debug["roll"] != nil, let c = scene?.crowd { print(c.roll(time: time)) }
         if synchronous, debug["ty"] == nil, let g = scene?.world.ground { target.y = g.height(SIMD2(target.x, target.z)) + 0.03; goalTarget = target }
         var headYaw: Float = 0
-        if let f = follow, let (h, y) = battle != nil ? battle!.head(f) : scene?.crowd.head(f, time: time) { let low = min(1, goalDistance / 0.11); goalTarget = h - SIMD3(0, 0.016 * low, 0); headYaw = y; if !synchronous || debug["dist"] == nil { goalDistance = min(goalDistance, 0.9) } } else if follow != nil { follow = nil }
+        if let f = follow, let (h, y) = battle != nil ? battle!.head(f) : scene?.crowd.head(f, time: time) { let low = min(1, goalDistance / 0.11); goalTarget = h - SIMD3(0, 0.016 * low, 0); headYaw = y; if !synchronous || debug["dist"] == nil { goalDistance = min(goalDistance, pinned ? 6 : 0.9) } } else if follow != nil { follow = nil }
+        if let p = goalPitch { pitch += (p - pitch) * ease * 0.6; if abs(p - pitch) < 0.004 { goalPitch = nil } }
         distance *= powf(goalDistance / distance, ease); target += (goalTarget - target) * (follow != nil && distance < 0.3 ? max(ease, 0.35) : ease)
         let vy = debug["face"] != nil ? headYaw + yaw : yaw, cp = cosf(pitch)
         let back = SIMD3(cp * sinf(vy), sinf(pitch), cp * cosf(vy)); var reach = distance
@@ -405,9 +435,10 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
                     if propScratch.count > first { dl.props.append(Batch(mesh: k, lod: 0, first: first, count: propScratch.count - first)) } }
                 lists.append(dl)
             }
+            if debug["coarse"] != nil { s.crowd.coarse = true }
             if debug["lineup"] != nil { s.crowd.lineup(at: SIMD2(target.x, target.z), dressed: debug["lineup"] != "1", clip: debug["clip"]) }
             if let b = battle, b.sim != nil { if !synchronous { b.sim.step(min(dt, 0.05)) }; (draws, items) = b.collect(eye: eye, planes: cam, sharpness: sharp, people: &peopleScratch, items: &itemScratch, sprites: &spriteScratch) }
-            else { if !synchronous { live(s.crowd, time) }; draws = s.crowd.collect(time: time, eye: eye, planes: cam, materials: mats, wait: synchronous, sharpness: sharp, keep: follow, into: &peopleScratch, held: &itemScratch); items = s.crowd.items }
+            else { if !synchronous { live(s.crowd, time) }; draws = s.crowd.collect(time: time, eye: eye, planes: cam, materials: mats, wait: synchronous, sharpness: sharp, keep: synchronous ? follow : nil, focus: follow, into: &peopleScratch, held: &itemScratch); items = s.crowd.items }
         }
         let tb = upload(0, treeScratch), pb = upload(1, propScratch), hb = upload(2, peopleScratch), ib = upload(3, itemScratch), itemMeshes = battle?.itemMeshes ?? CityTool.meshes(device), fb = battle != nil ? upload(4, spriteScratch) : nil
 
@@ -419,10 +450,12 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
             e.setRenderPipelineState(pipes[z ? "propZ" : "prop"]!); e.setVertexBuffer(pb, offset: 0, index: 3)
             for b in dl.props { e.setVertexBuffer(propMesh[b.mesh].0, offset: 0, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: propMesh[b.mesh].1, instanceCount: b.count, baseInstance: b.first) }
             if cascade < 2 { e.setRenderPipelineState(pipes[z ? "personZ" : "person"]!); e.setVertexBuffer(hb, offset: 0, index: 3)
-                for d in draws { let a = d.avatar, l = z ? min(2, d.lod + (cascade == 1 ? 1 : 0)) : d.lod; var nb = UInt32(a.bones); e.setVertexBuffer(a.vertices, offset: 0, index: 0); e.setVertexBuffer(d.palette ?? a.palette, offset: 0, index: 2); e.setVertexBytes(&nb, length: 4, index: 5)
+                for d in draws { let a = d.avatar, l0 = d.lod, l = l0 == 3 ? (cascade == 1 ? 1 : 3) : z ? min(2, l0 + (cascade == 1 ? 1 : 0)) : l0; var nb = UInt32(a.bones); e.setVertexBuffer(a.vertices, offset: 0, index: 0); e.setVertexBuffer(d.palette ?? a.palette, offset: 0, index: 2); e.setVertexBytes(&nb, length: 4, index: 5)
                     if !z { for (i, t) in [a.body, a.bodyN, a.head, a.headN, a.hair].enumerated() { e.setFragmentTexture(t, index: 5 + i) }; e.setFragmentBuffer(hb, offset: 0, index: 3) }
-                    if let w = d.wear { if !z { e.setRenderPipelineState(pipes["person"]!) }; e.setVertexBuffer(w.vertices, offset: 0, index: 0); let r = w.lods[l]; e.drawIndexedPrimitives(type: .triangle, indexCount: r.count, indexType: .uint32, indexBuffer: w.indices, indexBufferOffset: r.first * 4, instanceCount: d.count, baseVertex: 0, baseInstance: d.first); continue }
-                    for part in 0..<3 { let r = a.lods[l][part]; if r[1] == 0 { continue }; if !z { e.setRenderPipelineState(pipes[part == 2 ? "hair" : "person"]!) }; e.drawIndexedPrimitives(type: .triangle, indexCount: r[1], indexType: .uint32, indexBuffer: a.indices, indexBufferOffset: r[0] * 4, instanceCount: d.count, baseVertex: 0, baseInstance: d.first) } } }
+                    if let w = d.wear { if !z { e.setRenderPipelineState(pipes["person"]!) }; let g = l == 3 ? w.close ?? w : w; e.setVertexBuffer(g.vertices, offset: 0, index: 0); let r = g.lods[l == 3 ? 0 : l]; e.drawIndexedPrimitives(type: .triangle, indexCount: r.count, indexType: .uint32, indexBuffer: g.indices, indexBufferOffset: r.first * 4, instanceCount: d.count, baseVertex: 0, baseInstance: d.first); continue }
+                    let c = l == 3 ? a.closeUp(bareArms: d.bareArms, wait: false) : nil
+                    if let c { if !z { e.setRenderPipelineState(pipes["person"]!) }; e.setVertexBuffer(c.vertices, offset: 0, index: 0); e.drawIndexedPrimitives(type: .triangle, indexCount: c.parts[1].first + c.parts[1].count, indexType: .uint32, indexBuffer: c.indices, indexBufferOffset: 0, instanceCount: d.count, baseVertex: 0, baseInstance: d.first); e.setVertexBuffer(a.vertices, offset: 0, index: 0) }
+                    for part in (c == nil ? 0 : 2)..<3 { let r = a.lods[l == 3 ? 0 : l][part]; if r[1] == 0 { continue }; if !z { e.setRenderPipelineState(pipes[part == 2 ? "hair" : "person"]!) }; e.drawIndexedPrimitives(type: .triangle, indexCount: r[1], indexType: .uint32, indexBuffer: a.indices, indexBufferOffset: r[0] * 4, instanceCount: d.count, baseVertex: 0, baseInstance: d.first) } } }
             if !items.isEmpty { e.setRenderPipelineState(pipes[z ? "itemZ" : "item"]!); e.setVertexBuffer(ib, offset: 0, index: 3)
                 for i in items where !(i.small && cascade >= (distance > 1.5 ? 1 : 2)) { let m = itemMeshes[i.mesh]; e.setVertexBuffer(m.0, offset: 0, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: m.1, instanceCount: i.count, baseInstance: i.first) } }
             e.setRenderPipelineState(pipes[z ? "treeZ" : "tree"]!); e.setVertexBuffer(tb, offset: 0, index: 3); if z { e.setFragmentTexture(mats.leaves, index: 10); e.setFragmentSamplerState(mats.sampler, index: 0) }
@@ -463,7 +496,7 @@ final class CitySceneRenderer: NSObject, MTKViewDelegate {
             full("lensDown", pass(lens), [hdr, half], SIMD4(f, near, k, 0)); full("lensBlur", pass(soft), [lens], .zero); full("finalLens", pass(drawable.texture), [hdr, targets.bloom[0], soft])
         } else { full("final", pass(drawable.texture), [hdr, targets.bloom[0]]) }
         cmd.present(drawable); cmd.commit()
-        person = battle == nil ? follow.flatMap { scene?.crowd.about($0, time: time) } : nil; (view as? CityMTKView)?.name(person)
+        person = battle == nil ? follow.flatMap { scene?.crowd.about($0, time: time) } : nil; if !synchronous { attend(time) }; (view as? CityMTKView)?.name(pinned ? nil : person)
     }
     /// The person the camera is with: their trade, and what they are doing.
     private(set) var person: (title: String, doing: String)?
@@ -561,14 +594,18 @@ final class CityMTKView: MTKView {
         addCursorRect(bounds, cursor: .openHand)
     }
 
+    private var pressed = NSPoint.zero, dragged = false
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        lastPoint = convert(event.locationInWindow, from: nil)
+        lastPoint = convert(event.locationInWindow, from: nil); pressed = lastPoint; dragged = false
         if event.clickCount == 2 { renderer?.resetCamera() }
     }
 
+    override func mouseUp(with event: NSEvent) { if !dragged, event.clickCount == 1 { renderer?.click(at: ndc(event), viewHeight: Float(bounds.height)) } }
+
     override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if !dragged, hypot(p.x - pressed.x, p.y - pressed.y) < 4 { return }; dragged = true      // a hand that shakes a little still clicks
         let dx = Float(p.x - lastPoint.x)
         let dy = Float(p.y - lastPoint.y)
         lastPoint = p

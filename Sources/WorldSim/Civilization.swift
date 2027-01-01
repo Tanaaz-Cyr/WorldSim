@@ -817,6 +817,8 @@ struct City: Codable, Identifiable {
     /// population when the map was first made) and the era the core was built in.
     /// The layout is regenerated from these, so it never changes between visits.
     var mapSeed: UInt64? = nil
+    /// Set once the leader and the candidates have been put forward by the shares in `CityLeadership.womenShare`.
+    var leadersByAge: Bool? = nil
     var mapSize: Int? = nil
     var mapFoundingEra: Int? = nil
     /// Who leads the city, and the ten people who could (see CityLeader.swift).

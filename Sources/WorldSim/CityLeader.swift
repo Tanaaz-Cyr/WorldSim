@@ -39,10 +39,14 @@ enum CityLeadership {
     static let candidates = 10
     private static let year = 365.2425, retires = 64.0
 
+    /// The part of those put forward who are women, by age: fewer than one in a hundred until votes and schools were open to them,
+    /// a few by the middle of the twentieth century, about a quarter of the world's local leaders around 2000.
+    static let womenShare: [Double] = [0.008, 0.008, 0.008, 0.008, 0.008, 0.008, 0.008, 0.008, 0.008, 0.008, 0.02, 0.06, 0.25, 0.40]
+
     private static func available(_ p: CityLeader, _ day: Double, _ era: Int) -> Bool { day < p.diesDay && day - p.bornDay < retires * year && abs(p.era - era) < 2 }
 
     static func needsAttention(_ c: City, day: Double, era: Int) -> Bool {
-        guard let l = c.leader, day < l.diesDay, let list = c.leaderCandidates, list.count == candidates else { return true }
+        guard c.leadersByAge == true, let l = c.leader, day < l.diesDay, let list = c.leaderCandidates, list.count == candidates else { return true }
         return !list.allSatisfy { available($0, day, era) }
     }
 
@@ -51,6 +55,12 @@ enum CityLeadership {
         var list = (c.leaderCandidates ?? []).filter { available($0, day, era) }
         let place = PortraitLibrary.region(latitude: c.lat, longitude: c.lon, biome: biome)
         func fill(_ n: Int = candidates) { while list.count < n { list.append(person(for: &c, among: list, day: day, era: era, region: place, pictured: pictured)) } }
+        // Worlds from before the shares had as many women as men: the lists are drawn again, except for anyone the player chose or has talked to.
+        if c.leadersByAge != true {
+            func stays(_ p: CityLeader) -> Bool { !p.female || p.chosenByPlayer == true || p.talk?.isEmpty == false || womenShare[min(max(p.era, 0), 13)] > 0.2 }
+            list.removeAll { !stays($0) }; c.leadersByAge = true
+            if let old = c.leader, !stays(old) { c.leader = nil; fill(candidates + 1); let best = list.indices.max { list[$0].traits.overall < list[$1].traits.overall }!; var next = list.remove(at: best); next.tookOfficeDay = min(day, max(old.tookOfficeDay ?? day, next.bornDay + 21 * year)); c.leader = next }
+        }
         // A city's first leader is the best of everyone put forward, the ten who remain on the list included.
         fill(c.leader == nil ? candidates + 1 : candidates)
         if c.leader.map({ day >= $0.diesDay }) ?? true, let best = list.indices.max(by: { list[$0].traits.overall < list[$1].traits.overall }) {
@@ -69,15 +79,14 @@ enum CityLeadership {
     }
 
     /// Age by which most adults of each era have died.
-    private static let lifespan: [Double] = [52, 53, 54, 56, 56, 57, 58, 60, 62, 66, 72, 77, 81, 86]
+    static let lifespan: [Double] = [52, 53, 54, 56, 56, 57, 58, 60, 62, 66, 72, 77, 81, 86]
 
     private static func person(for c: inout City, among list: [CityLeader], day: Double, era: Int, region: Int, pictured: [String: Int]) -> CityLeader {
         let serial = (c.leaderSerial ?? 0) + 1; c.leaderSerial = serial
         var h: UInt64 = 0xcbf2_9ce4_8422_2325; for b in c.id.uuidString.utf8 { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3 }
         // The seed is scrambled first: SplitMix64 itself counts up in fixed steps, so evenly spaced seeds would give everyone the same numbers.
         var scramble = SplitMix64(seed: h ^ (UInt64(serial) &* 0xD1B5_4A32_D192_ED03)), rng = SplitMix64(seed: scramble.next()); func r() -> Double { Double(rng.nextFloat()) }
-        // Women and men in equal number on every list.
-        let here = list + (c.leader.map { [$0] } ?? []), women = list.filter(\.female).count, men = list.count - women, female = women == men ? r() < 0.5 : women < men
+        let here = list + (c.leader.map { [$0] } ?? []), female = r() < womenShare[min(max(era, 0), 13)]
         let taken = Set(here.map(\.portrait)), all = PortraitLibrary.portraits(era: era, region: region, female: female), free = all.filter { !taken.contains($0) }
         // The face least often seen at the head of other cities.
         let picture = (free.isEmpty ? all : free).map { ($0, Double(pictured[$0] ?? 0) + r()) }.min { $0.1 < $1.1 }?.0 ?? ""
@@ -88,7 +97,7 @@ enum CityLeadership {
         return CityLeader(name: name(female: female, era: e, taken: Set(here.map(\.name)), &rng), female: female, portrait: picture, era: era, bornDay: day - age * year, diesDay: day + max(0.2, dies - age) * year, traits: t)
     }
 
-    private static func name(female: Bool, era: Int, taken: Set<String>, _ rng: inout SplitMix64) -> String {
+    static func name(female: Bool, era: Int, taken: Set<String>, _ rng: inout SplitMix64) -> String {
         var out = ""; for _ in 0..<20 {
             out = (female ? women : men)[rng.int((female ? women : men).count)]; if era >= 4 { out += " " + families[rng.int(families.count)] }
             if !taken.contains(out) { break }
@@ -126,15 +135,18 @@ enum PortraitLibrary {
     private static func file(_ name: String) -> String { let all = known; return all.contains(name) ? name : name.hasSuffix("e") ? String(name.dropLast()) : name + "e" }
     private static let known = Set(index.values.joined())
     /// The person from head to foot, in the clothes of their age and with what they carry.
-    static func figure(_ name: String) -> NSImage? { name.isEmpty ? nil : picture("Full/" + file(name) + ".heic") }
+    static func figure(_ name: String) -> NSImage? { name.isEmpty ? nil : picture("Photos/Full/" + file(name) + ".heic") ?? picture("Full/" + file(name) + ".heic") }
 
     private static let cache: NSCache<NSString, NSImage> = { let c = NSCache<NSString, NSImage>(); c.countLimit = 160; return c }()
+    /// The photograph of a person if there is one, otherwise the picture taken in the studio.
     static func image(_ name: String) -> NSImage? {
-        name.isEmpty ? nil : picture(file(name) + ".jpg")
+        name.isEmpty ? nil : picture("Photos/" + file(name) + ".jpg") ?? picture(file(name) + ".jpg")
     }
+    /// Pictures drawn since the app was built show as soon as they are put here.
+    private static let added = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("WorldSim")
     private static func picture(_ file: String) -> NSImage? {
         if let i = cache.object(forKey: file as NSString) { return i }
-        guard let i = NSImage(contentsOf: folder.appendingPathComponent(file)) else { return nil }
+        guard let i = NSImage(contentsOf: folder.appendingPathComponent(file)) ?? NSImage(contentsOf: added.appendingPathComponent(file)) else { return nil }
         cache.setObject(i, forKey: file as NSString); return i
     }
 }

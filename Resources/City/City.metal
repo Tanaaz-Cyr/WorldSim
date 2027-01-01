@@ -593,7 +593,7 @@ void hose(thread PV& v, PInst I) {
     if (r > want) { p.xz = c + d / r * mix(r, want + (r - want) * 0.10, s); v.p = packed_float3(p); }
 }
 /// Parts of the scan well inside period clothes are not drawn at all.
-bool unseen(PV v, PInst I) { return (v.m == 0 && I.cover.x > 0.0 && v.p[1] > I.cover.x + 0.06 && abs(v.p[0]) < I.cover.y - 0.04) || (v.m == 2 && I.cover.z > 0.0 && v.p[1] > I.cover.z + 0.05); }
+bool unseen(PV v, PInst I) { return (v.m == 0 && I.cover.x > 0.0 && v.p[1] > I.cover.x + 0.06 && abs(v.p[0]) < I.cover.y - 0.04) || (v.m == 2 && I.cover.z > 0.0 && I.cover.z < 0.5 && v.p[1] > I.cover.z + 0.05); }
 vertex POut personVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device PV* v [[buffer(0)]], constant U& u [[buffer(1)]],
                      const device packed_float4* pal [[buffer(2)]], const device PInst* in [[buffer(3)]], constant uint& nb [[buffer(5)]]) {
     PV i = v[vid]; PInst I = in[iid]; float3 p, n; hose(i, I); skinIt(i, I, pal, nb, p, n);
@@ -662,8 +662,8 @@ fragment float4 personFS(POut in [[stage_in]], bool front [[front_facing]], cons
             // Re-dye the cloth, and weave it in period fabric.
             float y = lum(a); float3 dye = dyeC;
             float2 fuv = in.uv * 5.5; float3 f = ta.sample(s, fuv, 36).rgb / max(li[36].avg.rgb, 0.02);
-            float fold = clamp(pow(max(y, 0.004) / max(I.anim.w, 0.02), 0.55), 0.45, u.gmap.z > 0.5 ? 1.08 : 1.5); if (drawnOn) fold = 0.95;
-            cl = bare ? mix(a * I.skin.rgb, dye * mix(1.0, fold, 0.22), 1.0 - skinK) : mix(a, dye * fold * f, strength); if (bare) { a = cl / max(I.skin.rgb, 0.01); nn.xy = mix(float2(0.5), nn.xy, skinK > 0.5 ? 1.0 : 0.35); skinK = 1.0; }
+            float fold = clamp(pow(max(y, 0.004) / max(I.anim.w, 0.02), 0.55), 0.45, u.gmap.z > 0.5 ? 1.08 : 1.5); if (drawnOn) fold = 0.95; else if (I.cover.x > 0.0 && !bare && abs(in.lp.x) > I.cover.y - 0.03) fold = mix(0.9, fold, 0.2);      // the scan's own cuff, whatever its pattern
+            cl = bare ? mix(a * I.skin.rgb, dye * mix(1.0, fold, 0.22), 1.0 - skinK) : mix(a, dye * fold * f, strength); if (bare) { a = cl / max(I.skin.rgb, 0.01); nn.xy = mix(float2(0.5), nn.xy, skinK > 0.5 ? 1.0 : 0.12); skinK = 1.0; }
         }
         if ((I.cover.x > 0.0 || I.cover.x < -0.001) && in.lp.y < 0.085) { cl = float3(0.055, 0.036, 0.024) * (0.6 + 0.9 * smoothstep(0.02, 0.35, lum(a))); skinK = 0.0; }      // plain leather shoes
         float3 N2 = bumpN(N, in.wp, in.uv, (nn.xy * 2.0 - 1.0) * 1.15);

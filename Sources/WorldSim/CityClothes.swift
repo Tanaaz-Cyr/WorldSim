@@ -31,6 +31,8 @@ final class CityGarment {
     let vertices: MTLBuffer, indices: MTLBuffer, lods: [(first: Int, count: Int)]
     /// What the clothes hide of the scan: hem height, reach of the sleeves from the body's middle, the height above which hair is covered, and how far back a hood hides the head.
     let cover: SIMD4<Float>, knee: Float, legs: SIMD4<Float>
+    /// The same clothes sewn from some forty times as many pieces, for the camera close by (see CityCloseUp.swift).
+    var close: CityGarment?
     init?(_ t: CityTailor.Cut, device: MTLDevice) {
         guard !t.index.isEmpty, let v = device.makeBuffer(bytes: t.verts, length: t.verts.count * MemoryLayout<CityTailor.Vertex>.stride, options: .storageModeShared),
               let i = device.makeBuffer(bytes: t.index, length: t.index.count * 4, options: .storageModeShared) else { return nil }
@@ -42,9 +44,9 @@ final class CityGarment {
 final class CityTailor {
     struct Vertex { var p: (Float, Float, Float), n: (Float, Float, Float), uv: (Float, Float), j: UInt32, w: UInt32, m: UInt32 }
     struct Cut { var verts: [Vertex] = [], index: [UInt32] = [], lods: [(first: Int, count: Int)] = [], cover = SIMD4<Float>.zero, knee: Float = 0, legs = SIMD4<Float>.zero }
-    private typealias V = SIMD3<Float>
-    private struct Skin { var j = SIMD4<Int32>(0, 0, 0, 0), w = SIMD4<Float>(1, 0, 0, 0) }
-    private struct Body { var p: V; var s: Skin; var part: UInt32; var arm: Bool }
+    typealias V = SIMD3<Float>
+    struct Skin { var j = SIMD4<Int32>(0, 0, 0, 0), w = SIMD4<Float>(1, 0, 0, 0) }
+    private struct Body { var p: V; var s: Skin; var part: UInt32; var arm: Bool; var n = V.zero }
     // Bones of the scans' shared skeleton.
     private static let pelvis: Int32 = 0, spine2: Int32 = 3, neck: Int32 = 4, head: Int32 = 5, clav: [Int32] = [34, 53], upper: [Int32] = [35, 54], fore: [Int32] = [36, 55], hand: [Int32] = [37, 56], thigh: [Int32] = [72, 76], calf: [Int32] = [73, 77]
 
@@ -66,7 +68,7 @@ final class CityTailor {
             let j = q.loadUnaligned(fromByteOffset: 32, as: UInt32.self), w = q.loadUnaligned(fromByteOffset: 36, as: UInt32.self), m = q.loadUnaligned(fromByteOffset: 40, as: UInt32.self)
             var s = Skin(); for k in 0..<4 { s.j[k] = Int32((j >> (8 * UInt32(k))) & 255); s.w[k] = Float((w >> (8 * UInt32(k))) & 255) / 255 }
             var armW: Float = 0; for k in 0..<4 { let b = s.j[k]; if (b >= 35 && b <= 52) || (b >= 54 && b <= 71) { armW += s.w[k] } }
-            body.append(Body(p: V(f(0), f(4), f(8)), s: s, part: m, arm: armW > 0.5))
+            body.append(Body(p: V(f(0), f(4), f(8)), s: s, part: m, arm: armW > 0.5, n: V(f(12), f(16), f(20))))
         }
         // Joints lie where two neighbouring bones share the skin.
         func joint(_ a: Int32, _ b: Int32) -> V? {
@@ -101,6 +103,15 @@ final class CityTailor {
         let u = seg(shoulder[s], elbow[s]), l = seg(elbow[s], wrist[s]); return u.1 < l.1 ? (min(u.0, 1) * 0.5, u.1) : (0.5 + max(l.0, 0) * 0.5, l.1)
     }
 
+    /// The bare arm under a scanned sleeve: what the cloth adds to it is drawn in, cuff and all.
+    func slim(_ p: V, _ n: V, joints: UInt32, weights: UInt32) -> (V, V)? {
+        var w: Float = 0; for k in 0..<4 { let b = (joints >> (8 * UInt32(k))) & 255; if (b >= 35 && b <= 52) || (b >= 54 && b <= 71) { w += Float((weights >> (8 * UInt32(k))) & 255) / 255 } }; if w < 0.5 { return nil }
+        let s = (p.x > 0) == (elbow[0].x > 0) ? 0 : 1, l = wrist[s] - elbow[s], f = simd_dot(p - elbow[s], l) / simd_length_squared(l); if f > 1.06 { return nil }
+        let low = f > 0, a = low ? elbow[s] : shoulder[s], d = low ? l : elbow[s] - shoulder[s], t = simd_dot(p - a, d) / simd_length_squared(d), q = a + d * t, r = simd_distance(p, q), k = H / 1.8 * (female ? 0.90 : 1)
+        let want = (low ? 0.041 + 0.005 * sinf(min(1, max(0, t) / 0.5) * .pi) - 0.014 * Self.ss(0.35, 0.95, t) : 0.051 - 0.010 * Self.ss(0.3, 1, t)) * k, on = 1 - Self.ss(0.98, 1.06, f); if r <= want || on <= 0 { return nil }
+        let o = (p - q) / r, m = simd_normalize(n + (o - n) * 0.85 * on); return (q + o * (r + (want + (r - want) * 0.08 - r) * on), m)
+    }
+
     /// How far the body reaches in every direction at every height, arms left out.
     private func measure() {
         let D = Self.dirs, rows = Int(neckY / dy) + 3; var raw = [[[Float]]](repeating: Array(repeating: [], count: D), count: rows); mid = [Float](repeating: 0, count: rows); var lo = [Float](repeating: 9, count: rows), hi = [Float](repeating: -9, count: rows)
@@ -116,7 +127,14 @@ final class CityTailor {
             for k in 0..<D where girth[r][k] == 0 { var a: Float = 0; for q in 1..<D { let x = girth[r][(k + q) % D]; if x > 0 { a = x; break } }; girth[r][k] = a > 0 ? (a + mean) / 2 : mean } }
         for _ in 0..<2 { let g = girth; for r in 0..<rows { for k in 0..<D { let up = g[min(rows - 1, r + 1)][k], dn = g[max(0, r - 1)][k]; girth[r][k] = g[r][k] * 0.36 + (g[r][(k + 1) % D] + g[r][(k + D - 1) % D]) * 0.18 + (up + dn) * 0.14 } } }
     }
+    /// The girth between the measured points: straight lines from afar, a smooth curve close by.
     private func reach(_ y: Float, _ a: Float) -> Float {
+        if fine {
+            let D = Self.dirs, r = min(max(y / dy - 0.5, 0), Float(girth.count) - 1.01), r0 = Int(r), k = (a / (2 * .pi) + 2) * Float(D), k0 = Int(k), f = k - Float(k0), g = r - Float(r0), n = girth.count - 1
+            func cubic(_ a: Float, _ b: Float, _ c: Float, _ d: Float, _ t: Float) -> Float { b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a))) }
+            func row(_ i: Int) -> Float { let q = girth[min(n, max(0, i))]; return cubic(q[(k0 + D - 1) % D], q[k0 % D], q[(k0 + 1) % D], q[(k0 + 2) % D], f) }
+            return cubic(row(r0 - 1), row(r0), row(r0 + 1), row(r0 + 2), g)
+        }
         let D = Float(Self.dirs), r = min(max(y / dy - 0.5, 0), Float(girth.count) - 1.01), r0 = Int(r), k = (a / (2 * .pi) + 2) * D, k0 = Int(k), f = k - Float(k0), g = r - Float(r0)
         func row(_ i: Int) -> Float { girth[i][k0 % Self.dirs] * (1 - f) + girth[i][(k0 + 1) % Self.dirs] * f }; return row(r0) * (1 - g) + row(r0 + 1) * g
     }
@@ -135,16 +153,80 @@ final class CityTailor {
             let l = (1 - hips) * s, r = (1 - hips) * (1 - s), side = s > 0.5 ? 0 : 1, big = max(l, r), c = big * low * abs(2 * s - 1)
             return Skin(j: SIMD4(Self.pelvis, Self.thigh[0], Self.thigh[1], Self.calf[side]), w: SIMD4(hips, l - (side == 0 ? c : 0), r - (side == 1 ? c : 0), c))
         }
+        if fine, let s = kernel(p, near) { return s }
         var best: [(Float, Int)] = []
         for (i, v) in near.enumerated() { let d = simd_distance_squared(v.p, p); if best.count < 5 || d < best.last!.0 { best.append((d, i)); best.sort { $0.0 < $1.0 }; if best.count > 5 { best.removeLast() } } }
         var sum: [Int32: Float] = [:]; for (d, i) in best { let g = 1 / (d + 0.0004); for k in 0..<4 where near[i].s.w[k] > 0 { sum[near[i].s.j[k], default: 0] += near[i].s.w[k] * g } }
+        return waisted(&sum, p)
+    }
+    private func waisted(_ sum: inout [Int32: Float], _ p: V) -> Skin {
         // Ease from the trunk into the skirt so that the waist does not crease.
         let all = max(sum.values.reduce(0, +), 1e-9), ease = Self.ss(hipY + 0.10 * H, hipY, p.y); for k in sum.keys { sum[k]! *= (1 - ease) / all }; sum[Self.pelvis, default: 0] += ease
         let top = sum.sorted { $0.value > $1.value }.prefix(4), t = max(top.map(\.value).reduce(0, +), 1e-9); var o = Skin(w: .zero); for (k, e) in top.enumerated() { o.j[k] = e.key; o.w[k] = e.value / t }; return o
     }
 
+    /// Every bit of the body within a hand's breadth has a say, so that neighbouring threads move as one.
+    private func kernel(_ p: V, _ near: [Body]) -> Skin? {
+        var w = [Float](repeating: 0, count: 80), any: Float = 0; let R: Float = 0.0081
+        near.withUnsafeBufferPointer { q in for i in 0..<q.count { let d = simd_distance_squared(q[i].p, p); if d >= R { continue }; let g = (1 - d / R) * (1 - d / R) / (d + 0.0006); any += g; let s = q[i].s; for k in 0..<4 { w[Int(s.j[k])] += s.w[k] * g } } }
+        if any <= 0 { return nil }; var sum: [Int32: Float] = [:]; for (i, x) in w.enumerated() where x > 0 { sum[Int32(i)] = x }; return waisted(&sum, p)
+    }
+
     private struct Grid { var cols: Int, rows: Int, p: [V], s: [Skin], uv: [SIMD2<Float>], slot: [UInt32], closed: Bool, hole: [Bool] }
     private var out = Cut(), seated = false
+    /// Cutting for the camera close by: `fine` asks for many small pieces, `under` is the cloth already worn beneath.
+    private var fine = false, under = CityClothLayer()
+    private func fold(_ x: Float, _ y: Float, _ z: Float) -> Float { CityClothLayer.noise(V(x, y, z)) }
+
+    /// Lays a piece over what is worn beneath it: wherever that would show through, the cloth is lifted clear.
+    private func lay(_ g: inout Grid, clear: Float, follow: (Int) -> Float = { _ in 0 }) {
+        guard fine, !under.p.isEmpty else { return }
+        // Away from the middle of the body, and upwards on the shoulders: directions that do not depend on the folds.
+        let way = g.p.map { p -> V in let q = V(p.x, 0, p.z - centre(min(max(p.y, hipY), neckY))), l = max(simd_length(q), 1e-4); return simd_normalize(q / l + V(0, 1.3 * Self.ss(neckY - 0.16, neckY - 0.03, p.y), 0)) }
+        for _ in 0..<2 {
+            var push = g.p.indices.map { under.lift(g.p[$0], way[$0], clear: clear) }
+            for _ in 0..<14 { let q = push; for r in 0..<g.rows { for c in 0..<g.cols { let i = r * g.cols + c
+                let l = g.closed ? r * g.cols + (c + g.cols - 1) % g.cols : max(i - 1, r * g.cols), e = g.closed ? r * g.cols + (c + 1) % g.cols : min(i + 1, r * g.cols + g.cols - 1), u = r > 0 ? i - g.cols : i, d = r < g.rows - 1 ? i + g.cols : i
+                push[i] = max(q[i], (q[l] + q[e] + q[u] + q[d]) / 4) } } }
+            for _ in 0..<3 { let q = push; for r in 1..<(g.rows - 1) { for c in 1..<(g.cols - 1) { let i = r * g.cols + c; push[i] = (q[i] * 2 + q[i - 1] + q[i + 1] + q[i - g.cols] + q[i + g.cols]) / 6 } } }
+            for i in g.p.indices where push[i] > 0 { g.p[i] += way[i] * push[i] }
+        }
+        for i in g.p.indices { let k = follow(i); if k > 0, let s = under.skin(g.p[i]) { g.s[i] = CityClothLayer.mix(g.s[i], s, k) } }
+    }
+    private func normals(_ g: Grid) -> [V] {
+        var n = [V](repeating: .zero, count: g.p.count); let last = g.closed ? g.cols : g.cols - 1
+        for r in 0..<(g.rows - 1) { for c in 0..<last { let a = r * g.cols + c, b = r * g.cols + (c + 1) % g.cols, d = a + g.cols, e = b + g.cols, q = simd_cross(g.p[b] - g.p[d], g.p[e] - g.p[a]); n[a] += q; n[b] += q; n[d] += q; n[e] += q } }
+        if !g.closed { for r in 0..<g.rows { let a = r * g.cols, b = a + g.cols - 1; if simd_distance(g.p[a], g.p[b]) < 1e-4 { n[a] += n[b]; n[b] = n[a] } } }
+        return n.map { simd_length($0) > 1e-12 ? simd_normalize($0) : V(0, 1, 0) }
+    }
+    /// Turns the edge of a piece in, so that the cloth has a thickness: at the last row, or at the first.
+    private func hemmed(_ g: Grid, first: Bool = false, thick: Float = 0.0035, deep: Float = 0.016) -> Grid {
+        guard fine, g.hole.isEmpty, g.rows > 3 else { return g }; var o = g; let n = normals(g); var rows: [[V]] = []
+        let edge = first ? 0 : g.rows - 1, back = first ? 1 : g.rows - 2
+        for (d, t) in [(Float(-0.0012), thick * 0.5), (0.0005, thick), (deep * 0.5, thick * 1.2), (deep, thick * 1.3)] { rows.append((0..<g.cols).map { c in let e = edge * g.cols + c, b = back * g.cols + c, v = g.p[b] - g.p[e], l = max(simd_length(v), 1e-5); var m = n[e]; let p = g.p[e]; if m.x * p.x + m.z * (p.z - centre(min(p.y, neckY))) < 0 , !first { m = -m }; return p + v / l * d - m * t }) }
+        func put(_ row: [V]) -> ([V], [Skin], [SIMD2<Float>], [UInt32]) { let a = edge * g.cols, e = a + g.cols; return (row, Array(g.s[a..<e]), Array(g.uv[a..<e]), Array(g.slot[a..<e])) }
+        for r in rows { let (p, s, u, k) = put(r); if first { o.p = p + o.p; o.s = s + o.s; o.uv = u + o.uv; o.slot = k + o.slot } else { o.p += p; o.s += s; o.uv += u; o.slot += k }; o.rows += 1 }
+        return o
+    }
+    /// Puts a point `off` above the scanned body: on the smooth surface that the skin and seams around it describe.
+    private func fit(_ p0: V, _ on: [Body], off: Float, sigma: Float, axis: V) -> V? {
+        var p = p0; for _ in 0..<3 {
+            var c = V.zero, n = V.zero, w: Float = 0; let far = sigma * sigma * 9, k = -0.5 / (sigma * sigma), out = p - axis
+            on.withUnsafeBufferPointer { q in for i in 0..<q.count { let d = q[i].p - p, l = simd_length_squared(d); if l > far || simd_dot(q[i].n, out) < 0 { continue }; let g = expf(l * k); c += q[i].p * g; n += q[i].n * g; w += g } }
+            if w < 0.02 { return nil }; n = simd_normalize(n); p -= n * (simd_dot(p - c / w, n) - off)
+        }
+        return simd_distance(p, p0) < 0.13 ? p : nil
+    }
+    /// Where the scanned neck ends in every direction; clothes reach up to it.
+    private lazy var collarLine: [Float] = {
+        var low = [Float](repeating: 9, count: 24); let z = centre(neckY); for v in body where v.part == 1 { let k = Int((atan2f(v.p.x, v.p.z - z) / (2 * .pi) + 1) * 24 + 0.5) % 24; low[k] = min(low[k], v.p.y) }
+        // A clean oval, higher at the back than in front, that covers the edge nearly everywhere.
+        for i in low.indices where low[i] > 8 { low[i] = neckY }; let mean = low.reduce(0, +) / 24; var tilt: Float = 0; for i in 0..<24 { tilt += low[i] * cosf(Float(i) / 24 * 2 * .pi) / 12 }; tilt = min(0.004, max(-0.03, tilt))
+        func oval(_ i: Int) -> Float { mean + tilt * cosf(Float(i) / 24 * 2 * .pi) }; let miss = (0..<24).map { low[$0] - oval($0) }.sorted()[21]; return (0..<24).map { oval($0) + min(0.02, max(0, miss)) }
+    }()
+    private func collarAt(_ a: Float) -> Float { let k = (a / (2 * .pi) + 2) * 24, i = Int(k), f = Self.ss(0, 1, k - Float(i)); return collarLine[i % 24] * (1 - f) + collarLine[(i + 1) % 24] * f }
+    private func remember(_ g: Grid) { if fine { under.add(g.p, g.s) } }
+
 
     /// Joins a grid of points into cloth with smooth normals.
     private func add(_ g: Grid) {
@@ -172,8 +254,16 @@ final class CityTailor {
         if c.belt { R -= 0.010 * exp(-powf((y - waistY) / 0.018, 2)) }
         if hem < waistY {
             let q = min(1, below / (waistY - hem)), flare = c.flare * (hipY - hem) / max(hipY, 0.1); R += flare * Self.ss(0, 1, q) * (0.9 + 0.1 * cosf(2 * a)) + c.hoop * H / 1.8 * powf(q, 0.72) * (1 - 0.14 * q * q)
-            if detail < 2 { R += (sinf(a * 9 + 1.3 * sinf(a * 2)) * 0.6 + sinf(a * 15 + 2) * 0.4) * 0.012 * c.folds * min(1, below / 0.35) }
+            if fine {
+                // Folds that open towards the hem, each with its own width and wandering a little on the way down.
+                let fall = min(1, below / 0.35), drift = a + 0.10 * sinf(y * 5 + a * 2), x = cosf(a), z = sinf(a); let f1 = sinf(drift * 9 + 1.3 * sinf(a * 2)), f2 = sinf(drift * 15 + 2 + 0.8 * fold(x * 1.3, y * 1.2, z * 1.3)), f3 = fold(x * 7, y * 1.5, z * 7)
+                R += ((f1 * 0.6 + f2 * 0.4) * 0.012 + f3 * 0.0055) * c.folds * fall; if c.waist < 1 || c.belt { R += 0.0032 * sinf(a * 46 + 3 * fold(x * 3, 1, z * 3)) * expf(-below / 0.07) * min(1, below / 0.012) * min(1, c.folds) }
+            } else if detail < 2 { R += (sinf(a * 9 + 1.3 * sinf(a * 2)) * 0.6 + sinf(a * 15 + 2) * 0.4) * 0.012 * c.folds * min(1, below / 0.35) }
             if c.tiers > 0 { R += 0.013 * (1 - (q * Float(c.tiers)).truncatingRemainder(dividingBy: 1)) * (below > 0.02 ? 1 : 0) }
+        }
+        if fine, y >= hipY - 0.05, c.folds > 0.2 {      // cloth pulled across the chest and the back, and loose above the belt
+            let x = sinf(a), z = cosf(a), k = Self.ss(hipY - 0.05, hipY + 0.05, y) * Self.ss(neckY, neckY - 0.10, y); R += (fold(x * 3 + y * 5, y * 11 - abs(x) * 4, z * 3) * 0.0042 + fold(x * 7 - y * 8, y * 20 + abs(x) * 7, z * 7) * 0.0018) * k
+            if c.belt { let up = max(0, y - waistY); R += (0.008 + 0.0035 * sinf(a * 31 + 2 * fold(x * 3, 2, z * 3))) * expf(-powf((up - 0.045) / 0.035, 2)) * min(1, up / 0.015) }
         }
         // The shoulders slope from the neck to the arms.
         let k = H / 1.8, down = max(0, neckY + 0.004 - y), f = powf(min(1, down / max(0.02, neckY - shoulder[0].y + 0.030 * k)), 0.72), side = (0.070 + 0.004 * f) * k + (abs(shoulder[0].x) + 0.018 * k - 0.070 * k) * f, front = 0.080 * k + 0.075 * k * f + (down > 0.13 * k ? 9 : 0)
@@ -182,83 +272,116 @@ final class CityTailor {
 
     /// Cloth around the trunk from the neck down to the hem.
     private func shell(_ c: CityWear.Shell, detail: Int, near: [Body], lowerOnly: Bool = false) {
-        let cols = [40, 22, 12][detail], step: Float = [0.034, 0.07, 0.14][detail], hem = c.hem * H, top = lowerOnly ? min(neckY, 0.615 * H) : neckY - c.neck * H, waistY = 0.605 * H, open = c.open > 0 || c.openTop > 0
+        let cols = fine ? 176 : [40, 22, 12][detail], step: Float = fine ? 0.011 : [0.034, 0.07, 0.14][detail], hem = c.hem * H, top = lowerOnly ? min(neckY, 0.615 * H) : neckY - c.neck * H, waistY = 0.605 * H, open = c.open > 0 || c.openTop > 0
         var ys = ([[0, 0.010, 0.024, 0.040, 0.060, 0.084, 0.112], [0, 0.026, 0.060, 0.110], [0, 0.045, 0.110]][detail] as [Float]).map { top - $0 * H / 1.8 }; let from = ys.last!, n = max(2, Int((from - hem) / step)); for i in 1...n { ys.append(from + (hem - from) * Float(i) / Float(n)) }
+        if fine { ys = []; var y = top; while y > hem + 0.004 { ys.append(y); y -= top - y < 0.115 ? 0.0055 : step }; ys.append(hem) }
         if c.trim, detail < 2 { ys.insert(hem + c.band, at: ys.count - 1); ys.sort(by: >) }
-        let across = cols + 1, hipR = reach(hipY, .pi / 2); var g = Grid(cols: across, rows: ys.count, p: [], s: [], uv: [], slot: [], closed: false, hole: [])
+        let across = cols + 1, hipR = reach(hipY, .pi / 2); var g = Grid(cols: across, rows: ys.count, p: [], s: [], uv: [], slot: [], closed: false, hole: []), move: [V] = [], sure: [Float] = []
         for y0 in ys {
             var gap: Float = 0; if open { gap = c.openTop + (c.open - c.openTop) * Self.ss(top, hem, y0); if c.openTop > 0 { gap *= 1 - 0.80 * exp(-powf((y0 - waistY - 0.05) / 0.10, 2)) }; gap = max(gap, 0.015) }
             for k in 0..<across {
                 let a = open ? gap + (2 * .pi - 2 * gap) * Float(k) / Float(cols) : .pi + 2 * .pi * Float(k) / Float(cols); var y = y0; if hem < waistY { y += (sinf(a * 5 + 0.7) * 0.5 + sinf(a * 3)) * 0.006 * c.folds * Self.ss(waistY, hem, y0) * (hem > 0.38 * H ? 0.25 : 1) }
-                let R = spread(c, y, a, detail: detail) + (open && (k == 0 || k == cols) ? 0.004 : 0), p = V(sinf(a) * R, y, centre(max(y, hipY)) + cosf(a) * R); g.p.append(p); g.s.append(skin(p, near, stiff: c.hoop > 0 ? 1 : 0)); g.uv.append(SIMD2(a * max(hipR, 0.1), y))
-                let band = (c.trim && (y0 <= hem + c.band + 0.001 || y0 > top - min(0.032, c.band))) || (c.belt && abs(y0 - waistY) < max(0.017, step * 0.45)); g.slot.append(band ? 2 : UInt32(c.slot))
+                let R = spread(c, y, a, detail: detail) + (open && (k == 0 || k == cols) ? 0.004 : 0), mid = V(0, y, centre(max(y, hipY))); var p = mid + V(sinf(a) * R, 0, cosf(a) * R)
+                if fine, !lowerOnly { let (q, d) = worn(p, c, top: top, a: a, mid: mid, plain: R); p = q; move.append(d ?? .zero); sure.append(d == nil ? 0 : 1) }
+                g.p.append(p); g.s.append(skin(p, near, stiff: c.hoop > 0 ? 1 : 0)); g.uv.append(SIMD2(a * max(hipR, 0.1), y))
+                let band = (c.trim && (y0 <= hem + c.band + 0.001 || y0 > top - min(0.032, c.band))) || (c.belt && abs(y0 - waistY) < max(0.017, fine ? 0 : step * 0.45)); g.slot.append(band ? 2 : UInt32(c.slot))
             }
         }
-        add(g)
+        if !move.isEmpty { relax(&move, &sure, cols: across, closed: false, times: 7); for i in move.indices { g.p[i] += move[i] }
+            // The edge at the neck runs round evenly.
+            for r in 0..<g.rows where ys[r] > top - 0.06 { let k = Self.ss(top - 0.06, top - 0.02, ys[r]), row = r * across; var q = Array(g.p[row..<(row + across)]); for _ in 0..<40 { let o = q; for c in 0..<across { let l = c > 0 ? c - 1 : open ? 0 : cols - 1, e = c < cols ? c + 1 : open ? cols : 1; q[c] = (o[l] + o[e] + o[c] * 2) / 4 } }; for c in 0..<across where !(open && (c == 0 || c == cols)) { g.p[row + c] += (q[c] - g.p[row + c]) * k } }
+            if !open { for r in 0..<g.rows { let a = r * across; g.p[a + cols] = g.p[a] } } }
+        for i in g.p.indices { g.s[i] = skin(g.p[i], near, stiff: c.hoop > 0 ? 1 : 0) }
+        lay(&g, clear: 0.004); remember(g); add(hemmed(g))
+    }
+    /// Evens out how far points are moved, so that no thread strays from its neighbours; unsure ones take the word of the others.
+    private func relax(_ d: inout [V], _ w: inout [Float], cols: Int, closed: Bool, times: Int) {
+        let rows = d.count / cols; for i in d.indices { d[i] *= w[i] }
+        for _ in 0..<times { let q = d, k = w; for r in 0..<rows { for c in 0..<cols { let i = r * cols + c, l = closed ? r * cols + (c + cols - 1) % cols : max(i - 1, r * cols), e = closed ? r * cols + (c + 1) % cols : min(i + 1, r * cols + cols - 1), u = r > 0 ? i - cols : i, b = r < rows - 1 ? i + cols : i; d[i] = (q[i] * 2 + q[l] + q[e] + q[u] + q[b]) / 6; w[i] = (k[i] * 2 + k[l] + k[e] + k[u] + k[b]) / 6 } } }
+        for i in d.indices { d[i] = w[i] > 1e-4 ? d[i] / w[i] : .zero }
     }
 
+    /// From the waist up the cloth lies on the body itself: over the chest and the shoulder blades, and up to the neck.
+    private func worn(_ p: V, _ c: CityWear.Shell, top: Float, a: Float, mid: V, plain: Float) -> (V, V?) {
+        let waistY = 0.605 * H, k = Self.ss(waistY + 0.015, waistY + 0.11, p.y); if k <= 0 { return (p, .zero) }
+        let smooth = min(reach(max(p.y, hipY), a) + c.ease, 9), extra = p.y < neckY - 0.13 * H / 1.8 ? max(-0.006, min(0.02, plain - smooth + c.inset)) : 0, high = Self.ss(neckY - 0.10, neckY, p.y)
+        var q = p; if c.neck < 0.01 { let up = collarAt(a) + 0.007 - top; if up > 0 { q.y += up * Self.ss(top - 0.075, top, p.y) } }
+        let off = (c.ease * 0.62 + 0.003) * (1 - 0.45 * high) + extra - c.inset * 0.55; guard let f = fit(q, trunk, off: max(0.0015, off), sigma: 0.020 - 0.006 * high, axis: V(0, q.y - 0.10 * high, mid.z)) else { return (q, nil) }; return (q, (f - q) * k)
+    }
+    private lazy var trunk: [Body] = body.filter { $0.part < 2 && $0.p.y > 0.56 * H && $0.p.y < neckY + 0.10 && (!$0.arm || abs($0.p.x) < abs(shoulder[0].x) * 1.05) }
+    private lazy var arms: [[Body]] = (0..<2).map { s in body.filter { v in v.part == 0 && (v.p.x > 0) == (elbow[s].x > 0) && (v.arm || abs(v.p.x) > abs(shoulder[s].x) * 0.72 && v.p.y > shoulder[s].y - 0.10) } }
+
     private func sleeves(_ c: CityWear.Sleeve, detail: Int) {
-        let cols = [12, 8, 5][detail], n = [18, 9, 5][detail]
+        let cols = fine ? 56 : [12, 8, 5][detail], n = fine ? 120 : [18, 9, 5][detail]
         for s in 0..<2 {
             let S = shoulder[s], E = elbow[s], W = wrist[s], d0 = simd_normalize(E - S), d1 = simd_normalize(W - E), start = S - d0 * 0.046 * (H / 1.8), rows = max(3, Int(Float(n) * c.length) + 2)
-            var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: true, hole: []); let side = simd_normalize(simd_cross(d0, V(0, 0, 1)))
+            var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: true, hole: []), move: [V] = [], sure: [Float] = [], rise: [V] = []; let side = simd_normalize(simd_cross(d0, V(0, 0, 1)))
             for r in 0..<rows {
-                let t = (detail == 0 ? (r < 4 ? Float(r) * 0.0375 : 0.1125 + Float(r - 3) / Float(max(1, rows - 4)) * (c.length - 0.1125)) : powf(Float(r) / Float(rows - 1), 1.25) * c.length), q = t < 0.5 ? start + (E - start) * (t * 2) : E + (W - E) * ((t - 0.5) * 2), k = Self.ss(0.40, 0.60, t), d = simd_normalize(d0 * (1 - k) + d1 * k), u = simd_normalize(side - d * simd_dot(side, d)), v = simd_cross(d, u)
+                let t = (fine ? { let x = Float(r) / Float(rows - 1); return (x < 0.25 ? x * x * 2 : x - 0.125) / 0.875 * c.length }() : detail == 0 ? (r < 4 ? Float(r) * 0.0375 : 0.1125 + Float(r - 3) / Float(max(1, rows - 4)) * (c.length - 0.1125)) : powf(Float(r) / Float(rows - 1), 1.25) * c.length), q = t < 0.5 ? start + (E - start) * (t * 2) : E + (W - E) * ((t - 0.5) * 2), k = Self.ss(0.40, 0.60, t), d = simd_normalize(d0 * (1 - k) + d1 * k), u = simd_normalize(side - d * simd_dot(side, d)), v = simd_cross(d, u)
                 let i = min(t * 8, 7.99), i0 = Int(i); var R = armR[s][i0] + (armR[s][i0 + 1] - armR[s][i0]) * (i - Float(i0)); R = min(R, (0.060 + 0.012 * Self.ss(0.1, 0.4, t)) * H / 1.8) + c.ease + c.bell * Self.ss(0.35, 1, t) + c.puff * sinf(min(1, t / 0.42) * .pi) ; R *= t < 0.15 ? 0.30 + 0.70 * sqrtf(max(0, 1 - powf(1 - t / 0.15, 2))) : 1
                 let up = Self.ss(0.16, 0, t) * 0.70, el = Self.ss(0.44, 0.56, t), sk = Skin(j: SIMD4(Self.clav[s], Self.upper[s], Self.fore[s], 0), w: SIMD4(up, (1 - up) * (1 - el), (1 - up) * el, 0))
-                for k in 0..<cols { let a = Float(k) / Float(cols) * 2 * .pi, fold = detail == 0 ? 0.004 * sinf(a * 3 + t * 19) + 0.003 * sinf(t * 46 + a) : 0, sag = c.bell * 1.6 * Self.ss(0.6, 1, t)
-                    var p = q + (u * cosf(a) + v * sinf(a)) * (R + fold); p.y -= sag * 0.35; g.p.append(p); g.s.append(sk); g.uv.append(SIMD2(a * 0.06, t * 0.6)); g.slot.append(c.trim && t > c.length - 0.05 ? 2 : UInt32(c.slot)) }
+                for k in 0..<cols { let a = Float(k) / Float(cols) * 2 * .pi, fold = fine ? crease(s, t, a) : detail == 0 ? 0.004 * sinf(a * 3 + t * 19) + 0.003 * sinf(t * 46 + a) : 0, sag = c.bell * 1.6 * Self.ss(0.6, 1, t)
+                    var p = q + (u * cosf(a) + v * sinf(a)) * (R + fold)
+                    if fine { p = q + (u * cosf(a) + v * sinf(a)) * R; move.append(.zero); sure.append(1); let on = Self.ss(0.05, 0.13, t), line = q; if on > 0 { let more = c.bell * Self.ss(0.35, 1, t) + c.puff * sinf(min(1, t / 0.42) * .pi), last = move.count - 1, from = q + (u * cosf(a) + v * sinf(a)) * 0.055; if let f = fit(from, arms[s], off: c.ease * 0.55 + 0.002 + more, sigma: 0.015, axis: line) { move[last] = (f - p) * on } else { sure[last] = 0 } }; rise.append((u * cosf(a) + v * sinf(a)) * fold) }
+                    p.y -= sag * 0.35; g.p.append(p); g.s.append(sk); g.uv.append(SIMD2(a * 0.06, t * 0.6)); g.slot.append(c.trim && t > c.length - 0.05 ? 2 : UInt32(c.slot)) }
             }
-            add(g)
+            if fine { relax(&move, &sure, cols: cols, closed: true, times: 8); for i in move.indices { g.p[i] += move[i] + rise[i] } }
+            remember(g); add(hemmed(g))
         }
+    }
+    /// Creases of a sleeve: gathered in the bend of the elbow and above the cuff, pulled slantwise from the shoulder.
+    private func crease(_ s: Int, _ t: Float, _ a: Float) -> Float {
+        let x = cosf(a), z = sinf(a), side = Float(s) * 7, bend = expf(-powf((t - 0.5) / 0.085, 2)), cuff = expf(-powf((t - 0.90) / 0.10, 2)), top = Self.ss(0.03, 0.14, t)
+        let fine = fold(x * 1.3 + side, t * 34 + x * 1.5, z * 1.3), long = fold(x * 2.2 + t * 5 + side, t * 9, z * 2.2 - t * 4), tiny = fold(x * 3 - side, t * 70 + z * 3, z * 3)
+        return ((fine * (0.0055 * bend + 0.0045 * cuff + 0.0014)) + long * 0.0055 + tiny * 0.0013) * top
     }
 
     /// Cloth hanging from the shoulders down the back.
     private func cloak(hem h: Float, detail: Int, near: [Body]) {
-        let cols = [22, 12, 7][detail], step: Float = [0.045, 0.09, 0.18][detail], hem = h * H, top = neckY - 0.005, rows = max(4, Int((top - hem) / step) + 1), span: Float = 2.05; var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: false, hole: [])
+        let cols = fine ? 120 : [22, 12, 7][detail], step: Float = fine ? 0.013 : [0.045, 0.09, 0.18][detail], hem = h * H, top = neckY - 0.005, rows = max(4, Int((top - hem) / step) + 1), span: Float = 2.05; var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: false, hole: [])
         let sh = abs(shoulder[0].x) + 0.050
         for r in 0..<rows { let y = top + (hem - top) * Float(r) / Float(rows - 1), down = top - y
             for k in 0..<cols { let u = Float(k) / Float(cols - 1) * 2 - 1, a = .pi + u * span
                 // Over the shoulders the cloak spans the arms, then falls straight.
-                let slope = Self.ss(0, 0.105 * H, down), over = V(sinf(a) * (0.075 + (sh - 0.075) * slope) , 0, cosf(a) * (0.085 + (0.115) * slope)), hang = 1 + 0.16 * Self.ss(0.1, 0.8, down), w = sinf(u * 13) * 0.012 * Self.ss(0.1, 0.5, down)
+                let slope = Self.ss(0, 0.105 * H, down), over = V(sinf(a) * (0.075 + (sh - 0.075) * slope) , 0, cosf(a) * (0.085 + (0.115) * slope)), hang = 1 + 0.16 * Self.ss(0.1, 0.8, down), w = sinf(u * 13) * 0.012 * Self.ss(0.1, 0.5, down) + (fine ? (fold(u * 9, y * 1.6, 3) * 0.012 + fold(u * 22, y * 2.6, 9) * 0.004) * Self.ss(0.04, 0.5, down) : 0)
                 let R = max(simd_length(SIMD2(over.x, over.z)) * hang + w, down < 0.16 ? reach(y, a) + 0.030 : 0), p = V(sinf(a) * R, y, centre(max(y, hipY)) + cosf(a) * R)
-                let l = Self.ss(0.05, 0.9, down) * 0.62; g.p.append(p); g.s.append(Skin(j: SIMD4(Self.spine2, 2, Self.pelvis, Self.neck), w: SIMD4((1 - l) * 0.85, (1 - l) * 0.15, l, 0))); g.uv.append(SIMD2(u * 0.7, y)); g.slot.append(r == rows - 1 && detail < 2 ? 2 : 1) } }
-        add(g)
+                let l = Self.ss(0.05, 0.9, down) * 0.62; g.p.append(p); g.s.append(Skin(j: SIMD4(Self.spine2, 2, Self.pelvis, Self.neck), w: SIMD4((1 - l) * 0.85, (1 - l) * 0.15, l, 0))); g.uv.append(SIMD2(u * 0.7, y)); g.slot.append((fine ? y < hem + 0.022 : r == rows - 1) && detail < 2 ? 2 : 1) } }
+        let n = cols; lay(&g, clear: 0.006) { 0.9 * Self.ss(0.34, 0.05, Float($0 / n) * step) }; add(hemmed(g))
     }
 
     /// A long cloth wound round the body, over the left shoulder and under the right arm.
     private func drape(over c: CityWear.Shell, detail: Int, near: [Body]) {
-        let cols = [36, 20, 10][detail], rows = [22, 11, 6][detail]; var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: true, hole: [])
+        let cols = fine ? 176 : [36, 20, 10][detail], rows = fine ? 110 : [22, 11, 6][detail]; var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: true, hole: [])
         for r in 0..<rows { let f = Float(r) / Float(rows - 1)
             for k in 0..<cols { let a = Float(k) / Float(cols) * 2 * .pi, left = 0.5 + 0.5 * sinf(a), top = 0.60 * H + (neckY - 0.012 - 0.60 * H) * powf(left, 0.8), hem = (0.20 + 0.10 * left) * H, y = top + (hem - top) * f
-                var R = max(reach(y, a), y < hipY ? reach(hipY, a) * 0.96 : 0) + 0.034 + 0.05 * Self.ss(0.55 * H, hem, y); R += sinf((y - a * 0.17) * 62) * 0.006 * (detail == 0 ? 1 : 0.4) + sinf(a * 8) * 0.008 * f; R = max(R, spread(c, y, a, detail: detail) + [0.016, 0.022, 0.032][detail]); if y > neckY - 0.06 { R = min(R, 0.155) }
-                let p = V(sinf(a) * R, y, centre(max(y, hipY)) + cosf(a) * R); g.p.append(p); g.s.append(skin(p, near)); g.uv.append(SIMD2(a * 0.18, y)); g.slot.append(r == 0 || r == rows - 1 ? 2 : 1) } }
-        add(g)
+                var R = max(reach(y, a), y < hipY ? reach(hipY, a) * 0.96 : 0) + 0.034 + 0.05 * Self.ss(0.55 * H, hem, y); R += sinf((y - a * 0.17) * 62 + (fine ? 1.6 * fold(sinf(a) * 2, y * 4, cosf(a) * 2) : 0)) * 0.006 * (detail == 0 ? 1 : 0.4) + (fine ? fold(sinf(a) * 4, y * 16 - a * 2.7, cosf(a) * 4) * 0.004 : 0) + sinf(a * 8) * 0.008 * f; R = max(R, spread(c, y, a, detail: detail) + [0.016, 0.022, 0.032][detail]); if y > neckY - 0.06 { R = min(R, 0.155) }
+                let p = V(sinf(a) * R, y, centre(max(y, hipY)) + cosf(a) * R); g.p.append(p); g.s.append(skin(p, near)); g.uv.append(SIMD2(a * 0.18, y)); g.slot.append(fine ? (f < 0.035 || f > 0.965 ? 2 : 1) : r == 0 || r == rows - 1 ? 2 : 1) } }
+        lay(&g, clear: 0.006); remember(g); add(hemmed(hemmed(g), first: true))
     }
 
     private func apron(hem h: Float, over c: CityWear.Shell, detail: Int, near: [Body]) {
-        let cols = [11, 7, 4][detail], rows = [16, 8, 4][detail], top = 0.61 * H, hem = h * H; var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: false, hole: [])
+        let cols = fine ? 64 : [11, 7, 4][detail], rows = fine ? 80 : [16, 8, 4][detail], top = 0.61 * H, hem = h * H; var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: false, hole: [])
         for r in 0..<rows { let y = top + (hem - top) * Float(r) / Float(rows - 1); for k in 0..<cols { let u = Float(k) / Float(cols - 1) * 2 - 1, a = u * (0.85 - (c.hoop > 0 ? 0.20 : 0)), R = spread(c, y, a, detail: detail) + [0.012, 0.018, 0.028][detail], p = V(sinf(a) * R, y, centre(max(y, hipY)) + cosf(a) * R); g.p.append(p); g.s.append(skin(p, near, stiff: c.hoop > 0 ? 1 : 0)); g.uv.append(SIMD2(u * 0.25, y)); g.slot.append(3) } }
-        add(g)
+        lay(&g, clear: 0.004); remember(g); add(hemmed(g))
     }
 
     /// Hood, wimple or veil: a shell round the head, open at the face, and a cape on the shoulders.
     private func hood(over s: CityWear.Shell?, detail: Int, near: [Body]) {
-        let cols = [24, 14, 8][detail], rows = [13, 8, 5][detail]; var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: true, hole: [])
+        let cols = fine ? 112 : [24, 14, 8][detail], rows = fine ? 72 : [13, 8, 5][detail]; var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: true, hole: [])
         let rx = headR.x + 0.020, rz = headR.y + 0.018, up = topY - headC.y + 0.016
         for r in 0..<rows { let f = Float(r) / Float(rows - 1), phi = 1.10 + (Float.pi - 1.10) * f
             for k in 0..<cols { let a = Float(k) / Float(cols) * 2 * .pi, y = sinf(phi) * cosf(a), x = sinf(phi) * sinf(a), down = max(0, -y)
-                var p = headC + V(x * rx * (1 - 0.18 * down), y > 0 ? y * up : y * (headC.y - neckY + 0.015), cosf(phi) * rz); if f < 0.12 { p.z += 0.006 }; p += simd_normalize(V(x, y, 0) + 1e-5) * 0.004 * sinf(a * 7) * f
+                var p = headC + V(x * rx * (1 - 0.18 * down), y > 0 ? y * up : y * (headC.y - neckY + 0.015), cosf(phi) * rz); if f < 0.12 { p.z += 0.006 }; p += simd_normalize(V(x, y, 0) + 1e-5) * (0.004 * sinf(a * 7) * f + (fine ? fold(x * 3, y * 5, phi * 5) * 0.0035 * min(1, f * 5) * (0.4 + 0.6 * down) : 0))
                 let nk = Self.ss(eyeY - 0.06, neckY, p.y) * 0.8; g.p.append(p); g.s.append(Skin(j: SIMD4(Self.head, Self.neck, 0, 0), w: SIMD4(1 - nk, nk, 0, 0))); g.uv.append(SIMD2(a * 0.12, phi * 0.12)); g.slot.append(3) } }
-        add(g)
-        let n = [6, 4, 3][detail]; var c = Grid(cols: cols, rows: n, p: [], s: [], uv: [], slot: [], closed: true, hole: [])
+        add(hemmed(g, first: true, thick: 0.004))
+        let n = fine ? 30 : [6, 4, 3][detail]; var c = Grid(cols: cols, rows: n, p: [], s: [], uv: [], slot: [], closed: true, hole: [])
         for r in 0..<n { let f = Float(r) / Float(n - 1); for k in 0..<cols { let a = Float(k) / Float(cols) * 2 * .pi, y = neckY + 0.045 - f * 0.115 * H, w = 0.066 + (abs(shoulder[0].x) - 0.035) * powf(f, 0.62), d = 0.075 + 0.070 * powf(f, 0.7)
-            let e = max(simd_length(SIMD2(sinf(a) * w, cosf(a) * d)), s.map { y < neckY ? spread($0, y, a, detail: detail) + [0.014, 0.020, 0.030][detail] : 0 } ?? 0), p = V(sinf(a) * e, y + 0.012 * cosf(2 * a) * f, centre(min(y, neckY)) + cosf(a) * e); c.p.append(p); c.s.append(Skin(j: SIMD4(Self.neck, Self.spine2, 0, 0), w: SIMD4(0.5 * (1 - f), 1 - 0.5 * (1 - f), 0, 0))); c.uv.append(SIMD2(a * 0.12, y)); c.slot.append(3) } }
-        add(c)
+            let e = max(simd_length(SIMD2(sinf(a) * w, cosf(a) * d)), s.map { y < neckY ? spread($0, y, a, detail: detail) + [0.014, 0.020, 0.030][detail] : 0 } ?? 0), p = V(sinf(a) * e, y + 0.012 * cosf(2 * a) * f, centre(min(y, neckY)) + cosf(a) * e); c.p.append(p); c.s.append(Skin(j: SIMD4(Self.neck, Self.spine2, 0, 0), w: SIMD4(0.5 * (1 - f), 1 - 0.5 * (1 - f), 0, 0))); if fine { c.p[c.p.count - 1] += V(sinf(a), 0, cosf(a)) * (0.004 * sinf(a * 11) + 0.005 * fold(sinf(a) * 4, y * 5, cosf(a) * 4)) * f }; c.uv.append(SIMD2(a * 0.12, y)); c.slot.append(3) } }
+        lay(&c, clear: 0.006) { Self.ss(0, 0.45, Float($0 / cols) / Float(n - 1)) }; add(hemmed(c))
     }
 
     private func hat(_ h: CityWear.Hat, detail: Int) {
-        let cols = [24, 14, 8][detail], brow = eyeY + 0.052 * (H < 1.6 ? 0.9 : 1), rise = topY - brow, rx = headR.x + 0.010, rz = headR.y + 0.010
+        let cols = fine ? 120 : [24, 14, 8][detail], brow = eyeY + 0.052 * (H < 1.6 ? 0.9 : 1), rise = topY - brow, rx = headR.x + 0.010, rz = headR.y + 0.010
         // Outline from the rim to the crown: how far out (metres past the head, or a share of it) and how high.
         var line: [(r: Float, add: Float, y: Float, slot: UInt32)]
         func dome(_ lift: Float, _ e: Float = 0, _ y0: Float = 0) -> [(r: Float, add: Float, y: Float, slot: UInt32)] { (0...6).map { i in let a = Float(i) / 6 * .pi / 2; return (cosf(a), e * cosf(a), y0 + sinf(a) * (rise + lift), 3) } }
@@ -279,30 +402,48 @@ final class CityTailor {
         case .cloche: line = [(1, 0.030, -0.030, 3), (1, 0.010, -0.008, 3), (1, 0.006, 0.010, 4), (1, 0.006, 0.028, 4)] + dome(0.012, 0.005, 0.030)
         case .fedora: line = [(1, 0.066, 0.000, 3), (1, 0.030, 0.006, 3), (1, 0.003, 0.006, 4), (1, 0.002, 0.028, 4), (0.98, 0, 0.060, 3), (0.86, 0, rise + 0.030, 3), (0.62, 0, rise + 0.034, 3), (0, 0, rise + 0.018, 3)]
         }
+        if fine { line = rounded(line, rise: rise, rx: rx) }
         var g = Grid(cols: cols, rows: line.count, p: [], s: [], uv: [], slot: [], closed: true, hole: [])
         for q in line { for k in 0..<cols { let a = Float(k) / Float(cols) * 2 * .pi; var e = q.add, y = q.y
             if h == .tricorne, q.add > 0.05 { let c = 0.5 + 0.5 * cosf(3 * a); e *= 0.42 + 0.66 * c; y += 0.034 * (1 - c) }
             if h == .flatCap, q.y < 0.02 { e += 0.050 * powf(max(0, cosf(a)), 3); y -= 0.008 * max(0, cosf(a)) }
             if h == .furCap { e += 0.004 * sinf(a * 11 + q.y * 90) }
-            if h == .turban { y += 0.012 * sinf(a + q.y * 40) }
+            if h == .turban { y += 0.012 * sinf(a + q.y * 40); if fine { e += (0.0045 * sqrtf(abs(sinf(q.y * 105 + a + 0.5 * sinf(a * 2)))) + 0.002 * fold(sinf(a) * 3, q.y * 60 + a, cosf(a) * 3)) * min(1, q.r * 1.5) } }
+            if fine, h == .straw || h == .cone { e += 0.0012 * sinf(q.add * 900 + q.y * 700) }
+            if fine, h != .topHat, h != .turban, h != .band { e += 0.0016 * fold(sinf(a) * 3, q.y * 25, cosf(a) * 3) * q.r }
             if h == .cloche { y -= 0.018 * max(0, -cosf(a)) }
             let tilt = -0.10 * cosf(a) * rz * -1, p = V(headC.x + sinf(a) * (rx * q.r + e), brow + y + tilt * 0.5, headC.z + cosf(a) * (rz * q.r + e)); g.p.append(p); g.s.append(Skin(j: SIMD4(Self.head, 0, 0, 0), w: SIMD4(1, 0, 0, 0))); g.uv.append(SIMD2(a * 0.10, y)); g.slot.append(q.slot) } }
         add(g)
     }
 
+    /// The outline of a hat drawn as a curve instead of corners, with an underside to its brim.
+    private func rounded(_ l: [(r: Float, add: Float, y: Float, slot: UInt32)], rise: Float, rx: Float) -> [(r: Float, add: Float, y: Float, slot: UInt32)] {
+        var l = l; if l[0].add > 0.02, let k = l.firstIndex(where: { $0.add < 0.012 }) { let brim = l[0..<max(k, 1)], q = l[k]; l = [(q.r, q.add - 0.002, q.y - 0.004, l[0].slot)] + brim.reversed().map { ($0.r, $0.add - 0.0015, $0.y - 0.0035, l[0].slot) } + l }
+        func at(_ q: (r: Float, add: Float, y: Float, slot: UInt32)) -> V { V(q.r * rx, q.add, q.y) }; var o: [(r: Float, add: Float, y: Float, slot: UInt32)] = []
+        func d(_ a: V, _ b: V) -> Float { sqrtf(max(simd_length(SIMD2(a.x + a.y - b.x - b.y, a.z - b.z)), 1e-4)) }
+        for i in 0..<(l.count - 1) {
+            let p1 = at(l[i]), p2 = at(l[i + 1]), p0 = i > 0 ? at(l[i - 1]) : p1 * 2 - p2, p3 = i + 2 < l.count ? at(l[i + 2]) : p2 * 2 - p1, t1 = d(p0, p1), t2 = t1 + d(p1, p2), t3 = t2 + d(p2, p3), len = simd_length(SIMD2(p1.x + p1.y - p2.x - p2.y, p1.z - p2.z)), n = max(2, min(14, Int(len / 0.005)))
+            for j in 0..<n { let t = t1 + (t2 - t1) * Float(j) / Float(n)
+                func m(_ a: V, _ b: V, _ x: Float, _ y: Float) -> V { a * ((y - t) / (y - x)) + b * ((t - x) / (y - x)) }
+                let a1 = m(p0, p1, 0, t1), a2 = m(p1, p2, t1, t2), a3 = m(p2, p3, t2, t3), b1 = m(a1, a2, 0, t2), b2 = m(a2, a3, t1, t3), c = m(b1, b2, t1, t2); o.append((max(0, c.x / rx), c.y, c.z, j * 2 < n ? l[i].slot : l[i + 1].slot)) }
+        }
+        o.append(l[l.count - 1]); return o
+    }
+
     /// A linen cap or bonnet: gathered round the back of the head, with a frill framing the face.
     private func bonnet(detail: Int) {
-        let cols = [30, 16, 9][detail], line: [(phi: Float, out: Float, slot: UInt32)] = [(0.98, 0.030, 2), (1.12, 0.014, 2), (1.20, 0.004, 3), (1.45, 0.010, 3), (1.80, 0.016, 3), (2.20, 0.016, 3), (2.60, 0.010, 3), (.pi, 0.006, 3)]
+        let cols = fine ? 168 : [30, 16, 9][detail]; var line: [(phi: Float, out: Float, slot: UInt32)] = [(0.98, 0.030, 2), (1.12, 0.014, 2), (1.20, 0.004, 3), (1.45, 0.010, 3), (1.80, 0.016, 3), (2.20, 0.016, 3), (2.60, 0.010, 3), (.pi, 0.006, 3)]
+        if fine { let l = line; line = (0...64).map { i in let phi = 0.98 + (Float.pi - 0.98) * Float(i) / 64, k = min(l.count - 2, max(0, (l.firstIndex { $0.phi > phi } ?? l.count) - 1)), t = Self.ss(l[k].phi, l[k + 1].phi, phi); return (phi, l[k].out + (l[k + 1].out - l[k].out) * t, phi < 1.17 ? 2 : 3) } }
         var g = Grid(cols: cols, rows: line.count, p: [], s: [], uv: [], slot: [], closed: true, hole: []); let rx = headR.x + 0.010, rz = headR.y + 0.012, up = topY - headC.y + 0.008, jaw = (headC.y - neckY) * 0.62
-        for (r, q) in line.enumerated() { for k in 0..<cols { let a = Float(k) / Float(cols) * 2 * .pi, x = sinf(q.phi) * sinf(a), y = sinf(q.phi) * cosf(a), chin = Self.ss(-0.75, -1, y / max(sinf(q.phi), 0.01)), e = q.out + (r < 2 ? 0.006 * sinf(a * 14) : 0.003 * sinf(a * 14) * Float(max(0, 5 - r)) / 3)
+        for (r, q) in line.enumerated() { for k in 0..<cols { let a = Float(k) / Float(cols) * 2 * .pi, x = sinf(q.phi) * sinf(a), y = sinf(q.phi) * cosf(a), chin = Self.ss(-0.75, -1, y / max(sinf(q.phi), 0.01)), e = q.out + (fine ? (q.phi < 1.17 ? 0.005 * sinf(a * 28 + sinf(a * 5)) * Self.ss(1.19, 1.02, q.phi) : 0.0022 * sinf(a * 28 + sinf(a * 5)) * Self.ss(1.9, 1.2, q.phi)) + 0.003 * fold(x * 4, y * 4, q.phi * 4) * Self.ss(1.2, 1.6, q.phi) : r < 2 ? 0.006 * sinf(a * 14) : 0.003 * sinf(a * 14) * Float(max(0, 5 - r)) / 3)
             var p = headC + V(x * (rx + e), y > 0 ? y * (up + e) : y * (jaw + e * 0.5), cosf(q.phi) * (rz + e)); p.z -= 0.050 * chin * (cosf(q.phi) > -0.2 ? 1 : 0); g.p.append(p); g.s.append(Skin(j: SIMD4(Self.head, 0, 0, 0), w: SIMD4(1, 0, 0, 0))); g.uv.append(SIMD2(a * 0.10, q.phi * 0.11)); g.slot.append(q.slot) } }
         add(g)
     }
 
     private func collar(detail: Int, near: [Body]) {
-        let cols = [20, 12, 7][detail]; var g = Grid(cols: cols, rows: 3, p: [], s: [], uv: [], slot: [], closed: true, hole: [])
-        for r in 0..<3 { for k in 0..<cols { let a = Float(k) / Float(cols) * 2 * .pi, z = H / 1.8, y = neckY - 0.014 * z + Float(r) * 0.015 * z, p = V(sinf(a) * (0.072 - 0.003 * Float(r)) * z, y - 0.012 * z * cosf(a), centre(neckY) + cosf(a) * (0.084 - 0.004 * Float(r)) * z); g.p.append(p); g.s.append(Skin(j: SIMD4(Self.neck, Self.spine2, 0, 0), w: SIMD4(0.5, 0.5, 0, 0))); g.uv.append(SIMD2(a * 0.07, y)); g.slot.append(2) } }
-        add(g)
+        let cols = fine ? 96 : [20, 12, 7][detail], rows = fine ? 9 : 3; var g = Grid(cols: cols, rows: rows, p: [], s: [], uv: [], slot: [], closed: true, hole: [])
+        for i in 0..<rows { let r = Float(i) * 2 / Float(rows - 1); for k in 0..<cols { let a = Float(k) / Float(cols) * 2 * .pi, z = H / 1.8, y = neckY - 0.014 * z + r * 0.015 * z, p = V(sinf(a) * (0.072 - 0.003 * r) * z, y - 0.012 * z * cosf(a), centre(neckY) + cosf(a) * (0.084 - 0.004 * r) * z); g.p.append(p); g.s.append(Skin(j: SIMD4(Self.neck, Self.spine2, 0, 0), w: SIMD4(0.5, 0.5, 0, 0))); g.uv.append(SIMD2(a * 0.07, y)); g.slot.append(2) } }
+        add(hemmed(g))
     }
 
     /// Bare chest/back surface for warm Stone Age topless clothing. It replaces
@@ -366,10 +507,12 @@ final class CityTailor {
         }
     }
 
-    func make(_ w: CityWear) -> Cut {
+    /// `close`: one set for the camera close by instead of the three for the street.
+    func make(_ w: CityWear, close: Bool = false) -> Cut {
+        fine = close; under = CityClothLayer(); defer { fine = false; under = CityClothLayer() }
         var w = w; seated = w.seated; if seated { w.drape = false; for i in w.shells.indices { w.shells[i].hoop *= 0.2; w.shells[i].flare *= 0.45 } }
         out = Cut(); let near = body.filter { $0.part < 2 && !$0.arm && $0.p.y > hipY - 0.05 && $0.p.y < neckY + 0.06 }, thin = near.count > 900 ? stride(from: 0, to: near.count, by: near.count / 900 + 1).map { near[$0] } : near
-        for d in 0..<3 { let first = out.index.count
+        for d in 0..<(close ? 1 : 3) { let first = out.index.count
             if w.wrapOnly { bareTorso(detail: d, near: thin) }
             for (i, s) in w.shells.enumerated() { var s = s; if i + 1 < w.shells.count { let o = w.shells[i + 1]; s.waist = min(s.waist, o.waist) - 0.02; s.ease = min(s.ease, o.ease); s.folds = 0.1; s.neck = 0.002; s.inset = 0.012 * H / 1.8 }; shell(s, detail: d, near: thin, lowerOnly: w.wrapOnly) }
             if let s = w.sleeve { sleeves(s, detail: d) }

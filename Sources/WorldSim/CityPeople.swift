@@ -39,6 +39,7 @@ final class CityAvatar {
     private let device: MTLDevice, wearLock = NSLock()
     private var wears: [CityWear: CityGarment?] = [:], asked: Set<CityWear> = []
     private var hold: CityUmbrellaHold??, holdAsked = false
+    private var near: [Bool: CityCloseUp?] = [:], nearAsked: Set<Bool> = [], askedClose: Set<CityWear> = []
     private lazy var tailor = CityTailor(self)
     private static let tailoring = DispatchQueue(label: "worldsim.city.tailor", qos: .userInitiated)
     let body: MTLTexture, bodyN: MTLTexture, head: MTLTexture, headN: MTLTexture, hair: MTLTexture
@@ -110,6 +111,21 @@ final class CityAvatar {
         if wait { Self.tailoring.sync(execute: work); wearLock.lock(); defer { wearLock.unlock() }; return wears[w] }
         if first { Self.tailoring.async(execute: work) }
         return nil
+    }
+
+    /// The finer body, and the finer clothes, for someone the camera is close to. `nil` while they are being made.
+    func closeUp(bareArms b: Bool, wait: Bool) -> CityCloseUp? {
+        wearLock.lock(); let done = near[b], first = done == nil && nearAsked.insert(b).inserted; wearLock.unlock(); if let done { return done }
+        let work = { [self] in let c = CityCloseUp(self, device: device, bareArms: b ? tailor : nil); wearLock.lock(); near[b] = .some(c); wearLock.unlock() }
+        if wait { if first { Self.tailoring.sync(execute: work) }; wearLock.lock(); defer { wearLock.unlock() }; return near[b] ?? nil }
+        if first { Self.tailoring.async(execute: work) }
+        return nil
+    }
+    func closeUp(_ g: CityGarment, _ w: CityWear, wait: Bool) -> Bool {
+        wearLock.lock(); let done = g.close != nil, first = !askedClose.contains(w); if first { askedClose.insert(w) }; wearLock.unlock(); if done { return true }
+        let work = { [self] in let c = tailor.flatMap { CityGarment($0.make(w, close: true), device: device) }; wearLock.lock(); g.close = c; wearLock.unlock() }
+        if first { if wait { Self.tailoring.sync(execute: work); return g.close != nil }; Self.tailoring.async(execute: work) }
+        return false
     }
 
     /// The arm and the umbrellas of someone out in the rain; `nil` while they are being made or when this scan cannot hold one.
@@ -200,6 +216,8 @@ final class CityAvatarStore {
         if first { queue.async(execute: work) }
         return nil
     }
+
+    func ready(_ name: String) -> CityAvatar? { lock.lock(); defer { lock.unlock() }; return ready[name] }
 
     /// Drops the scans no longer worn by anyone in the open city.
     func keep(only names: Set<String>) {

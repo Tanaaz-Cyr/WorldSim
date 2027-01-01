@@ -360,17 +360,23 @@ over territory, resources and ambition.
   honesty) scored 0–100. The best of the city's candidates leads for life; on their death the best
   candidate of that day takes over. **Choose another leader** in the city window lists ten
   candidates with portraits and traits; whoever is chosen leads until they die, and the former
-  leader joins the list. Portraits also show in the nation sheet's city list. The 1,960 portraits
+  leader joins the list. Women are put forward as rarely as history had them lead: fewer than one candidate in a hundred
+  up to the Industrial Age, 2% in the Electric, 6% in the Atomic, 25% in the Information and 40% in the Orbital Age
+  (`CityLeadership.womenShare`). Portraits also show in the nation sheet's city list. The 1,960 portraits
   in `Resources/Portraits` (14 ages × 5 regions × 14 women and 14 men) are rendered from the same scans as
   the citizens by `PortraitStudio.swift` (`WorldSim --portraits people=<folder> out=<folder>`);
   `full=1` renders the same people from head to foot for `Resources/Portraits/Full`.
+  `Resources/Portraits/Photos` holds photographic pictures of the same people, in the surroundings of their age, generated
+  with Z-Image Turbo; where there is one it is shown instead. The set is still being completed.
   Leaders are saved with the world; the traits do not affect how a city performs.
 - **Talk to a leader** (`LeaderTalk.swift`) — click a leader's portrait to see them from head to foot, in the
   clothes of their age and with what they carry (a feathered staff, a clay tablet, a charter, a cane, a
   briefcase…), and to talk with them. The nation's AI model speaks for them. It is told what people of that
   age know, believe and get wrong, which arts the nation has and has not discovered, the leader's
   traits and age, and the state of the city: weather, food, crops, taxes, wars and neighbours. A leader does not
-  recognise anything later than their own time. AI must be switched on in the AI tab; each message is one request.
+  recognise anything later than their own time. To a leader the player is the king who controls everything: they gladly
+  do whatever they are told, in matters of the city and of their own life (marry, have more children), and remember it in
+  later talks. Orders live in the conversation; they do not change the simulation. AI must be switched on in the AI tab; each message is one request.
   Time stands still during the visit, and the last 120 lines are saved with the world.
 - **Real cities, not grids or circles** — each city's street web is generated from its own seed,
   founding size and founding era and saved with the city. Its footprint is an organic, lopsided,
@@ -437,6 +443,18 @@ over territory, resources and ambition.
 - **Everyone has a profession.** `CityJobs.swift` divides the working people of a settlement between
   about forty trades by age, land, water, fields, markets and size, and the city window lists them with
   their numbers. Zoom in on a person and a label names their trade and what they are doing.
+- **Following a person** — click anyone in the city (a drag still pans) and the camera goes to them and stays with them,
+  at work, on the way home and through the rebuilding of the city. A card shows what they are doing now and where, their
+  name, sex, age, trade, working hours, walk to work, earnings, schooling, home, height, health, character, pastimes and
+  belongings, their family, and their life so far year by year: birth, lessons or apprenticeship, marriage, children,
+  losses, and the wars, conquests and leaders of the city itself. The life is worked out from the person's own seed
+  (`CityLife.swift`), so the same person has the same life as long as the app is open; a child out with a parent belongs to that
+  parent's family. As the years pass people age, children grow up and take up work, and everyone dies in the end; then the
+  camera lets go and the card stays. Close the card, click elsewhere or drag the city to stop following.
+- **People from close by** — the eight people nearest the camera, and whoever is followed, are drawn with sixteen times the
+  triangles: 73,000 to 144,000 for body and head, curved between the points of the scan (PN triangles), and period clothes cut anew
+  at centimetre detail, laid on the scanned body, with gathers, creases, turned hems and each layer lying clear of the one
+  beneath (`CityCloseUp.swift`, `CityClothes.swift`). They are made in the background the first time they are needed.
   - **Fields** (`CityFieldCrew`) follow the crop calendar: ploughing with an ox, sowing by hand,
     transplanting rice, hoeing and weeding, reaping with flint or metal sickles, mowing with scythes
     from the High Medieval age, carrying sheaves, raking and gleaning, picking and pruning orchards and
@@ -661,7 +679,7 @@ source string, so the same code works from `swift run` and inside the `.app`.
 | Open a nation sheet | Select a founded nation → `Details` | — |
 | Open the research tree | Select a founded nation → `Research` | — |
 | Open a city from the map | Click its marker on the globe | — |
-| Look around a city (3D map) | Drag with the left button inside the city view to pan, with the right button to rotate; scroll or pinch to zoom in to street level; double-click to reset the view | — |
+| Look around a city (3D map) | Drag with the left button inside the city view to pan, with the right button to rotate; scroll or pinch to zoom in to street level; click a person to follow them; double-click to reset the view | — |
 | Move the city window | Drag its header strip (the top of the window) | — |
 | Close the city window | Close button (red) — the app and the globe stay open | — |
 | Open a war from the map | Click the crossed-swords marker at the front line | — |

@@ -10,7 +10,7 @@ final class CityCrowd {
     }
     private struct Person {
         var role: Role; var avatar: Int; var speed: Float; var scale: Float; var seed: Float; var skin: SIMD4<Float>; var hair: SIMD4<Float>; var cloth: SIMD4<Float>; var cloth2: SIMD4<Float>; var look: CityFashion.Look? = nil; var child = false; var cheer = false; var nerve: Float = 0; var umbrella: [SIMD4<Float>]? = nil
-        var trade: CityTrade? = nil, winter: CityTrip? = nil, helmet: SIMD3<Float>? = nil
+        var identity: UInt64? = nil, trade: CityTrade? = nil, winter: CityTrip? = nil, helmet: SIMD3<Float>? = nil
         /// What sets this person's day, and the lot that shares people out between shifts.
         var day = Day.work, roll: Float = 0, shifts: [CityHours.Shift] = []
         /// The front door, and the walk from there to work.
@@ -21,7 +21,7 @@ final class CityCrowd {
     }
     private enum Day { case work, leisure, school, play(schooled: Bool), with(Int, schooled: Bool) }
     private enum Phase { case home, going, working, leaving }
-    struct Draw { var avatar: CityAvatar; var lod: Int; var first: Int; var count: Int; var wear: CityGarment? = nil; var palette: MTLBuffer? = nil }
+    struct Draw { var avatar: CityAvatar; var lod: Int; var first: Int; var count: Int; var wear: CityGarment? = nil; var bareArms = false; var palette: MTLBuffer? = nil }
     private struct Worn: Hashable { var what: ObjectIdentifier, raised: Bool }
     struct State { var pos: SIMD3<Float>; var yaw: Float; var clip: String; var time: Float; var travelled: Float; var act: CityAct? = nil; var inside = false; var ox: (SIMD3<Float>, Float)? = nil; var tractor: Float? = nil }
 
@@ -32,6 +32,7 @@ final class CityCrowd {
     /// How hard it rains as the town feels it (0 dry … 1 downpour), trailing the sky a little so that nobody comes or goes in a crowd.
     private var rain: Float = -1, umbrellaKind: CityUmbrella?
     private(set) var outside = 0, sheltered = 0
+    var coarse = false      // dev tool: without the close-up detail
     private var era = 0, today = 197.0, latitude = 0.0, hot = false, sun = CityHours.Sun(rise: 0, set: 0), hour: Float = 12, stamp = -Double.infinity, waited: Float = 0, rate: Float = 16, fields: [CityFieldCrew] = [], crews: [Int] = []
     /// What they hold, wear and herd this frame, by model.
     private(set) var items: [BattleScene.Item] = []
@@ -304,6 +305,36 @@ final class CityCrowd {
         var crop: String?; if case .field(let i, _) = p.role { crop = fields[i].crop } else if t == .farmer { crop = layout.grown.first }
         let rest = s.clip == "Sit" ? "resting" : s.clip == "Talk" ? "talking with friends" : "taking a break"; return (t.title(era: era, crop: crop), s.act.map { $0.doing.isEmpty ? rest : $0.doing } ?? rest)
     }
+    /// Everything known about someone, for the story of their life.
+    func someone(_ i: Int, time: Float) -> CitySomeone? {
+        guard people.indices.contains(i) else { return nil }; let p = people[i], scan = cast[p.avatar], tall = CityAvatarStore.shared.ready(scan)?.height ?? (p.child ? 1.35 : 1.75)
+        func key(_ q: Person) -> UInt64 { var h: UInt64 = layout.seed ^ 0xcbf2_9ce4_8422_2325; for b in (cast[q.avatar] + "\(q.seed.bitPattern)").utf8 { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3 }; return q.identity ?? h }
+        func growth(_ q: Person) -> Float { min(1, max(0, (q.scale - 0.68) / 0.30)) }
+        func female(_ q: Person) -> Bool { cast[q.avatar].contains("Female") }
+        var w = CitySomeone(key: key(p), female: female(p), child: p.child, elder: CityAvatar.look[scan]?.tags.contains("o") ?? false, era: era, height: tall * p.scale, growth: growth(p), trade: p.child ? nil : p.trade, title: about(i, time: time)?.title ?? "")
+        switch p.day { case .with(let q, let s): w.parent = key(people[q]); w.parentFemale = female(people[q]); w.parentTrade = people[q].trade; w.schooled = s; case .school: w.schooled = true; case .play(let s): w.schooled = s; default: break }
+        if !p.child { w.children = people.filter { if case .with(let q, _) = $0.day { return q == i }; return false }.map { .init(key: key($0), female: female($0), growth: growth($0)) } }
+        w.umbrella = p.umbrella != nil && umbrellaKind != nil; if case .round = p.role {} else if p.way.count > 1 { w.walk = p.total / cityMetre }
+        func clock(_ h: Float) -> String { let m = (Int((h * 4).rounded()) * 15 + 1440 * 2) % 1440; return String(format: "%d:%02d", m / 60, m % 60) }
+        if let t = p.trade { w.hours = CityHours.work(t, era: era, sun, roll: p.roll).map { clock($0.from) + "–" + clock($0.to) }.joined(separator: " and ") }
+        let grown = people.filter { !$0.child && $0.trade != nil }; var r = SplitMix64(seed: w.key ^ 0x41); if !grown.isEmpty { w.around = (0..<4).map { _ in grown[min(grown.count - 1, Int(r.nextFloat() * Float(grown.count)))].trade! } }
+        return w
+    }
+    func scan(_ i: Int) -> String { people.indices.contains(i) ? cast[people[i].avatar] : "" }
+    /// In words: where someone is.
+    func whereabouts(_ i: Int, time: Float) -> String {
+        guard people.indices.contains(i) else { return "" }; let p = people[i], s = state(i, time); if p.phase == .home { return "at home" }; if p.phase == .going || p.phase == .leaving { return "on the way" }; if s.inside { return "indoors" }
+        if case .field = p.role, !p.onRound { return "in the fields" }; if case .row = p.role { return "at work" }; if case .post = p.role { return "at work" }; return "in the street"
+    }
+    /// After the city was rebuilt: finds the place in this crowd that suits someone from the last one best, and puts them there as they were.
+    func takeIn(_ old: CityCrowd, _ j: Int, at: SIMD3<Float>, time: Float, key: UInt64, grown: Bool = false) -> Int? {
+        guard old.people.indices.contains(j) else { return nil }; let p = old.people[j], scan = old.cast[p.avatar], child = p.child && !grown; var best: (Int, Float)?
+        for (i, q) in people.enumerated() where q.child == child { var c = simd_distance(state(i, time).pos, at); if q.seed == p.seed, q.trade == p.trade { c -= 100 }; if q.trade != p.trade { c += 50 }; if cast[q.avatar].contains("Female") != scan.contains("Female") { c += 1000 }; if case .beside = q.role { c += 30 }; if c < best?.1 ?? .infinity { best = (i, c) } }
+        guard let i = best?.0, cast[people[i].avatar].contains("Female") == scan.contains("Female") else { return nil }
+        people[i].identity = key; if grown { return i }
+        if let a = cast.firstIndex(of: scan), old.era == era { people[i].avatar = a; people[i].skin = p.skin; people[i].hair = p.hair; people[i].cloth = p.cloth; people[i].cloth2 = p.cloth2; people[i].look = p.look; people[i].scale = p.scale; people[i].umbrella = p.umbrella }
+        return i
+    }
     /// Dev tool: the first person at a trade, or whose activity mentions `what`.
     func find(_ what: String, time: Float, skip: Int = 0) -> Int? { people.indices.filter { !people[$0].child && isOut($0) && !state($0, time).inside && ("\(people[$0].trade!)" == what || (about($0, time: time)?.doing.contains(what) ?? false)) }.dropFirst(skip).first }
     /// Dev tool: lives through a whole day at `speed` times the clock and counts jumps, wet feet, walks through walls and who is out when.
@@ -328,29 +359,34 @@ final class CityCrowd {
         var best: Int?, d = reach; for i in people.indices where isOut(i) { let v = state(i, time); if v.inside { continue }; let q = v.pos + SIMD3(0, 0.022, 0), k = simd_distance(q, p); if k < d { d = k; best = i } }; return best
     }
     /// Person closest to a view ray (for zooming onto someone).
-    func pick(origin: SIMD3<Float>, dir: SIMD3<Float>, time: Float, slack: Float) -> (Int, SIMD3<Float>)? {
+    func pick(origin: SIMD3<Float>, dir: SIMD3<Float>, time: Float, slack: Float, seen: (SIMD3<Float>) -> Bool = { _ in true }) -> (Int, SIMD3<Float>)? {
         var best: (Int, SIMD3<Float>)?, score: Float = 1
-        for i in people.indices where isOut(i) { let v = state(i, time); if v.inside { continue }; let q = v.pos + SIMD3(0, 0.024, 0), t = simd_dot(q - origin, dir); if t <= 0 { continue }; let off = simd_distance(q, origin + dir * t) / (0.014 + t * slack); if off < score { score = off; best = (i, q) } }
+        for i in people.indices where isOut(i) { let v = state(i, time); if v.inside { continue }; let q = v.pos + SIMD3(0, 0.024, 0), t = simd_dot(q - origin, dir); if t <= 0 { continue }; let off = simd_distance(q, origin + dir * t) / (0.014 + t * slack); if off < score, seen(q) { score = off; best = (i, q) } }
         return best
     }
     func head(_ i: Int, time: Float) -> (SIMD3<Float>, Float)? { guard people.indices.contains(i) else { return nil }; let s = state(i, time), h: Float = (["Sit": 1.12, "Tap": 1.12, "Craft": 1.12, "Drive": 1.22, "Grind": 0.95, "Dig": 1.30, "Reap": 1.05, "Gather": 1.05, "Hoe": 1.45][s.clip] ?? 1.58) * (people[i].child ? 0.80 : 1); return (s.pos + SIMD3(0, h * people[i].scale * cityMetre, 0), s.yaw) }
 
     /// Fills `out` with this frame's visible people, grouped by avatar and detail level.
-    func collect(time: Float, eye: SIMD3<Float>, planes: [SIMD4<Float>], materials: CityMaterials, wait: Bool, sharpness: Float, keep: Int? = nil, into out: inout [CityPersonInstance], held: inout [BattleItemInstance]) -> [Draw] {
+    func collect(time: Float, eye: SIMD3<Float>, planes: [SIMD4<Float>], materials: CityMaterials, wait: Bool, sharpness: Float, keep: Int? = nil, focus: Int? = nil, into out: inout [CityPersonInstance], held: inout [BattleItemInstance]) -> [Draw] {
         out.removeAll(keepingCapacity: true); held.removeAll(keepingCapacity: true); items = []; outside = 0; sheltered = 0; if people.isEmpty { return [] }; let avatars = cast.map { CityAvatarStore.shared.avatar($0, materials: materials, wait: wait) }
-        var groups: [[CityPersonInstance]] = Array(repeating: [], count: cast.count * 6), dressed: [Worn: (CityAvatar, CityGarment, [[CityPersonInstance]], MTLBuffer?)] = [:]
+        var groups: [[CityPersonInstance]] = Array(repeating: [], count: cast.count * 10), dressed: [Worn: (CityAvatar, CityGarment, [[CityPersonInstance]], MTLBuffer?)] = [:]
         var things: [[BattleItemInstance]] = Array(repeating: [], count: CityTool.allCases.count); func put(_ t: CityTool, _ m: simd_float4x4, _ c: SIMD3<Float>) { things[t.rawValue].append(BattleItemInstance(m: m, color: SIMD4(c, 1), misc: .zero)) }
         func seen(_ c: SIMD3<Float>, _ r: Float, _ far: Float) -> Bool { simd_distance(c, eye) * sharpness < far && !planes.contains { simd_dot($0, SIMD4(c, 1)) < -r } }
         herds(time, seen, put)
+        // The eight people nearest the camera get the full detail.
+        var near: [(Float, Int)] = []; if !coarse { for (i, p) in people.enumerated() where isOut(i) && p.look?.wear.wrapOnly != true { let v = state(i, time); if v.inside { continue }; let c = v.pos + SIMD3(0, 0.022, 0), d = simd_distance(c, eye) * sharpness; if d < 0.28, !planes.contains(where: { simd_dot($0, SIMD4(c, 1)) < -0.045 }) { near.append((d, i)) } } }
+        let fine = Set(near.sorted { $0.0 < $1.0 }.prefix(8).map(\.1))
         for (i, p) in people.enumerated() {
             if case .field = p.role, p.phase != .working, !p.onRound { parked(role(p, time), i, seen, put) }
             guard isOut(i) || i == keep else { continue }; let s0 = state(i, time); if s0.inside && i != keep { continue }; outside += 1; let raised = p.umbrella != nil && rain > 0.06 + 0.24 * p.seed / 60; if raised { sheltered += 1 }
             guard let a = avatars[p.avatar] else { continue }; var s = s0; if let pose { s.clip = pose }; let c = s.pos + SIMD3(0, 0.022, 0)
             if let o = s.ox, seen(o.0, 0.09, 14) { animal(.cattle, at: o.0, yaw: o.1, coat: CityBeast.cattle.build.coats[i % 5], graze: 0.12, walked: s.travelled, scale: 1, put) }
             if planes.contains(where: { simd_dot($0, SIMD4(c, 1)) < (s.tractor == nil ? -0.045 : -0.10) }) { continue }
-            let d = simd_distance(c, eye) * sharpness; if d > 11 { continue }; let lod = d < 0.42 ? 0 : d < 1.5 ? 1 : 2
+            let d = simd_distance(c, eye) * sharpness; if d > 11 { continue }; var lod = d < 0.42 ? 0 : d < 1.5 ? 1 : 2
             guard let clip = a.clips[s.clip] ?? a.clips["Idle"] else { continue }
             var worn: CityGarment?; if var l = p.look { if pose == "Sit", !l.wear.shells.isEmpty { l.wear.seated = true }; guard let g = a.garment(l.wear, wait: wait) else { continue }; worn = g }
+            // The few who stand right before the camera are drawn with sixteen times the detail as soon as it is ready.
+            if !coarse, fine.contains(i) || ((i == keep || i == focus) && d < 0.30), p.look?.wear.wrapOnly != true, a.closeUp(bareArms: p.look?.bareArms == true, wait: wait) != nil, worn == nil || a.closeUp(worn!, p.look!.wear, wait: wait) { lod = 3 }
             let k = p.scale * cityMetre; var u: Float
             if s.clip.hasPrefix("Walk") || s.clip == "Run" { u = s.travelled / max(clip.stride * k, 0.001) + p.seed } else { u = s.time / max(clip.seconds, 0.1) }; u -= floorf(u)
             let f = u * Float(clip.frames), i0 = min(Int(f), clip.frames - 1), i1 = (i0 + 1) % clip.frames, cs = cosf(s.yaw) * k, sn = sinf(s.yaw) * k
@@ -363,20 +399,20 @@ final class CityCrowd {
                 if let y = s.tractor { let g = cityMetre, x = cosf(s.yaw) * g, z = sinf(s.yaw) * g; put(.tractor, simd_float4x4(columns: (SIMD4(x, 0, -z, 0), SIMD4(0, g, 0, 0), SIMD4(z, 0, x, 0), SIMD4(s.pos.x, y, s.pos.z, 1))), s.act?.color ?? rgb(0.3, 0.03, 0.02)) }
                 if let c = p.helmet, let h = a.headFrame(i0f, i1f, part) { put(.hardHat, m * h, c) }
             }
-            let slot = p.avatar * 6 + (hold == nil ? 0 : 3) + lod
+            let slot = p.avatar * 10 + (hold == nil ? 0 : 5) + lod + (lod == 3 && p.look?.bareArms == true ? 1 : 0)
             var it = CityPersonInstance(model: m, skin: p.skin, hair: p.hair, cloth: p.cloth, cloth2: p.cloth2, anim: SIMD4(Float(clip.start + i0), Float(clip.start + i1), f - Float(i0), a.clothLuminance))
             if let g = worn, let l = p.look {
                 it.cover = g.cover; if a.capped, g.cover.z > 1, g.cover.x > 0 { it.cover.z = 0.01 }; if l.tight { it.legs = g.legs }; if !l.wear.shells.isEmpty { it.cloth = SIMD4(l.sleeve, 0.95 + (l.bareArms ? 2 : 0) + (l.bareLegs ? 4 : 0)); it.cloth2 = SIMD4(l.legs, l.wear.wrapOnly ? 0.0 : (l.split == nil ? g.cover.x + 0.12 : g.knee)) }
                 groups[slot].append(it)
                 it.cloth = l.main; it.cloth2 = l.second; it.skin = l.trim; it.hair = l.top; it.cover = .zero; it.legs = .zero
-                dressed[Worn(what: ObjectIdentifier(g), raised: hold != nil), default: (a, g, [[], [], []], hold?.palette)].2[lod].append(it)
+                dressed[Worn(what: ObjectIdentifier(g), raised: hold != nil), default: (a, g, [[], [], [], []], hold?.palette)].2[lod].append(it)
             } else { groups[slot].append(it); it.cover = .zero; it.legs = .zero }
             if let h = hold, let c = p.umbrella, let k = umbrellaKind {
                 (it.cloth, it.cloth2, it.skin, it.hair) = (c[0], c[1], c[2], c[3]); let g = h.meshes[k.rawValue]
-                dressed[Worn(what: ObjectIdentifier(g), raised: true), default: (a, g, [[], [], []], h.palette)].2[lod].append(it)
+                dressed[Worn(what: ObjectIdentifier(g), raised: true), default: (a, g, [[], [], [], []], h.palette)].2[lod].append(it)
             }
         }
-        var draws: [Draw] = []; for (g, list) in groups.enumerated() where !list.isEmpty { let a = avatars[g / 6]!; draws.append(Draw(avatar: a, lod: g % 3, first: out.count, count: list.count, palette: g % 6 >= 3 ? a.umbrellas(wait: false)?.palette : nil)); out += list }
+        var draws: [Draw] = []; for (g, list) in groups.enumerated() where !list.isEmpty { let a = avatars[g / 10]!; draws.append(Draw(avatar: a, lod: min(3, g % 5), first: out.count, count: list.count, bareArms: g % 5 == 4, palette: g % 10 >= 5 ? a.umbrellas(wait: false)?.palette : nil)); out += list }
         for (k, list) in things.enumerated() where !list.isEmpty { items.append(.init(mesh: k, first: held.count, count: list.count, small: CityTool(rawValue: k)!.small)); held += list }
         for (_, d) in dressed { for (l, list) in d.2.enumerated() where !list.isEmpty { draws.append(Draw(avatar: d.0, lod: l, first: out.count, count: list.count, wear: d.1, palette: d.3)); out += list } }
         return draws

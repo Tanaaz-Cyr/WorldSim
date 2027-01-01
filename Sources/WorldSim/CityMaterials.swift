@@ -111,8 +111,10 @@ final class CityMaterials {
         px.withUnsafeMutableBytes { raw in
             if let ctx = CGContext(data: raw.baseAddress, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4, space: space, bitmapInfo: info) {
                 ctx.interpolationQuality = .high
+                if alpha { ctx.clear(CGRect(x: 0, y: 0, width: size, height: size)) }
                 ctx.draw(img, in: CGRect(x: 0, y: 0, width: size, height: size))
             }
+            if alpha { for i in stride(from: 0, to: raw.count, by: 4) { let a = Int(raw[i + 3]); if a > 0, a < 255 { for k in 0..<3 { raw[i + k] = UInt8(min(255, Int(raw[i + k]) * 255 / a)) } } } }      // back to straight alpha
         }
         return px
     }
