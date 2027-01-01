@@ -6,13 +6,17 @@ import simd
 /// Hand tools have their grip at the origin and their working end up the Y axis; loads sit on the origin.
 enum CityTool: Int, CaseIterable {
     // Hand tools.
-    case hoeStone, hoe, spade, scythe, rake, broom, sickleFlint, sickle, axeStone, axe, pick, hammerStone, hammer, mallet, tongs, workpiece, scraper, plane, handstone, washing, paddle, spear, crook, lantern, rod, rope, stylus, clayTablet, book, clipboard, screen, trowel, brush
+    case hoeStone, hoe, spade, scythe, rake, broom, sickleFlint, sickle, axeStone, axe, pick, hammerStone, hammer, mallet, tongs, workpiece, scraper, plane, handstone, washing, paddle, spear, crook, lantern, rod, rope, stylus, clayTablet, book, clipboard, screen, trowel, brush, arrow, bow, bowString
     // Loads.
     case basket, grainBasket, fishBasket, sack, jar, jarHead, basketHead, crate, parcel, firewood, sheaf, breadTray, hides, pot, wetPot, bucket, seedbag, weaving, leather, cloth, planks, game, bricks, books, flintCore
     // Pushed along.
     case barrow, handTruck, plough, stroller
+    // For feasts and games.
+    case drum, pipe, lute, ball, swing, prayerMat, garland
     // Worn.
     case hardHat, headLamp
+    // Standing about at a feast.
+    case bonfire, maypole, feastTable, stage
     // Machines.
     case tractor
     // Animals: body, neck with head, front leg, hind leg.
@@ -27,7 +31,7 @@ enum CityTool: Int, CaseIterable {
         if cache.isEmpty { cache = allCases.map { let v = $0.build(); return (d.makeBuffer(bytes: v, length: max(64, v.count * 64))!, v.count) } }; return cache
     }
     /// Too small to matter in distant shadows.
-    var small: Bool { rawValue < CityTool.tractor.rawValue || rawValue >= CityTool.henBody.rawValue }
+    var small: Bool { rawValue < CityTool.bonfire.rawValue || rawValue >= CityTool.henBody.rawValue }
 
     private func build() -> [CityVertex] {
         var a = CityArchitect(); a.rng = SplitMix64(seed: UInt64(rawValue) &* 77 &+ 5); a.f.place(x: 0, y: 0, z: 0, yaw: 0); make(&a); CityPropBuilder.finish(&a.f)
@@ -64,6 +68,7 @@ enum CityTool: Int, CaseIterable {
             for _ in 0..<lumps { let g = a.r(0, 6.28), q = R * 0.82 * sqrtf(a.r()); a.f.dome(cosf(g) * q, y + H * 0.84 + R * 0.28 * sqrtf(max(0, 1 - q * q / (R * R))), sinf(g) * q, V(repeating: lump * a.r(0.8, 1.2)), 0, 2.0, 6, 3, Mat.paint, fill * a.r(0.7, 1.35)) }
             if handle > 0 { a.stick((0...8).map { let g = Float($0) / 8 * .pi; return V(0, y + H + sinf(g) * (handle - H), cosf(g) * R) }, 0.011, 0.011, Mat.thatch, rgb(0.30, 0.21, 0.11)) }
         }
+        func jarAt(_ a: inout CityArchitect, _ x: Float, _ z: Float) { a.lathe(x, z, [(0.06, 0), (0.095, 0.08), (0.09, 0.17), (0.045, 0.24), (0.055, 0.28)], 12, Mat.clay, T.clay * 0.9, y: 0.795) }
         func boxLoad(_ w: Float, _ h: Float, _ d: Float, _ mat: Int, _ c: SIMD3<Float>) { a.f.box(-w / 2, w / 2, -h / 2, h / 2, -d / 2, d / 2, mat, c, bottom: true) }
         func cloth3(_ y: Float, _ c: SIMD3<Float>) { for i in 0..<3 { a.f.dome(0, y + Float(i) * 0.055, 0, V(0.20, 0.038, 0.14), 0, .pi, 12, 6, Mat.linen, c * a.r(0.75, 1.15)) } }
         func beast(_ L: Float, _ H: Float, _ w: Float, _ deep: Float, sag: Float = 0.02, hump: Float = 0, humpAt: Float = 0, belly: SIMD3<Float>? = nil, wool: Bool = false, patches: Bool = false, mat: Int = Mat.coat) {
@@ -91,7 +96,7 @@ enum CityTool: Int, CaseIterable {
         switch self {
         case .hoeStone: a.stick([V(0, -0.5, 0), V(0.01, 0.3, 0.012), V(0, 1.10, 0)], 0.019, 0.015, Mat.bark, T.wood); a.stick([V(0, 1.08, -0.02), V(0, 1.12, 0.10), V(0, 1.10, 0.20)], 0.030, 0.012, Mat.paint, rgb(0.40, 0.35, 0.26)); a.f.cylinder(0, 0, 1.05, 1.13, 0.026, 0.026, 7, Mat.linen, rgb(0.26, 0.19, 0.11))      // antler lashed to a pole
         case .hoe: haft(-0.55, 1.12); a.f.box(-0.014, 0.014, 1.09, 1.13, 0, 0.06, Mat.metal, T.iron, bottom: true); a.f.quad(V(-0.085, 1.10, 0.055), V(0.085, 1.10, 0.055), V(0.10, 1.03, 0.24), V(-0.10, 1.03, 0.24), Mat.metal, T.steel * 0.7, hint: V(0, 1, 0)); a.f.quad(V(-0.085, 1.095, 0.055), V(0.085, 1.095, 0.055), V(0.10, 1.025, 0.24), V(-0.10, 1.025, 0.24), Mat.metal, T.steel * 0.5, hint: V(0, -1, 0))
-        case .spade: haft(-0.58, 0.68, 0.018, T.pale); a.f.box(-0.065, 0.065, -0.62, -0.585, -0.016, 0.016, Mat.timber, T.pale, bottom: true); a.f.box(-0.10, 0.10, 0.66, 0.96, -0.006, 0.006, Mat.metal, T.steel * 0.6, bottom: true)
+        case .spade: haft(-0.58, 0.68, 0.018, T.pale); a.f.box(-0.065, 0.065, -0.62, -0.585, -0.016, 0.016, Mat.timber, T.pale, bottom: true); a.f.box(-0.10, 0.10, 0.66, 0.96, -0.006, 0.006, Mat.metal, T.steel * 0.22, bottom: true)
         case .scythe: a.stick([V(0, -0.55, 0), V(0, 0.2, 0.02), V(0, 0.8, -0.01), V(0, 1.24, 0)], 0.018, 0.016, Mat.timber, T.pale, sides: 7); a.f.beam(V(0, -0.42, 0), V(0, -0.42, 0.13), 0.024, Mat.timber, T.wood); a.f.beam(V(0, 0, 0), V(0, 0, 0.12), 0.024, Mat.timber, T.wood)
             var q = V(0.03, 1.24, 0), w: Float = 0.050; for i in 1...7 { let t = Float(i) / 7, p = V(0.03 - 0.80 * t, 1.25 + 0.05 * sinf(t * 3), -0.16 * t * t), k = 0.050 * (1 - t * 0.9); for h in [Float(-1), 1] { a.f.quad(q, p, p + V(0, -k * 0.4, k), q + V(0, -w * 0.4, w), Mat.metal, T.steel, hint: V(0, h, h * 0.4)) }; q = p; w = k }
         case .rake: haft(-0.55, 1.26, 0.016, T.pale); a.f.box(-0.34, 0.34, 1.25, 1.285, -0.018, 0.018, Mat.timber, T.pale, bottom: true); for i in 0..<9 { let x = -0.32 + Float(i) * 0.08; a.f.beam(V(x, 1.27, 0), V(x, 1.32, -0.085), 0.013, Mat.timber, T.wood) }
@@ -110,6 +115,12 @@ enum CityTool: Int, CaseIterable {
         case .handstone: a.f.dome(0, -0.045, 0.01, V(0.17, 0.050, 0.062), 0, .pi, 12, 6, Mat.rock, rgb(0.30, 0.28, 0.25))
         case .washing: for i in 0..<5 { a.f.dome(a.r(-0.13, 0.13), -0.05 + a.r(-0.02, 0.02), a.r(-0.05, 0.05), V(0.11, 0.04, 0.09) * a.r(0.7, 1.2), 0, .pi, 8, 5, Mat.linen, i < 3 ? T.own : rgb(0.45, 0.42, 0.36)) }
         case .paddle: haft(-0.42, 0.80, 0.019, T.pale); a.f.box(-0.06, 0.06, 0.78, 1.06, -0.011, 0.011, Mat.timber, T.wood, bottom: true)
+        case .arrow:      // the string at the origin, the point up the Y axis
+            a.stick([V(0, -0.01, 0), V(0, 0.72, 0)], 0.0055, 0.0050, Mat.timber, T.pale, sides: 5); plate([V(0, 0.71, -0.007), V(0, 0.73, -0.014), V(0, 0.79, 0), V(0, 0.73, 0.014), V(0, 0.71, 0.007)], 0.006, Mat.rock, T.flint * 1.5)
+            for g in [Float(0), 2.09, 4.19] { let o = V(sinf(g), 0, cosf(g)); a.f.quad(V(0, 0.03, 0) + o * 0.004, V(0, 0.16, 0) + o * 0.004, V(0, 0.13, 0) + o * 0.024, V(0, 0.02, 0) + o * 0.022, Mat.linen, rgb(0.50, 0.47, 0.42), hint: V(o.z, 0, -o.x)); a.f.quad(V(0, 0.03, 0) + o * 0.004, V(0, 0.16, 0) + o * 0.004, V(0, 0.13, 0) + o * 0.024, V(0, 0.02, 0) + o * 0.022, Mat.linen, rgb(0.50, 0.47, 0.42), hint: V(-o.z, 0, o.x)) }
+        case .bow:
+            let q: [V] = (0...12).map { let t = Float($0) / 6 - 1; return V(0, t * 0.74, 0.01 - 0.23 * t * t) }; for i in 0..<12 { let w: Float = 0.015 - 0.008 * abs(Float(i) - 5.5) / 6; a.stick([q[i], q[i + 1]], w, w, Mat.timber, T.wood * 1.15, sides: 6) }; a.f.cylinder(0, 0.01, -0.07, 0.07, 0.019, 0.019, 8, Mat.linen, rgb(0.20, 0.12, 0.07))
+        case .bowString: a.f.cylinder(0, 0, 0, 1, 0.0032, 0.0032, 4, Mat.linen, rgb(0.50, 0.45, 0.34))
         case .spear: a.stick([V(0, -0.95, 0), V(0.005, 0.2, 0.004), V(0, 1.10, 0)], 0.016, 0.013, Mat.bark, T.wood, sides: 6); plate([V(0, 1.08, -0.018), V(0, 1.16, -0.032), V(0, 1.34, 0), V(0, 1.16, 0.032), V(0, 1.08, 0.018)], 0.014, Mat.rock, T.flint * 1.5); a.f.cylinder(0, 0, 1.03, 1.12, 0.021, 0.021, 6, Mat.linen, rgb(0.27, 0.19, 0.12))
         case .crook: a.stick([V(0, -1.08, 0), V(0.008, -0.2, 0.004), V(0, 0.52, 0), V(0, 0.64, 0.02), V(0, 0.71, 0.08), V(0, 0.70, 0.15), V(0, 0.63, 0.18)], 0.016, 0.011, Mat.bark, T.wood, sides: 7)
         case .lantern: a.stick([V(0, -1.08, 0), V(0, 0.80, 0), V(0, 0.84, 0.06), V(0, 0.82, 0.16)], 0.016, 0.012, Mat.timber, T.dark, sides: 6); a.f.cylinder(0, 0.16, 0.56, 0.58, 0.055, 0.06, 6, Mat.metal, T.iron); a.f.cylinder(0, 0.16, 0.58, 0.72, 0.045, 0.045, 6, Mat.emissive, rgb(1, 0.50, 0.14), e: 6); a.f.cylinder(0, 0.16, 0.72, 0.80, 0.07, 0.01, 6, Mat.metal, T.iron)
@@ -123,6 +134,26 @@ enum CityTool: Int, CaseIterable {
         case .trowel: haft(-0.06, 0.06, 0.013, T.pale); plate([V(0, 0.09, -0.05), V(0, 0.27, 0), V(0, 0.09, 0.05)], 0.004, Mat.metal, T.steel)
         case .brush: haft(-0.10, 0.09, 0.011, T.pale); a.f.box(-0.035, 0.035, 0.09, 0.16, -0.010, 0.010, Mat.linen, T.own, bottom: true)
 
+        case .drum: let w = T.pale; a.lathe(0, 0, [(0.155, -0.42), (0.17, -0.36), (0.205, -0.20), (0.19, -0.02), (0.185, 0)], 20, Mat.timber, w); a.f.cylinder(0, 0, -0.004, 0.004, 0.186, 0.186, 20, Mat.linen, rgb(0.55, 0.47, 0.35)); for k in 0..<9 { let g = Float(k) / 9 * 6.283, h = g + 0.35; a.f.beam(V(cosf(g) * 0.19, 0, sinf(g) * 0.19), V(cosf(h) * 0.20, -0.22, sinf(h) * 0.20), 0.008, Mat.linen, rgb(0.40, 0.33, 0.22)); a.f.beam(V(cosf(h) * 0.20, -0.22, sinf(h) * 0.20), V(cosf(h) * 0.17, -0.38, sinf(h) * 0.17), 0.008, Mat.linen, rgb(0.40, 0.33, 0.22)) }; for s in [Float(-1), 1] { a.stick([V(s * 0.17, -0.05, -0.05), V(s * 0.20, 0.20, -0.22), V(s * 0.14, 0.42, -0.30)], 0.012, 0.012, Mat.linen, T.dark, sides: 4) }
+        case .pipe: a.stick([V(0, 0, 0), V(0, -0.14, 0.13), V(0, -0.30, 0.27)], 0.012, 0.017, Mat.timber, T.pale, sides: 8); a.f.dome(0, -0.31, 0.28, V(0.030, 0.030, 0.030), 0, .pi, 10, 6, Mat.timber, T.dark)
+        case .lute: a.f.dome(0, 0, 0, V(0.17, 0.15, 0.07), 0, .pi, 18, 10, Mat.timber, rgb(0.33, 0.17, 0.06)); a.f.cylinder(0, 0, -0.001, 0.001, 0.001, 0.001, 4, Mat.timber, T.dark); let d = simd_normalize(V(0.9, 0.34, 0.03)); a.f.beam(d * 0.14 + V(0, 0, 0.045), d * 0.66 + V(0, 0, 0.02), 0.035, Mat.timber, T.dark); a.f.beam(d * 0.66 + V(0, 0, 0.02), d * 0.78 + V(0, 0, -0.03), 0.045, Mat.timber, T.wood); for k in -1...1 { let o = V(-d.y, d.x, 0) * Float(k) * 0.010 + V(0, 0, 0.078); a.f.beam(o - d * 0.09, o + d * 0.62 - V(0, 0, 0.03), 0.003, Mat.metal, T.steel) }
+        case .ball: a.f.dome(0, 0, 0, V(repeating: 0.11), 0, .pi, 18, 12, Mat.paint, T.own)
+        case .swing: for s in [Float(-1), 1] { a.f.beam(V(s * 0.24, 0, 0), V(s * 0.24, -1.87, 0), 0.016, Mat.linen, rgb(0.24, 0.19, 0.12)) }; a.f.box(-0.28, 0.28, -1.89, -1.85, -0.11, 0.13, Mat.planks, T.wood, bottom: true)
+        case .prayerMat: a.f.box(-0.36, 0.36, 0, 0.018, -0.55, 0.62, Mat.linen, T.own); for s in [Float(-1), 1] { a.f.box(s * 0.30 - 0.02, s * 0.30 + 0.02, 0.018, 0.020, -0.48, 0.55, Mat.linen, rgb(0.50, 0.42, 0.28)) }; for z in [Float(-0.48), 0.53] { a.f.box(-0.32, 0.32, 0.018, 0.020, z, z + 0.04, Mat.linen, rgb(0.50, 0.42, 0.28)) }
+        case .garland: for k in 0..<16 { let g = Float(k) / 16 * 6.283; a.f.dome(cosf(g) * 0.098, 0.165 + 0.012 * cosf(g * 3), sinf(g) * 0.108 + 0.01, V(repeating: 0.021), 0, .pi, 7, 5, Mat.paint, k % 3 == 0 ? rgb(0.62, 0.58, 0.50) : k % 3 == 1 ? rgb(0.60, 0.14, 0.16) : rgb(0.12, 0.24, 0.07)) }
+        case .bonfire:
+            for k in 0..<12 { let g = Float(k) / 12 * 6.283; a.stone(cosf(g) * 1.15, 0, sinf(g) * 1.15, 0.24) }; for k in 0..<9 { let g = Float(k) / 9 * 6.283; a.stick([V(cosf(g) * 0.95, 0.03, sinf(g) * 0.95), V(cosf(g) * 0.10, 1.35, sinf(g) * 0.10)], 0.075, 0.05, Mat.bark, T.dark * 0.6) }
+            for k in 0..<11 { let g = Float(k) * 2.4, q = Float(k) * 0.055, h = 1.9 - Float(k) * 0.11; a.lathe(cosf(g) * q, sinf(g) * q, [(0.22, 0), (0.30, h * 0.16), (0.20, h * 0.45), (0.08, h * 0.78), (0, h)], 9, Mat.emissive, k % 3 == 0 ? rgb(1, 0.62, 0.18) : rgb(1, 0.34, 0.07), y: 0.15, e: 5) }
+        case .maypole:
+            a.f.cylinder(0, 0, -0.3, 6.2, 0.10, 0.07, 14, Mat.timber, T.pale); for k in 0..<22 { let g = Float(k) * 0.9, y = 0.3 + Float(k) * 0.26; a.f.beam(V(cosf(g) * 0.1, y, sinf(g) * 0.1), V(cosf(g + 0.9) * 0.1, y + 0.26, sinf(g + 0.9) * 0.1), 0.05, Mat.linen, k % 2 == 0 ? rgb(0.50, 0.07, 0.06) : rgb(0.60, 0.58, 0.52)) }
+            for k in 0..<20 { let g = Float(k) / 20 * 6.283; a.f.dome(cosf(g) * 0.52, 5.6, sinf(g) * 0.52, V(repeating: 0.10), 0, .pi, 8, 6, Mat.paint, k % 3 == 0 ? rgb(0.60, 0.50, 0.08) : rgb(0.10, 0.24, 0.07)) }
+            let c = [rgb(0.50, 0.07, 0.06), rgb(0.60, 0.58, 0.52), rgb(0.08, 0.18, 0.42), rgb(0.58, 0.42, 0.05)]; for k in 0..<16 { let g = Float(k) / 16 * 6.283, u = V(cosf(g), 0, sinf(g)), s = V(-u.z, 0, u.x) * 0.045; var p = u * 0.1 + V(0, 6.0, 0); for j in 1...6 { let t = Float(j) / 6, q = u * (0.1 + 3.3 * t) + V(0, 6.0 - 4.7 * t - 0.8 * sinf(t * .pi), 0); a.f.quad(p - s, p + s, q + s, q - s, Mat.linen, c[k % 4], hint: V(0, 1, 0)); a.f.quad(p - s, p + s, q + s, q - s, Mat.linen, c[k % 4], hint: V(0, -1, 0)); p = q } }
+        case .feastTable:
+            for x in [Float(-1.0), 1.0] { for z in [Float(-0.25), 0.25] { a.f.beam(V(x, 0, z * 1.3), V(x, 0.74, -z * 0.6), 0.06, Mat.timber, T.wood) } }; a.f.box(-1.3, 1.3, 0.74, 0.79, -0.40, 0.40, Mat.planks, T.pale, bottom: true); a.f.box(-1.05, 1.05, 0.79, 0.795, -0.41, 0.41, Mat.linen, rgb(0.52, 0.48, 0.40))
+            for k in 0..<9 { let x = -1.15 + Float(k) * 0.28, z: Float = k % 2 == 0 ? 0.14 : -0.16; if k % 3 == 0 { jarAt(&a, x, z) } else { a.lathe(x, z, [(0.05, 0), (0.12, 0.04), (0.13, 0.08), (0.10, 0.06)], 12, Mat.clay, T.clay, y: 0.795); let c = k % 3 == 1 ? rgb(0.48, 0.07, 0.04) : rgb(0.40, 0.25, 0.09); for j in 0..<5 { let g = Float(j) * 1.26; a.f.dome(x + cosf(g) * 0.06, 0.865, z + sinf(g) * 0.06, V(0.045, 0.04, 0.045), 0, .pi, 8, 5, Mat.paint, c) } } }
+        case .stage:
+            a.f.box(-3.2, 3.2, 0, 0.62, -1.6, 1.6, Mat.planks, rgb(0.06, 0.055, 0.05)); for x in [Float(-3.1), 3.1] { for z in [Float(-1.5)] { a.f.cylinder(x, z, 0, 4.4, 0.07, 0.07, 8, Mat.metal, T.steel) } }; a.f.beam(V(-3.1, 4.35, -1.5), V(3.1, 4.35, -1.5), 0.14, Mat.metal, T.steel)
+            for k in 0..<7 { let x = -2.7 + Float(k) * 0.9, c = [rgb(1, 0.25, 0.2), rgb(0.3, 0.5, 1), rgb(1, 0.75, 0.3)][k % 3]; a.f.cylinder(x, -1.4, 4.0, 4.28, 0.13, 0.09, 12, Mat.metal, T.dark); a.f.cylinder(x, -1.4, 3.98, 4.0, 0.12, 0.12, 12, Mat.emissive, c, e: 7) }; for s in [Float(-1), 1] { a.f.box(s * 2.75 - 0.35, s * 2.75 + 0.35, 0.62, 2.1, -0.6, 0.1, Mat.paint, rgb(0.03, 0.03, 0.032)); for y in [Float(1.0), 1.6] { a.f.dome(s * 2.75, y, 0.1, V(0.22, 0.22, 0.03), 0, .pi, 16, 6, Mat.paint, rgb(0.09, 0.09, 0.10)) } }
         case .basket: woven(0, 0.17, 0.20, rgb(0.24, 0.045, 0.045), handle: 0.40)
         case .grainBasket: woven(-0.14, 0.23, 0.24, rgb(0.50, 0.36, 0.12), lumps: 40, lump: 0.022)
         case .fishBasket: woven(-0.14, 0.23, 0.18, rgb(0.20, 0.22, 0.24), lumps: 0); for i in 0..<9 { let g = a.r(0, 6.28), c = V(a.r(-0.10, 0.10), 0.06 + Float(i) * 0.006, a.r(-0.10, 0.10)), d = V(cosf(g), 0.05, sinf(g)); a.stick([c - d * 0.13, c - d * 0.05, c + d * 0.06, c + d * 0.12], 0.010, 0.026, Mat.metal, rgb(0.30, 0.34, 0.37), sides: 6) }

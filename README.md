@@ -69,8 +69,14 @@ over territory, resources and ambition.
   diurnal heating are all derived from the same clock. As the planet turns into night at a
   location, it darkens, city lights appear, land cools, and its weather label switches to moon
   icons while clouds, rain and temperature adjust. At Day/s a complete day/night cycle sweeps
-  past every second; at 1 yr/s the sun keeps sweeping once around the globe per second while the
-  axial tilt swings through a full year of seasons every second.
+  past every second; above two days a second the days run together into steady daylight of the
+  day's mean strength, while the axial tilt swings through the seasons at the speed chosen.
+- **One clock for everything** — `SimClock.swift` holds the world's time, and the globe, the cities and
+  the battles all read it. At any speed clouds, rain, waves, leaves, smoke, traffic, people, building
+  work and crops move by exactly the time that has passed, and when the world is paused they stand
+  still. Above 120× the city is shown like a long exposure: whoever walks becomes a blur and clouds
+  streak along the wind, while a person who is followed stays in view. A battle is fought at the
+  speed of the game up to 16×. `WorldSim --time-check` measures every speed against the time asked for.
 - **Atmosphere editor** — CO₂, CH₄ and water vapour have log-scaled sliders. Nitrogen is solved as
   the balance to 100 %, with O₂ and Ar held at Earth-like levels. The panel shows the full
   composition bar, radiative forcing (W/m²), equilibrium temperature and pressure.
@@ -384,6 +390,33 @@ over territory, resources and ambition.
   do whatever they are told, in matters of the city and of their own life (marry, have more children), and remember it in
   later talks. Orders live in the conversation; they do not change the simulation. AI must be switched on in the AI tab; each message is one request.
   Time stands still during the visit, and the last 120 lines are saved with the world.
+- **Religion** (`CityFaith.swift`, `CityFaithUI.swift`) — every people believes something, in one of four forms: pagan without
+  idols (spirits of nature), pagan with idols, many gods, or one God. Religions have invented names and teachings, are
+  carried along to new cities, spread to neighbours, fade, and give rise to new ones; older forms suit early ages, later ones
+  the rest. **Introduce a new religion** in the city window founds one: choose the form, for one God the kind of house (church,
+  mosque or temple), a name, any of 14 teachings, and ideas in your own words. Then choose its saint. The
+  pencil beside a religion changes what its followers everywhere are taught. Some teachings show in the streets: a day of
+  rest, daily prayer, dancing as worship, more feast days, big weddings. Leaders know the religions of their city when you
+  talk to them. Religions are saved with the world; they do not affect how a city performs.
+- **Saints and followers** (`CitySaint.swift`, `CityFaithRecord.swift`) — a new religion is carried by one person, chosen from eight
+  people of the city; honesty, cooperation, courage, intelligence and creativity decide how well people listen. It starts with a
+  handful of followers. The saint preaches in the square twice a day, goes on to other cities after some years (farther in later
+  ages), grows old and dies; believers then carry the faith to neighbouring cities. Between 40% and 88% of a city could ever be won,
+  so some always refuse. Every city keeps a yearly count of its people and the share of each religion from its founding on
+  (worlds saved before this start counting when loaded); **Followers since …** shows it as charts and as a table.
+- **Idols** (`CityClay.swift`, `CityIdols.swift`) — where people follow idols or many gods, figures in the manner of Hindu gods stand in
+  temples, at wayside shrines, under trees, by doors and as great statues: painted, stone or bronze by age, with people praying at
+  them. Eight sculptures are baked into `Resources/City/idols.bin` by `WorldSim --idols`.
+- **On the ground** (`CityFloat.swift`) — huts, woodpiles, baskets and other things outside follow the slope they stand on;
+  `--city-shot … float=N` lists pieces with nothing under them.
+- **Places of worship** (`CityTemples.swift`) — every religion with at least a twentieth of a city builds a house for it, with a building
+  site and crew first. Each form is built as its age would: stone circles and groves, totem rings and idol shrines, step
+  pyramids, columned temples and pagodas, basilicas, Gothic and modern churches, mud-brick, domed and contemporary mosques.
+- **Worship, weddings, feasts and play** (`CityFeasts.swift`, `CityRites.swift`, `CityPlay.swift`) — a calendar drawn from the city's
+  religions, size and season fills the days, and the city window lists what is on today. People walk from home to the
+  service, pray, kneel, bow or raise their hands, and walk back. Weddings have a priest, bride, groom, guests and a ring dance; feasts
+  have a bonfire, a maypole or a concert stage, by age. Children play on swings and with balls in playgrounds and on greens.
+  Bells, calls to prayer, chants, hymns and dance tunes are composed on the spot for each feast, in the instruments of the age (`CityMusic.swift`).
 - **Real cities, not grids or circles** — each city's street web is generated from its own seed,
   founding size and founding era and saved with the city. Its footprint is an organic, lopsided,
   elongated or lobed outline (random low-frequency harmonics with odd terms, no mirror symmetry),
@@ -414,7 +447,12 @@ over territory, resources and ambition.
   human scans (Microsoft Rocketbox, MIT) with motion-captured walking, talking, sitting, running and
   cheering. Skin and hair follow latitude. `CityClothes.swift` measures each scan's body and cuts
   period clothes to it — tunics, gowns, coats, cloaks, aprons, hoods and fifteen kinds of headwear —
-  on the same skeleton, so they move with the wearer. `CityFashion.swift` decides who wears what:
+  on the same skeleton, so they move with the wearer. Under the clothes is a real human body:
+  the CC0 MakeHuman figure, fitted to the scans' two skeletons by `scripts/assets/build_bodies.py`, in four
+  levels of detail (75,000 triangles close by), with its own skin map, hands and bare feet. Its neck is joined
+  to each scan where that scan's neck is thinnest. `scripts/assets/clear_hands.py`, run after
+  `build_workers.py`, keeps hands and elbows out of the body in the working motions.
+  `CityFashion.swift` decides who wears what:
   - **Stone** fur and hide · **Bronze** short wool tunics, tiered dresses · **Iron** checked wool and
     cloaks · **Classical** white tunics, togas and pallas · **Early Medieval** long tunics, veils,
     hoods · **High Medieval** kirtles, wimples, hose, straw hats · **Renaissance** doublets, berets,
@@ -455,18 +493,27 @@ over territory, resources and ambition.
   belongings, their family, and their life so far year by year: birth, lessons or apprenticeship, marriage, children,
   losses, and the wars, conquests and leaders of the city itself. The life is worked out from the person's own seed
   (`CityLife.swift`), so the same person has the same life as long as the app is open; a child out with a parent belongs to that
-  parent's family. As the years pass people age, children grow up and take up work, and everyone dies in the end; then the
+  parent's family. As the years pass people age (`CityAges.swift`): children grow up and take up work, hair turns grey and
+  faces line, and everyone dies in the end at an age usual for their era, with someone new in their place; then the
   camera lets go and the card stays. Close the card, click elsewhere or drag the city to stop following.
-- **People from close by** — the eight people nearest the camera, and whoever is followed, are drawn with sixteen times the
+- **People from close by** — the fourteen people nearest the camera, and whoever is followed, are drawn with sixteen times the
   triangles: 73,000 to 144,000 for body and head, curved between the points of the scan (PN triangles), and period clothes cut anew
-  at centimetre detail, laid on the scanned body, with gathers, creases, turned hems and each layer lying clear of the one
+  at centimetre detail, with gathers, creases, turned hems and each layer lying clear of the one
   beneath (`CityCloseUp.swift`, `CityClothes.swift`). They are made in the background the first time they are needed.
+- **One body under the clothes** — the scans were taken in shirts and trousers, so `CityFlesh.swift` makes the body itself: trunk,
+  limbs, muscles, collarbones, shoulder blades and knees are formed round the scan's own joints, melted into each other and covered
+  with one unbroken skin from the neck to the wrists and the ankles, in pieces of 7.5 mm close by. Bare arms and legs of every age are
+  this body, and clothes are cut to it, so that sleeve and trunk meet on the same shoulder. In warm Stone Age lands men wear a hide
+  round the hips, and women one round the hips and one wound round the chest.
   - **Fields** (`CityFieldCrew`) follow the crop calendar: ploughing with an ox, sowing by hand,
     transplanting rice, hoeing and weeding, reaping with flint or metal sickles, mowing with scythes
     from the High Medieval age, carrying sheaves, raking and gleaning, picking and pruning orchards and
     vines, and tractors from the Electric Age. In winter most field hands fetch wood instead.
   - **Animals**: sheep, goats, cattle, pigs, hens, camels and reindeer by biome, in pens and on pastures
-    with a herder and a dog; deer with hunters stalking them until the High Medieval age.
+    with a herder and a dog; deer until the High Medieval age. Hunters watch
+    a deer from the grass, creep up on it, freeze when it lifts its head, and throw a spear or loose an arrow; a
+    deer that is hit bolts, circles and falls, and is carried back on the shoulder, and one that is missed gets
+    away (`CityHunt.swift`).
   - **Workshops** along the streets suit the age: hide yards with frames, scraping beams and tan pits,
     flint knappers, basket makers, potters with wheel and kiln, looms and dye vats, bakeries, smithies,
     carpenters, masons, cobblers, printers; later building sites, garages, kiosks and server yards.
@@ -479,6 +526,13 @@ over territory, resources and ambition.
     9:00–14:00; bakers and fishers start before dawn; hunters and gatherers are back by early afternoon;
     watchmen take the night; modern shifts follow the US time-use survey. People leave their own door,
     walk to work, walk home when the work is done, and stay indoors until the next day.
+  - How people move at work comes from recordings in the CMU Graphics Lab Motion Capture Database: splitting
+    wood, felling, hoeing, raking, digging, sweeping, mowing, gathering, hauling, sewing and casting a rod.
+    `scripts/assets/mocap.py` reads them; `build_workers.py` puts them on each person's own proportions and
+    solves the hands on to the tool, so the axe lands on the block and the hoe in the soil. Strokes differ
+    within a round, blows gather speed and rebound, and changing from one movement to another is eased.
+    The party dance (`dance.bin`, `build_dance.py`) is a recording too, for adults and children alike. In
+    battle a stroke starts in the hips, and the fallen sink to their knees or are thrown on their backs.
   - Working motions are in `Resources/City/People/*.wsw`, built by `scripts/assets/build_workers.py`; tools,
     loads and animals are modelled in `CityTools.swift`. The day's plan follows from the date and identity,
     so the same person stays the same and people are persistent across
@@ -537,13 +591,20 @@ over territory, resources and ambition.
     activity (activity above ~0.27 builds a hall; above ~0.62 adds high-trade features). A reserved edge
   parcel becomes a railway station with platform, canopy, clock tower, rails and sleepers (with a
   steam or electric train running through) in the industrial age, and a larger town reserves an
-  outlying airfield that opens in the electric age with runway, taxiway, apron, glazed terminal,
-  jet bridges, control tower and hangars. Aircraft no longer circle the city indefinitely:
-  four different planes (different sizes, airline liveries and gates) run staggered schedules of
-  parked-at-gate → taxi out → takeoff roll and climb away, and approach on the extended runway
-  centreline → touchdown → landing roll-out → taxi back to the gate; planes have landing gear,
-  multiple landings and takeoffs overlap in time, and off-stage phases are hidden beyond the
-  airfield rather than orbiting the town.
+  outlying airfield that opens in the electric age, true to size: a runway of over half a
+  kilometre with taxiway, five stands with jet bridges, a glass terminal (a cream hall of the
+  1930s in the first years), control tower, hangars, tanks, lights and a full car park. It lies on
+  dry land on the town's side of the water and clear of the railway. Aircraft keep a timetable:
+  push back, taxi, take off, climb away, approach, land, and taxi in to the gate.
+- **Cars and aircraft** (`CityFleet.swift`, `CityFlights.swift`, `Resources/City/vehicles.bin`) — 49 road vehicles
+  and 23 aircraft, modelled in metres with cut-in windows, lamps, shut lines, turning wheels,
+  propellers and landing gear, each in three grades of detail. Streets show the cars of their
+  time, from the first motor cars by way of fins and microcars to today's hatchbacks, SUVs and
+  supercars and driverless pods, with vans, taxis, police, ambulances, fire engines, buses,
+  coaches and lorries among them. Airports go from biplanes and trimotors by way of propliners
+  and the first jets to wide-bodies, double-deckers, supersonics and blended wings, in the
+  colours of a dozen airlines. Rebuild the models with
+  `python scripts/assets/vehicles/build.py Resources/City/vehicles.bin` (needs numpy).
 - **Countryside follows the terrain** — the land around each city reflects the biome of its cell:
   **grassland** shows open green meadows with soft colour patches, grass tufts, a few lone trees
   and bushes; **temperate forest** is ringed with broadleaf woods mixed with conifers (with
@@ -714,9 +775,9 @@ multiply simulated seconds. **Day/s** toggles 86400× time (one simulated day pe
 **+1h** advances the whole model — clock, sun, clouds, storms, temperature, humidity, surface
 fields and nations — by 3600 simulated seconds in one click, whether playing or paused. Day/s and
 the +1h jump integrate the same equations in substeps of at most five simulated minutes, so the
-result is equivalent to stepping the model second by second. **1 yr/s** is a civilisation
-fast-forward: the calendar and the civilisation simulation advance by a full year per real second
-while the planet runs a smooth weather time-lapse (see *Year speed* below). **+1 mo** and
+result is equivalent to stepping the model second by second. At **1 week/s**, **1 month/s** and
+**1 yr/s** the calendar, the weather and the civilisation all advance at that rate (see *Fast
+speeds* below). **+1 mo** and
 **+1 yr** jump the calendar, the sun, the seasonal tilt, the civilisation layer (population,
 research, expansion, city founding, wars) and the weather fields forward by one month or one
 year in a click, whether playing or paused: the weather fields take a couple of ordinary
@@ -1480,6 +1541,20 @@ building 0.90, dock level 0.80).
 - **Parks** (population ≥ 600), **banks** (era ≥ 2, towns/cities), **civic buildings/town halls**
   (every settlement, scaling with population) and **docks** (settlements beside sea/river; village
   jetty for ≥140 people, town landing, city docks up to level 5 capped by size).
+- **Places that draw people** (`CityVenues.swift`): burial mounds and graveyards, longhouses and
+  concert halls, wells and fountains, monuments, wrestling rings, amphitheatres and stadiums, inns and
+  hotels, baths and pools, libraries, theatres, gardens, clock towers, fire stations, museums, zoos,
+  racecourses, fairgrounds and exhibition halls. Each needs an age and a number of people, costs 260
+  days of its own keep to build and has upkeep `weight × 0.11 · population^0.85 × (1 + 0.015·era)`.
+  Together they give the city an **attraction** of 0–100: more migration towards it, up to +10
+  happiness, up to +6 % city GDP from visitors and a few settlers from the country round about.
+  A city spends at most 8–32 % of its own taxes on them (20 % at the usual culture budget) and no
+  more than three fifths of what its other bills leave; what is left of that share is laid by, and when it
+  covers the price the city builds the one with the best draw for its keep that fits. It lets places wear down while upkeep goes unpaid, and gives up the least useful
+  one when it stays over its means for a year and a half. Before taxation the people build and keep
+  them by their own work, which costs a little output. All of them stand in the 3D city in the
+  style of the age, with building sites, visitors, players and spectators, and the city window lists
+  what each brings and costs.
 - **Construction priority:** paths → water → schools → civic → roads → hospitals → power →
   defences → docks → parks → banks → colleges → universities. A city waits for its construction
   cooldown and only starts a project if the treasury can pay its capital cost.
@@ -2012,19 +2087,14 @@ At Day/s a whole day passes every second, a day/night temperature swing plays ou
 second, and a greenhouse-gas change works through the temperature field in tens of seconds. A
 +1h jump moves the sun 15° and advances each surface cell one hour's worth of heating or cooling.
 
-**Year speed (1 yr/s).** Integrating 365 days of five-minute weather substeps every real second is
-far beyond the CPU, so 1 yr/s runs the calendar and the civilisation layer at the full rate
-(`realDt × 365.2425 days` per real second: population, research, treasury, expansion, city founding,
-wars and captures all advance by years per second, with research points carrying through as many
-projects as they can pay for and spatial updates widened to at most eight chunks per frame) while
-the planet keeps a smooth time-lapse. The sun sweeps once around the globe per real second, the
-axial tilt follows the racing calendar (a full seasonal swing each second), local clocks show
-solar time consistent with that animated sun on the true calendar day, and the weather fields take
-one ordinary five-minute step per frame through the annual-mean climate: the day/night swing and
-the seasonal push are zeroed because they average out at this timescale, while winds, clouds,
-rain, soil moisture and cyclones keep evolving gently and stay finite and stable. Leaving the mode
-simply re-synchronises the sun with the real clock; the temperature field relaxes back to the
-current season within a fraction of a day.
+**Fast speeds (week, month and year per second).** The clock and the civilisation layer advance by
+exactly the time asked for, whatever the speed and however long a frame took. Integrating a year of
+five-minute weather substeps every second is far beyond the CPU, so above Day/s each step takes at
+most two longer weather strides that together cover the whole step; storms are moved in substeps of
+at most a quarter of a day, and the seasons stay in the temperature at every speed. What the globe
+and the region panel show is the weather averaged over the time each picture covers. Above two days
+a second day and night are merged into the daily mean light, which also keeps the globe from
+flickering.
 
 **Cloud and storm motion.** Clouds and rain are advected by the upper-level wind (2.5× the surface
 wind), while heat, humidity and soil moisture mix with the surface flow. This is deliberately
@@ -2212,15 +2282,19 @@ Sources/WorldSim/
   BattleModels.swift           Procedural weapons, armour, engines, vehicles, ships and aircraft
   BattleScene.swift            Turns the battle into animated figures, equipment, smoke and fire for the renderer
   BattleUI.swift               Battle window and Watch the battle button
+  SimClock.swift               The one clock that the globe, the cities and the battles run on
+  TimeTool.swift               Developer tool: checks that every speed keeps time (`--time-check`)
   BattleTool.swift             Developer tool: off-screen battle stills and timings (`--battle-shot`)
   CityScene.swift              City 3D shaders, geometry (buildings, terrain, waterfront, people, vehicles, boats, trains, planes)
   CityCrowd.swift              People of a city: cast, colouring, families, children at play, positions
   CityJobs.swift               Trades of each age, how many follow them, and the workshops they work in
+  CityAges.swift               Births, growing up, ageing and deaths of a city's people
   CityHours.swift              Working, school and rest hours of each trade, from the sun and the age
   CityRounds.swift             Street routes, daily rounds from door to work and back, and field crews
   CityTools.swift              Tools, loads, barrows, tractors and livestock as models
   CityPeople.swift             Scanned people: meshes, motions, textures and their period clothes
   CityClothes.swift            Tailor: cuts garments and hats to each scan's body
+  CityFlesh.swift              The body under the clothes as one smooth surface
   CityCrops.swift              The crops of the fields: planting, seasons and plant models
   CityShore.swift              Natural shoreline: the coast or river read off the world map, with coves and points added
   CityHarbour.swift            Harbours of each age: landings, jetties, wharves, quays, container terminal, and boat traffic

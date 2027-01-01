@@ -1,6 +1,6 @@
 import AppKit
 
-if PortraitStudio.runIfRequested() || CityShot.runIfRequested() || BattleTool.runIfRequested() { exit(0) }
+if CityIdol.runIfRequested() || PortraitStudio.runIfRequested() || CityShot.runIfRequested() || BattleTool.runIfRequested() || TimeTool.runIfRequested() || VenueTool.runIfRequested() { exit(0) }
 
 let application = NSApplication.shared
 let appDelegate = AppDelegate()

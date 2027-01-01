@@ -20,7 +20,8 @@ final class CityWorld {
         var field = false, camps: [SIMD2<Float>] = []
     }
     struct Chunk { var center: SIMD3<Float>; var radius: Float; var start: Int; var count: Int; var low = SIMD3<Float>(repeating: 1e9), high = SIMD3<Float>(repeating: -1e9) }
-    struct Spot { var pos: SIMD2<Float>; var yaw: Float; var kind: Int; var lift: Float = 0 }          // 0 stand, 1 talk, 2 sit
+    struct Spot { var pos: SIMD2<Float>; var yaw: Float; var kind: Int; var lift: Float = 0; var note = ""; /// Taken before others, so that a new hall or arena is not left empty.
+        var first = false }          // 0 stand, 1 talk, 2 sit, 3 pray, 4 kneel, 5 bow
 
     let input: Input
     private(set) var vertices: [CityVertex] = []
@@ -41,7 +42,10 @@ final class CityWorld {
     private(set) var railway: CityRailway?, airfield: Float = 0       // rail line; surface height of the runway
     var growing = false
 
-    private var cells: [SIMD2<Int32>: [CityVertex]] = [:]
+    var cells: [SIMD2<Int32>: [CityVertex]] = [:]
+    /// Dev tool: whether to look for things that hang in the air, and what was found.
+    static var checks = false
+    private(set) var afloat: [String] = []
     private var legacyCache: [SIMD3<Float>: (Float, SIMD4<Float>)] = [:]
 
     init(_ i: Input) {
@@ -71,7 +75,7 @@ final class CityWorld {
         for p2 in bigPlots where overlaps(p, p2) { return false }
         return true
     }
-    private var bigPlots: [Plot] = []
+    private var bigPlots: [Plot] = [], strip: Plot?
     private func plot(_ x: Float, _ z: Float, _ hw: Float, _ hd: Float, _ yaw: Float) -> Plot { Plot(c: SIMD2(x, z), h: SIMD2(hw, hd), cs: cosf(yaw), sn: sinf(yaw)) }
     private func add(_ p: Plot, paved: Bool = true) {
         if max(p.h.x, p.h.y) > 0.9 { bigPlots.append(p) } else { plots.append(p); plotGrid[cell(p.c), default: []].append(plots.count - 1) }
@@ -87,7 +91,7 @@ final class CityWorld {
         }
         return best
     }
-    private func inWater(_ p: SIMD2<Float>, margin: Float) -> Bool {
+    func inWater(_ p: SIMD2<Float>, margin: Float) -> Bool {
         let l = input.layout; guard l.waterKind > 0 else { return false }
         if let s = l.shore { return s.distance(p) > -margin }
         let d = simd_dot(p, ground.outward); return d > l.shoreDistance - margin
@@ -127,14 +131,15 @@ final class CityWorld {
         let bucketNow = CitySceneBuilder.bucket(for: Int(floor(dev)))
         let airport = !l.airportBlocks.isEmpty && l.airportBlocks.allSatisfy { $0 < l.blocks.count && CityMapLayout.styleEra(for: l.blocks[$0], development: dev, foundingEra: l.foundingEra) >= 10 }
         if let si = l.stationBlock, l.blocks.indices.contains(si), CityMapLayout.styleEra(for: l.blocks[si], development: dev, foundingEra: l.foundingEra) >= 9 { buildRailway(l.blocks[si], modern: bucketNow >= 4) }
+        sacred = l.blocks.indices.filter { l.blocks[$0].kind == .temple && l.blocks[$0].transport == 0 && !inWater(SIMD2(l.blocks[$0].x, l.blocks[$0].z), margin: 0) }; faithful = l.worship.isEmpty ? [usualFaith()] : l.worship
         book.look(input.growDay); hall = nextHall()
         for (i, b) in l.blocks.enumerated() {
             let se = CityMapLayout.styleEra(for: b, development: dev, foundingEra: l.foundingEra)
             let grow = input.previousDevelopment.map { CitySceneBuilder.bucket(for: CityMapLayout.styleEra(for: b, development: $0, foundingEra: l.foundingEra)) != CitySceneBuilder.bucket(for: se) } ?? false
             if b.transport == 2 {
                 add(plot(b.x, b.z, b.halfW, b.halfD, b.yaw), paved: false)
-                if airport { let P = plot(b.x, b.z, b.halfW, b.halfD, b.yaw), y = level(P); airfield = y + 0.25 * cityMetre; var a = arch(era: se, hash(i, 3, 9)); a.f.place(x: b.x, y: y, z: b.z, yaw: b.yaw); a.airport(b.halfW * 80, b.halfD * 80); commit(a, at: P.c, grow: false)
-                    let (ax, az) = axes(P); for z in [Float(-0.36), -0.18, 0, 0.18, 0.36] { let q = P.c + az * (z * b.halfD * 2) + ax * (b.halfW * 0.42); lamps.append(SIMD4(q.x, q.y, 1.0, 0)) } }
+                if airport { let P = plot(b.x, b.z, b.halfW, b.halfD, b.yaw), y = level(P); airfield = y + 0.25 * cityMetre; strip = P; var a = arch(era: se, hash(i, 3, 9)); a.f.place(x: b.x, y: y, z: b.z, yaw: b.yaw); let field = CityAirfield(W: b.halfW * 80, D: b.halfD * 80); a.airport(field, dev); commit(a, at: P.c, grow: false); parkAt(field, b, y)
+                    let (ax, az) = axes(P); for i in 0..<CityAirfield.stands { let q = P.c + az * ((field.gate(i) + 36) * cityMetre) + ax * (field.noseX * cityMetre); lamps.append(SIMD4(q.x, q.y, 1.6, 0)) } }
                 continue
             }
             if b.transport == 1, l.stationBlock == i, se >= 9 {
@@ -151,8 +156,8 @@ final class CityWorld {
             return self.insidePlot(p, margin: m)
         }
         for (c, half, yaw) in harbour?.plots ?? [] { add(Plot(c: c, h: half, cs: cosf(yaw), sn: sinf(yaw)), paved: false) }
-        worksites()
-        housing(); book.keep(Set(works.map(\.job.key)), standing); book.open()
+        holyPlaces(); greens(); venuePlaces(); waysides(); worksites()
+        housing(); book.keep(Set(works.map(\.job.key)), standing); book.open(); doorsteps()
         streetFurniture(streetLevel: streetLevel, paved: paved, rng: &rng)
 
         waterfront(rng: &rng)
@@ -160,6 +165,7 @@ final class CityWorld {
         openAir()
         nature(rng: &rng)
 
+        if Self.checks { afloat = floating() }
         for (_, vs) in cells {
             var ch = Chunk(center: .zero, radius: 0, start: vertices.count, count: vs.count)
             for v in vs { let p = SIMD3(v.pos.x, v.pos.y, v.pos.z); ch.low = simd_min(ch.low, p); ch.high = simd_max(ch.high, p) }
@@ -193,11 +199,11 @@ final class CityWorld {
     private var standing: Set<UInt64> = []
     /// The one great building a town has in hand: a temple, a hall or a landmark.
     private func nextHall() -> UInt64? {
-        let l = input.layout; guard input.population >= 120 else { return nil }; let keys = l.blocks.enumerated().filter { [.civic, .temple, .landmark].contains($0.element.kind) && !inWater(SIMD2($0.element.x, $0.element.z), margin: 0) }.map { ($0.offset, hash($0.offset, 7, 1)) }
+        let l = input.layout; guard input.population >= 120 else { return nil }; let keys = l.blocks.enumerated().filter { [.civic, .temple, .landmark].contains($0.element.kind) && $0.offset != sacred.first && !inWater(SIMD2($0.element.x, $0.element.z), margin: 0) }.map { ($0.offset, hash($0.offset, 7, 1)) }
         if let k = keys.first(where: { book.job($0.1) != nil }) { return k.1 }; guard book.wantsHall(input.growDay), !keys.isEmpty else { return nil }; return keys[(book.version + Int(l.seed % 97)) % keys.count].1
     }
     private func arch(era: Int, _ seed: UInt64) -> CityArchitect {
-        var a = CityArchitect(); a.trad = .of(input.layout.biome); a.era = era; a.rng = SplitMix64(seed: seed); return a
+        var a = CityArchitect(); a.trad = .of(input.layout.biome); a.era = era; a.rng = SplitMix64(seed: seed); let g = ground; a.soil = { g.height($0) }; return a
     }
     private func commit(_ a: CityArchitect, at p: SIMD2<Float>, grow: Bool) {
         if grow { growing = true }
@@ -314,8 +320,8 @@ final class CityWorld {
         let h0 = hash(index, 7, 1), roll = Float(h0 % 1000) / 1000, big = input.population >= 3000
         func one(_ body: (inout CityArchitect) -> Void) {
             if h0 == hall {
-                var a = arch(era: se, h0); a.f.place(x: 0, y: 0, z: 0, yaw: 0); body(&a); let old = b.kind != .civic && (se <= 1 || se <= 3 && b.kind == .temple || bk == 0), dry = a.trad == .arid || a.trad == .tropical, kind: CityWorks.Kind = old && se <= 1 ? .stones : old && dry ? .pyramid : b.kind == .civic && se == 0 ? .hut : bk >= 4 && big && b.kind == .landmark ? .frame : .house
-                let what = kind == .stones ? "the stone circle" : b.kind == .civic ? "the town hall" : b.kind == .landmark ? (kind == .pyramid ? "the great pyramid" : bk == 1 ? "the keep" : bk >= 4 && big ? "the tower" : bk >= 3 ? "the clock tower" : "the great hall") : old ? "the temple" : a.trad == .arid || a.trad == .savanna ? "the mosque" : a.trad == .tropical ? "the pagoda" : "the church"
+                var a = arch(era: se, h0); a.soil = nil; a.f.place(x: 0, y: 0, z: 0, yaw: 0); body(&a); let old = b.kind != .civic && (se <= 1 || se <= 3 && b.kind == .temple || bk == 0), dry = a.trad == .arid || a.trad == .tropical, kind: CityWorks.Kind = old && se <= 1 ? .stones : old && dry ? .pyramid : b.kind == .civic && se == 0 ? .hut : bk >= 4 && big && b.kind == .landmark ? .frame : .house
+                let what = b.kind == .temple ? "the \(faithful[0].place(era: se))" : kind == .stones ? "the stone circle" : b.kind == .civic ? "the town hall" : b.kind == .landmark ? (kind == .pyramid ? "the great pyramid" : bk == 1 ? "the keep" : bk >= 4 && big ? "the tower" : bk >= 3 ? "the clock tower" : "the great hall") : old ? "the temple" : a.trad == .arid || a.trad == .savanna ? "the mosque" : a.trad == .tropical ? "the pagoda" : "the church"
                 let job = book.job(h0) ?? book.begin(h0, day: input.growDay, length: kind == .hut ? 60 : se < 9 ? 1500 : 800, hall: true); raise(job, a, on: P, yaw: b.yaw, kind: kind, what: what); return
             }
             var a = arch(era: se, h0); a.f.place(x: b.x, y: level(P), z: b.z, yaw: b.yaw, growing: grow); body(&a); commit(a, at: p, grow: grow) }
@@ -345,9 +351,10 @@ final class CityWorld {
                 plan.posts.append(.init(pos: local(x, z - cosf(f) * 1.7), yaw: b.yaw + f, trade: .trader, act: CityAct(clip: "Talk", doing: "selling at the stall"))); plan.stalls.append((local(x - 0.5, z + cosf(f) * 2.3), b.yaw + f + .pi)); if r.nextFloat() < 0.8 { spot(x + 0.4, z + cosf(f) * 1.9, f + .pi, 1) }; if r.nextFloat() < 0.5 { spot(x - 0.7, z + cosf(f) * 2.0, f + .pi + 0.3, 0) }
             } }
         case .civic: add(P); one { a in if se == 0 { a.stoneAgeHome(W * 0.8, D * 0.8, grand: true, fine: !big) } else if bk == 0 { a.farmhouse(W * 0.75, D * 0.6, floors: big ? 2 : 1) } else if bk >= 5, a.chance(0.4) { a.apartment(W * 0.9, D * 0.8, floors: 5, shop: false) } else if input.population < 500 { a.villa(min(W, 14), min(D, 10)) } else { a.classical(min(W, 26), min(D, 26), dome: c > 0.5) } }
-        case .temple: add(P); one { a in
-            if se <= 1 { a.stoneCircle(min(W, D) * 0.36) } else if se <= 3 { if a.trad == .arid || a.trad == .tropical { a.stepPyramid(min(W, D) * 0.8) } else { a.classical(min(W, 20), min(D, 24), dome: false) } }
-            else if a.trad == .arid || a.trad == .savanna { a.mosque(W, D) } else if a.trad == .tropical { a.pagoda(W, D) } else { a.church(W, D) } }
+        case .temple:
+            // Each faith has one of these places; what is left over belongs to the oldest, in the style of an earlier age.
+            add(P); let n = sacred.firstIndex(of: index) ?? 0; if n < faithful.count { sanctuary(faithful[n], P, yaw: b.yaw, W, D, era: n == 0 && big && se >= 9 && h0 % 3 != 0 ? max(4 + Int(h0 % 4), input.layout.foundingEra) : se, key: h0, grow: grow) }
+            else if h0 == hall { one { a in _ = a.sanctuary(faithful[0].form, faithful[0].house, W, D) } } else { sanctuary(faithful[0], P, yaw: b.yaw, W, D, era: max(min(input.layout.foundingEra, se), se - 3 - Int(h0 % 3)), key: h0, grow: grow, old: true) }
         case .landmark: add(P); one { a in
             switch bk { case 0: if se <= 1 { a.stoneCircle(min(W, D) * 0.4) } else if a.trad == .arid || a.trad == .tropical { a.stepPyramid(min(W, D) * 0.95) } else { a.classical(W * 0.9, D * 0.95, dome: false) }
             case 1: a.keep(W, D); case 2: a.classical(W * 0.95, D * 0.95, dome: true); case 3: a.clockTower(min(W, D)); default: if big { a.tower(W * 0.9, D * 0.9, floors: floors(p, bucket: bk, roll: 0.8) + 4, spire: true) } else { a.clockTower(min(W, D)) } } }
@@ -419,13 +426,134 @@ final class CityWorld {
         standing = Set(lots.map(\.key))
         for (i, q) in lots.enumerated() {
             if sites.contains(q.key) {      // not a house yet
-                var a = arch(era: q.era, q.key); a.f.place(x: 0, y: 0, z: 0, yaw: 0); _ = a.r(); let was = (homes, beds), h = building(&a, w: q.w, d: q.d, floors: q.floors, bucket: q.bucket, center: q.center, site: true); (homes, beds) = was
+                var a = arch(era: q.era, q.key); a.soil = nil; a.f.place(x: 0, y: 0, z: 0, yaw: 0); _ = a.r(); let was = (homes, beds), h = building(&a, w: q.w, d: q.d, floors: q.floors, bucket: q.bucket, center: q.center, site: true); (homes, beds) = was
                 let tall = h == .tower || (h == .apartment && q.era >= 9 && q.floors > 3), kind: CityWorks.Kind = h == .hut || h == .roundHut ? .hut : tall ? .frame : .house, name = ["a hut", "a roundhouse", "a farmhouse", "a town house", "a house", "a house", "a factory", "a block of flats", "a tower"][h.rawValue]
                 let job = book.job(q.key) ?? book.begin(q.key, day: input.growDay, length: kind == .hut ? 24 : kind == .frame ? 420 + Double(q.floors) * 14 : 130 + Double(q.key % 90), hall: false); raise(job, a, on: q.plot, yaw: q.yaw, kind: kind, what: name); continue
             }
             var a = arch(era: q.era, q.key); a.f.place(x: q.plot.c.x, y: level(q.plot), z: q.plot.c.y, yaw: q.yaw, growing: q.grow); _ = a.r(); a.plain = i > 500
             building(&a, w: q.w, d: q.d, floors: q.floors, bucket: q.bucket, center: q.center); commit(a, at: q.plot.c, grow: q.grow); plan.doors.append((door(q.plot), q.yaw))
             if village, i % 3 == 0 { let (ax, az) = axes(q.plot), p = q.plot.c + az * (q.plot.h.y + 0.035) + ax * 0.03; if !insidePlot(p) { spots.append(Spot(pos: p, yaw: q.yaw, kind: 0)) } }
+        }
+    }
+
+    // MARK: Worship and play
+
+    private var sacred: [Int] = [], faithful: [CityWorship] = []
+    /// What people of this land would believe, for towns shown without a history.
+    private func usualFaith() -> CityWorship {
+        let l = input.layout, e = min(13, max(l.foundingEra, Int(input.development))); var r = SplitMix64(seed: l.seed ^ 0xFA17); let f = FaithHistory.first(era: e, biome: l.biome, city: "", day: 0, &r); return CityWorship(faith: UUID(), name: f.name, form: f.form, house: f.worship, teachings: f.teachings, share: 1, begun: -1e6)
+    }
+    /// Builds the house of a faith on a plot, or sets out the building site while it is going up.
+    private func sanctuary(_ g: CityWorship, _ P: Plot, yaw: Float, _ W: Float, _ D: Float, era e: Int, key: UInt64, grow: Bool, old: Bool = false) {
+        var a = arch(era: e, key); let length: Double = W < 15 ? (e == 0 ? 40 : 200) : e == 0 ? 80 : 420
+        if !old, input.growDay - g.begun < length, input.growDay >= g.begun - 2 {
+            a.soil = nil; a.f.place(x: 0, y: 0, z: 0, yaw: 0); _ = a.sanctuary(g.form, g.house, W, D); let k = hash(Int(truncatingIfNeeded: g.faith.uuidString.utf8.reduce(UInt64(5381)) { $0 &* 33 ^ UInt64($1) }), 3, 77)
+            let kind: CityWorks.Kind = e == 0 && g.form == .one ? .hut : e <= 2 && g.form == .spirits || e == 0 ? .stones : g.form == .gods && (e <= 2 && (a.trad == .arid || a.trad == .savanna) || e <= 3 && a.trad == .tropical) ? .pyramid : .house
+            raise(book.job(k) ?? book.begin(k, day: input.growDay, length: length, hall: true, from: g.begun), a, on: P, yaw: yaw, kind: kind, what: "the \(g.place(era: e))"); return
+        }
+        a.f.place(x: P.c.x, y: level(P), z: P.c.y, yaw: yaw, growing: grow); let s = a.sanctuary(g.form, g.house, W, D); commit(a, at: P.c, grow: grow); stand(s.gods, at: P.c, yaw: yaw, level: e == 0 ? nil : level(P))
+        // People may walk over the forecourt; only the house itself is in the way.
+        if let i = plotGrid[cell(P.c)]?.last(where: { plots[$0].c == P.c }), let y = tops[i] { tops[i] = nil; let back = -D / 2, front = s.court.y - 1.3; if g.form != .spirits, front - back > 1 { let (_, az) = axes(P), c = P.c + az * ((back + front) / 2 * cityMetre); add(Plot(c: c, h: SIMD2(W / 2 * 0.9, (front - back) / 2) * cityMetre, cs: P.cs, sn: P.sn), paved: false); tops[plots.count - 1] = y } }
+        let q = CityWorkplan.Shrine(worship: g, pos: P.c, yaw: yaw, shape: s, name: g.place(era: e), y: level(P)); if !old { plan.shrines.append(q) }; plan.halls.append((q.at(s.door.x, s.door.y + 0.6), yaw))
+        var r = SplitMix64(seed: key ^ 0x7EE); for t in s.trees { tree(q.at(t.x, t.y), street: false, t.z * 1.15, &r) }; for f in s.fires { let p = q.at(f.x, f.z); lamps.append(SIMD4(p.x, p.y, 0.5, 0)) }
+    }
+    /// Sets up images of gods, in metres of their own plot.
+    private func stand(_ gods: [CityShrine.God], at p: SIMD2<Float>, yaw: Float, level: Float?) {
+        let c = cosf(yaw), s = sinf(yaw); for g in gods { let q = p + SIMD2(g.pos.x * c + g.pos.z * s, -g.pos.x * s + g.pos.z * c) * cityMetre, y = (level ?? ground.height(q)) + g.pos.y * cityMetre, a = yaw + g.yaw; props[g.kind.prop.rawValue].append(CityPropInstance(posScale: SIMD4(q.x, y, q.y, g.high / 0.92 * cityMetre), rot: SIMD4(cosf(a), sinf(a), 0, 1), color: g.finish.color)) }
+    }
+    /// How much of the town brings offerings to images of gods.
+    private var idolatry: Float { faithful.reduce(0) { $0 + ($1.form == .idols ? Float($1.share) : $1.form == .gods ? 0.75 * Float($1.share) : 0) } }
+    /// Where idols are worshipped they stand all over town: under canopies by the road, round old trees, and one that is seen from afar.
+    private func waysides() {
+        let pop = input.population, e = min(13, max(input.layout.foundingEra, Int(input.development))), zeal = idolatry; guard pop >= 12, zeal > 0.08, input.layout.biome != .seaIce else { return }; var r = SplitMix64(seed: hash(83, 11, 5)), placed = plan.shrines.map(\.pos)
+        let most: Float = pop < 150 ? 3 : pop < 500 ? 5 : pop < 3000 ? 9 : pop < 40_000 ? 15 : 20, n = max(1, Int((most * min(1, zeal * 1.25)).rounded())), leafy = ![Biome.iceCap, .tundra].contains(input.layout.biome)
+        for k in 0..<n {
+            let size = k == 0 && pop >= 2500 ? 2 : k % 3 == 1 && leafy ? 1 : 0, half: SIMD2<Float> = size == 2 ? SIMD2(5.9, 5.6) : size == 1 ? SIMD2(2.3, 2.8) : SIMD2(1.45, 1.45); guard let (p, yaw) = freePlot(half, target: size == 2 ? 0.25 : 0.12 + 0.85 * Float(k) / Float(n), slope: size == 2 ? 2.2 : 1.1, &r, apart: placed) else { continue }
+            placed.append(p); plan.waysides.append((p, yaw)); let P = plot(p.x, p.y, half.x * cityMetre, half.y * cityMetre, yaw); add(P, paved: false); var a = arch(era: e, hash(k, 97, 6)); let y = level(P); a.f.place(x: p.x, y: y, z: p.y, yaw: yaw); let land = a.soil; if e == 0 { a.soil = nil }; let s = a.wayside(size); if e == 0 { a.soil = land; a.drape() }; cells[cell(p) / 2, default: []] += a.f.out; stand(s.gods, at: p, yaw: yaw, level: e == 0 ? nil : y)
+            let c = cosf(yaw), sn = sinf(yaw); func at(_ x: Float, _ z: Float) -> SIMD2<Float> { p + SIMD2(x * c + z * sn, -x * sn + z * c) * cityMetre }
+            for t in s.trees { tree(at(t.x, t.y), street: false, t.z, &r) }; for f in s.fires { let q = at(f.x, f.z); lamps.append(SIMD4(q.x, q.y, 0.35, 0)) }
+            // Two or three people who have stopped to pray.
+            let who = s.gods.first { $0.kind != .bull }?.kind.title ?? "the gods"; for j in 0..<(size == 2 ? 5 : 2) { let x = (Float(j) - (size == 2 ? 2 : 0.5)) * 0.95, q = at(x, s.door.y + 0.25 + 0.3 * r.nextFloat()); if inWater(q, margin: 0) { continue }; spots.append(Spot(pos: q, yaw: yaw + .pi + 0.12 * x, kind: 3 + Int(r.next() % 3), note: ["praying to ", "kneeling before ", "bringing an offering to "][Int(r.next() % 3)] + who)) }
+        }
+    }
+    /// Household gods beside the doors of those who keep them.
+    private func doorsteps() {
+        let zeal = idolatry, e = min(13, max(input.layout.foundingEra, Int(input.development))); guard zeal > 0.08 else { return }; var r = SplitMix64(seed: hash(89, 3, 1)), left = 70
+        for (p, yaw) in plan.doors where left > 0 && r.nextFloat() < 0.30 * zeal { let n = SIMD2(cosf(yaw), -sinf(yaw)), q = p + n * (r.nextFloat() < 0.5 ? 1.35 : -1.35) * cityMetre - SIMD2(sinf(yaw), cosf(yaw)) * 0.05 * cityMetre; if insidePlot(q) || roadDistance(q) < 0.012 || inWater(q, margin: 0.02) { continue }
+            left -= 1; var a = arch(era: e, hash(left, 101, 2)); let y = ground.height(q); a.f.place(x: q.x, y: y, z: q.y, yaw: yaw); let s = a.doorstep(); cells[cell(q) / 2, default: []] += a.f.out; stand(s.gods, at: q, yaw: yaw, level: y) }
+    }
+    /// The best free plot beside a street, `target` of the way out to the edge of town. Half sizes in metres.
+    private func freePlot(_ s0: SIMD2<Float>, target: Float, slope: Float, _ r: inout SplitMix64, apart: [SIMD2<Float>] = []) -> (SIMD2<Float>, Float)? {
+        let l = input.layout, s = s0 * cityMetre, R = l.radius * max(0.5, l.builtExtentFraction), lengths = l.streets.map(\.length), total = max(lengths.reduce(0, +), 0.01); guard !l.streets.isEmpty else { return nil }; var best: (Float, SIMD2<Float>, Float)?
+        for _ in 0..<260 {
+            var x = r.nextFloat() * total, i = 0; while i < lengths.count - 1, x > lengths[i] { x -= lengths[i]; i += 1 }; let st = l.streets[i], (q, tan) = st.sample(min(0.995, x / max(st.length, 0.01))), sd: Float = r.nextFloat() < 0.5 ? 1 : -1, nrm = SIMD2(-tan.y, tan.x) * sd
+            let p = q + nrm * (st.width * roadScale * 0.5 + sidewalk + 0.03 + s.y), yaw = atan2f(-nrm.x, -nrm.y), P = plot(p.x, p.y, s.x + 0.012, s.y + 0.012, yaw), (ax, az) = axes(P), far = simd_length(p); if far > R * 1.25 || inWater(p, margin: 0.15) || !free(P) { continue }
+            var ok = true, lo: Float = 9, hi: Float = -9; for u in [Float(-1), -0.5, 0, 0.5, 1] { for v in [Float(-1), -0.5, 0, 0.5, 1] { let c = p + ax * P.h.x * u + az * P.h.y * v; if roadDistance(c) < sidewalk * 0.5 || inWater(c, margin: 0.03) { ok = false }; let y = ground.height(c); lo = min(lo, y); hi = max(hi, y) } }; if !ok || hi - lo > slope * cityMetre { continue }
+            let same = apart.map { simd_distance($0, p) }.min() ?? 9, score = -abs(far / R - target) - (hi - lo) / cityMetre * 0.12 + min(same, 1.5) * 0.4 + r.nextFloat() * 0.15; if best == nil || score > best!.0 { best = (score, p, yaw) }
+        }
+        return best.map { ($0.1, $0.2) }
+    }
+    /// Villages, and faiths for which the town kept no place, build where there is room.
+    private func holyPlaces() {
+        let pop = input.population, e = min(13, max(input.layout.foundingEra, Int(input.development))); guard pop >= 12, input.layout.biome != .seaIce else { return }; var r = SplitMix64(seed: hash(61, 7, 3))
+        for (k, g) in faithful.enumerated().dropFirst(sacred.count) {
+            let sizes: [SIMD2<Float>] = pop < 150 ? [[6, 8]] : pop < 500 ? [[7.5, 9.5], [6, 8]] : pop < 3000 ? [[8.5, 11], [6.5, 8.5]] : [[10.5, 12.5], [8.5, 10], [6.5, 8.5]]
+            for s in sizes { if let (p, yaw) = freePlot(s, target: 0.35 + 0.25 * Float(k), slope: 2.2, &r, apart: plan.shrines.map(\.pos)) { let P = plot(p.x, p.y, s.x * cityMetre, s.y * cityMetre, yaw); add(P, paved: false); sanctuary(g, P, yaw: yaw, s.x * 2, s.y * 2, era: e, key: hash(k, 91, 2), grow: false); break } }
+        }
+    }
+    /// Meadows and playgrounds, and the middle of the place, kept open for feasts.
+    private func greens() {
+        let l = input.layout, pop = input.population, e = min(13, max(l.foundingEra, Int(input.development))), city = pop >= 3000; guard pop >= 12, l.biome != .seaIce else { return }; var r = SplitMix64(seed: hash(67, 5, 9))
+        for s in pop >= 1500 ? [Float(9.5), 8, 6.5] : [8, 6.5] { if let (p, yaw) = freePlot(SIMD2(s, s), target: 0.15, slope: 1.6, &r) { add(plot(p.x, p.y, s * cityMetre, s * cityMetre, yaw), paved: true); plan.square = (p, s, yaw); break } }
+        if plan.square == nil, let b = l.blocks.first(where: { [.plaza, .park].contains($0.kind) && $0.transport == 0 && !inWater(SIMD2($0.x, $0.z), margin: 0) }) { plan.square = (SIMD2(b.x, b.z), min(b.halfW, b.halfD) / cityMetre, b.yaw) }
+        for k in 0..<(city ? 3 : pop < 400 ? 1 : 2) { for s in [SIMD2<Float>(9, 7.5), SIMD2(7.5, 6)] { guard let (p, yaw) = freePlot(s, target: 0.55 + 0.2 * Float(k), slope: 1.5, &r, apart: plan.greens.map(\.pos)) else { continue }
+            let P = plot(p.x, p.y, s.x * cityMetre, s.y * cityMetre, yaw); add(P, paved: false); var a = arch(era: e, hash(k, 71, 4)); a.f.place(x: p.x, y: ground.height(p), z: p.y, yaw: yaw); let y = ground.height(p), c = cosf(yaw), sn = sinf(yaw)
+            var g = a.playground(s.x * 2, s.y * 2) { x, z in (self.ground.height(p + SIMD2(x * c + z * sn, -x * sn + z * c) * cityMetre) - y) / cityMetre }; g.pos = p; g.yaw = yaw; cells[cell(p) / 2, default: []] += a.f.out; plan.greens.append(g)
+            for _ in 0..<(city ? 40 : 90) { let q = SIMD2(r.nextFloat() * 2 - 1, r.nextFloat() * 2 - 1) * s * 0.96; if g.swings.contains(where: { simd_distance($0, q) < 2.6 }) { continue }; plant(.grass, g.at(q), 0.4 + 0.5 * r.nextFloat(), &r) }; break } }
+    }
+
+    // MARK: Graveyards, halls, arenas and the rest
+
+    /// Where each of them is, and the way it faces.
+    private(set) var venues: [(kind: VenueKind, pos: SIMD2<Float>, yaw: Float, half: SIMD2<Float>)] = []
+    /// Open ground for something large, in the outer quarters or just beyond the last houses. Half sizes in metres.
+    private func outskirts(_ s0: SIMD2<Float>, _ r: inout SplitMix64, out: Float = 0) -> (SIMD2<Float>, Float)? {
+        let l = input.layout, h = s0 * cityMetre, edge = max(l.radius * l.builtExtentFraction, 0.6), m = simd_length(h), step: Float = 0.2, n = Int((h.x * 2 / step).rounded(.up)), q = Int((h.y * 2 / step).rounded(.up)); var best: (Float, SIMD2<Float>, Float)?
+        for t in 0..<420 {
+            let g = r.nextFloat() * 6.2832, far = edge * (0.55 + 0.6 * r.nextFloat()) + (t > 120 ? m : m * 0.5) * (0.4 + 1.2 * r.nextFloat()) + out, p = SIMD2(cosf(g), sinf(g)) * far, yaw = atan2f(-p.x, -p.y) + (r.nextFloat() - 0.5) * 0.5, P = plot(p.x, p.y, h.x + 0.05, h.y + 0.05, yaw), (ax, az) = axes(P)
+            if inWater(p, margin: 0.2) || roadDistance(p) < 0.1 || bigPlots.contains(where: { overlaps(P, $0) }) { continue }; var ok = true, lo: Float = 9, hi: Float = -9
+            search: for i in 0...n { for j in 0...q { let c = p + ax * P.h.x * (Float(i) / Float(n) * 2 - 1) + az * P.h.y * (Float(j) / Float(q) * 2 - 1); if inWater(c, margin: 0.06) || roadDistance(c) < sidewalk * 0.6 || insidePlot(c, margin: step * 0.55) { ok = false; break search }; let y = ground.height(c); lo = min(lo, y); hi = max(hi, y) } }; if !ok || hi - lo > 6.5 * cityMetre { continue }
+            let score = -(hi - lo) / cityMetre * 0.25 - far * 0.35 + r.nextFloat() * 0.2; if best == nil || score > best!.0 { best = (score, p, yaw) }
+        }
+        return best.map { ($0.1, $0.2) }
+    }
+    private func venuePlaces() {
+        let l = input.layout, pop = input.population, e = min(13, max(l.foundingEra, Int(input.development))); guard !l.venues.isEmpty, l.biome != .seaIce else { return }
+        for v in l.venues {
+            let n = VenueKind.allCases.firstIndex(of: v.kind)!, key = hash(n, 113, 9), half = v.kind.half(pop), far = max(half.x, half.y) * cityMetre, target: Float = v.kind == .graveyard ? 0.95 : [.fountain, .monument, .clock, .hall, .library, .museum, .theatre].contains(v.kind) ? 0.25 : 0.55; var r = SplitMix64(seed: key)
+            func find(_ s: SIMD2<Float>) -> (SIMD2<Float>, Float)? { (far < 0.45 ? freePlot(s, target: target, slope: 2.4, &r, apart: venues.map(\.pos)) : nil) ?? outskirts(s, &r) }
+            var s = half, place = find(s); if place == nil { s = half * 0.8; place = find(s) }; if place == nil { s = half; place = outskirts(s, &r, out: 1.2) }; guard let (p, yaw) = place else { continue }
+            let P = plot(p.x, p.y, s.x * cityMetre, s.y * cityMetre, yaw), y = level(P), c = cosf(yaw), sn = sinf(yaw), age = input.growDay - v.begun, days = v.kind.facts.days, rising = age < days && age >= -2; func at(_ x: Float, _ z: Float) -> SIMD2<Float> { p + SIMD2(x * c + z * sn, -x * sn + z * c) * cityMetre }
+            venues.append((v.kind, p, yaw, s)); var a = arch(era: e, key)
+            if rising, !v.kind.open {
+                add(P, paved: false); a.soil = nil; a.f.place(x: 0, y: 0, z: 0, yaw: 0); _ = a.venue(v.kind, s.x * 2, s.y * 2, people: pop); let old = e <= 1, kind: CityWorks.Kind = old && v.kind != .hall || [.fountain, .monument].contains(v.kind) ? .stones : .house
+                raise(book.job(key) ?? book.begin(key, day: input.growDay, length: days, hall: true, from: v.begun), a, on: P, yaw: yaw, kind: kind, what: "the \(v.kind.name(era: e))"); continue
+            }
+            a.f.place(x: p.x, y: y, z: p.y, yaw: yaw); let o = a.venue(v.kind, s.x * 2, s.y * 2, people: pop)
+            add(P, paved: false)
+            if rising {      // laid out bit by bit by a gang with spades and barrows
+                let k = Int(Float(a.f.out.count / 3) * (0.06 + 0.9 * Float((max(0, age / days) * 5).rounded(.down) / 5))) * 3; cells[cell(p) / 2, default: []] += a.f.out.prefix(k); let what = "the \(v.kind.name(era: e))"
+                for j in 0..<4 { let x = (Float(j) - 1.5) * s.x * 0.42, z = s.y * (j % 2 == 0 ? 0.55 : 0.72); plan.posts.append(.init(pos: at(x, z), yaw: yaw + .pi + Float(j) * 0.5, trade: .builder, act: j % 2 == 0 ? CityAct(clip: "Dig", tool: .spade, doing: "digging the ground for \(what)") : CityAct(clip: "Strike", tool: e == 0 ? .hammerStone : .mallet, doing: "building \(what)"), rank: -1)) }
+                plan.rows.append(.init(a: at(-s.x * 0.8, s.y * 0.9), b: at(s.x * 0.4, s.y * 0.85), trade: .builder, walk: CityAct(clip: "WalkCarry", load: e == 0 ? .basket : .planks, doing: "carrying what is needed for \(what)"), work: nil, pace: 0.9)); for j in 0..<5 { prop(e < 5 ? (j % 2 == 0 ? .firewood : .basket) : .crate, at(s.x * (0.5 + 0.08 * Float(j % 3)), s.y * (0.85 - 0.08 * Float(j / 3))), yaw + Float(j)) }; continue
+            }
+            if v.worn { for i in a.f.out.indices { let q = a.f.out[i].color; a.f.out[i].color = SIMD4(q.x * 0.70, q.y * 0.69, q.z * 0.62, q.w) }; for _ in 0..<Int(s.x * s.y * 0.35) { plant(.grass, at((r.nextFloat() * 2 - 1) * s.x * 0.95, (r.nextFloat() * 2 - 1) * s.y * 0.95), 0.5 + 0.8 * r.nextFloat(), &r) } }
+            cells[cell(p) / 2, default: []] += a.f.out; var top: Float = y; for q in a.f.out { top = max(top, q.pos.y) }
+            for q in o.solid where max(q.z, q.w) > 0.2 { let m = at(q.x, q.y); add(plot(m.x, m.y, min(0.9, q.z * cityMetre), min(0.9, q.w * cityMetre), yaw), paved: false); tops[plots.count - 1] = top }
+            if let d = o.door { plan.halls.append((at(d.x, d.y), yaw)) }; if v.kind == .garden { plan.parks.append((p, min(P.h.x, P.h.y), yaw)) }
+            let lead = max(2, min(4, o.seats.count / 3)), skip = max(1, o.seats.count / lead); for (j, q) in o.seats.enumerated() { let w = at(q.x, q.z); spots.append(Spot(pos: w, yaw: yaw + q.yaw, kind: q.kind, lift: q.y.map { max(0.0001, y + $0 * cityMetre - ground.height(w)) } ?? 0, note: q.note, first: j % skip == 0 && j / skip < lead)) }
+            for q in o.hands { plan.posts.append(.init(pos: at(q.x, q.z), yaw: yaw + q.yaw, trade: q.trade, act: q.act, rank: -1)) }; for q in o.runs { plan.rows.append(.init(a: at(q.a.x, q.a.y), b: at(q.b.x, q.b.y), trade: .entertainer, walk: CityAct(clip: q.clip, doing: q.doing), work: nil, pace: q.pace)) }
+            for (q, k, size) in o.trees { if let k { plant(k, at(q.x, q.y), size, &r) } else { tree(at(q.x, q.y), street: false, size, &r) } }; for q in o.lamps { let w = at(q.x, q.z); lamps.append(SIMD4(w.x, w.y, 0.5, 0)) }; for (k, q, t, col) in o.props { prop(k, at(q.x, q.y), yaw + t, color: col) }
+            for (q, R, kinds, n) in o.beasts { var h = CityWorkplan.Herd(center: at(q.x, q.y), radius: R * cityMetre, beasts: [], penned: true); for j in 0..<n { let b = kinds[j % kinds.count], g = Float(j) / Float(n) * 6.28 + r.nextFloat(), w = at(q.x + cosf(g) * R * 0.7, q.y + sinf(g) * R * 0.7), coats = b.build.coats; h.beasts.append((b, w, r.nextFloat() * 6.28, coats[Int(r.next() % UInt64(coats.count))] * (0.85 + 0.3 * r.nextFloat()))) }; plan.herds.append(h) }
         }
     }
 
@@ -483,15 +611,21 @@ final class CityWorld {
             var dog = beast(.dog, p + SIMD2(cosf(g), -sinf(g)) * 1.3 * m); dog.2 = g + .pi + 100; h.beasts.append(dog); plan.herds.append(h); plan.pastures.append(p + SIMD2(cosf(g), -sinf(g)) * 3 * m)
         } }
         // Deer in the open country and the hunters stalking them.
-        if e <= 5, l.biome != .seaIce, pop < 20_000, let c = clearing(edge * 1.25 + 0.7, edge * 1.6 + 2.2, 0.42) {
-            add(plot(c.x, c.y, 0.40, 0.40, 0), paved: false); plan.herds.append(herd([.deer, .deer, .stag, .deer, .deer], 6, c, 0.24, gap: 3)); plan.hunting = c - simd_normalize(c) * 0.44; let g = atan2f(-c.x, -c.y)
-            for k in 0..<(e == 0 ? 4 : 2) { let a = g + (Float(k) - 1.5) * 0.42, u = SIMD2(sinf(a), cosf(a)); plan.rows.append(.init(a: c + u * (0.41 + 0.04 * Float(k % 2)), b: c + u * 0.30, trade: .hunter, walk: CityAct(clip: "WalkStalk", tool: .spear, doing: "stalking deer"), work: nil, pace: 0.45)) }
+        if e <= 5, l.biome != .seaIce, pop < 20_000 {
+            // Behind the clearing there should be open land for the deer to come from.
+            var best: SIMD2<Float>?, open = false; func back(_ c: SIMD2<Float>) -> SIMD2<Float> { c + simd_normalize(c) * 27 * m }
+            for k in 0..<12 where !open { guard let c = k < 8 ? clearing(edge * 1.08 + 0.60, edge * 1.3 + 1.6, 0.42) : clearing(edge * 1.25 + 0.7, edge * 1.6 + 2.2, 0.42) else { continue }; let b = back(c); open = !inWater(b, margin: 0.25) && free(plot(b.x, b.y, 0.17, 0.17, 0)); if best == nil || open { best = c } }
+            if let c = best {
+                let f = simd_normalize(c), yaw = atan2f(f.x, f.y), side = SIMD2(f.y, -f.x); add(plot(c.x, c.y, 0.40, 0.40, 0), paved: false)
+                if open { let b = back(c); add(plot(b.x, b.y, 0.17, 0.17, 0), paved: false); plan.herds.append(herd([.deer, .deer, .stag, .deer], 5, b, 0.15, gap: 2.6)) }
+                plan.hunting = c - f * 0.56; for (k, x) in (e == 0 ? [Float(-10), -1, 8] : [-7, 3]).enumerated() { plan.hunts.append(CityHunt(at: c + (f * 4 + side * x) * m, yaw: yaw, bow: (k + (e >= 2 ? 1 : 0)) % 2 == 1, open: open, seed: Float(k) * 7.3)) }
+            }
         }
         // The wood's edge: felling, chopping, and gathering what grows wild.
         let trees = ![Biome.desert, .tundra, .iceCap, .seaIce].contains(l.biome)
         if trees, let c = clearing(edge * 1.0 + 0.1, edge * 1.25 + 0.9, 0.12) {
             add(plot(c.x, c.y, 0.10, 0.10, 0), paved: false); workplace(.woodpile, c, atan2f(-c.x, -c.y), hash(7, 7, 7)); plan.forest = c - simd_normalize(c) * 0.12
-            for k in 0..<2 { let g = rnd(0, 6.28), p = c + SIMD2(cosf(g), sinf(g)) * 0.15, y = rnd(0, 6.28), t = p + SIMD2(sinf(y), cosf(y)) * 0.95 * m; if insidePlot(t) || roadDistance(t) < 0.05 || inWater(t, margin: 0.03) { continue }; tree(t, street: false, 0.95, &r); add(plot(p.x, p.y, 0.02, 0.02, 0), paved: false); plan.posts.append(.init(pos: p, yaw: y, trade: .woodcutter, act: CityAct(clip: k == 0 ? "Sweep" : "Hoe", tool: e == 0 ? .axeStone : .axe, doing: "felling a tree"))) }
+            for k in 0..<2 { let g = rnd(0, 6.28), p = c + SIMD2(cosf(g), sinf(g)) * 0.15, y = rnd(0, 6.28), t = p + SIMD2(sinf(y), cosf(y)) * 0.95 * m; if insidePlot(t) || roadDistance(t) < 0.05 || inWater(t, margin: 0.03) { continue }; tree(t, street: false, 0.95, &r); add(plot(p.x, p.y, 0.02, 0.02, 0), paved: false); plan.posts.append(.init(pos: p, yaw: y, trade: .woodcutter, act: CityAct(clip: "Fell", tool: e == 0 ? .axeStone : .axe, doing: "felling a tree"))) }
         }
         if e <= 6, l.biome != .iceCap, l.biome != .seaIce { for k in 0..<(e == 0 ? 6 : 3) { guard let c = clearing(edge * 0.9, edge * 1.2 + 0.6, 0.05) else { continue }; let y = rnd(0, 6.28), f = SIMD2(sinf(y), cosf(y)), low = k % 2 == 0
             add(plot(c.x, c.y, 0.04, 0.04, 0), paved: false); for q in 0..<3 { let g = y + Float(q - 1) * 0.75, t = c + SIMD2(sinf(g), cosf(g)) * (low ? 0.85 : 0.95) * m; plant(low ? .grass : .bush, t, low ? 1.1 : 1.35, &r) }; if !low { prop(.basket, c + SIMD2(f.y, -f.x) * 0.55 * m, y) }
@@ -507,7 +641,7 @@ final class CityWorld {
         if plan.water == nil, let w = l.blocks.first(where: { ($0.kind == .plaza || $0.kind == .park) && $0.transport == 0 }) { plan.water = SIMD2(w.x, w.z) + SIMD2(sinf(w.yaw), cosf(w.yaw)) * 0.10 }
         // Streets, parks and public doors.
         for (k, h) in plan.halls.prefix(city ? 5 : 1).enumerated() where e >= 1 { let n = SIMD2(cosf(h.1), -sinf(h.1)); plan.posts.append(.init(pos: h.0 + n * (k % 2 == 0 ? 1.7 : -1.7) * m, yaw: h.1, trade: .guardian, act: e >= 8 ? CityAct(clip: "Look", doing: "on guard at the door") : CityAct(clip: "Staff", tool: .spear, doing: "standing guard"))) }
-        if e >= 5 { for (c, size, y) in plan.parks.prefix(4) { let g = rnd(0, 6.28), p = c + SIMD2(cosf(g), sinf(g)) * size * 0.62; for q in 0..<3 { let a = y + Float(q - 1) * 0.6; plant(.bush, p + SIMD2(sinf(a), cosf(a)) * 1.15 * m, 0.7, &r) }; plan.posts.append(.init(pos: p, yaw: y, trade: .gardener, act: CityAct(clip: "Hoe", tool: r.nextFloat() < 0.5 ? .hoe : .rake, doing: "tending the flower beds"))) } }
+        if e >= 5 { for (c, size, y) in plan.parks.prefix(4) { let g = rnd(0, 6.28), p = c + SIMD2(cosf(g), sinf(g)) * size * 0.62; for q in 0..<3 { let a = y + Float(q - 1) * 0.6; plant(.bush, p + SIMD2(sinf(a), cosf(a)) * 1.15 * m, 0.7, &r) }; plan.posts.append(.init(pos: p, yaw: y, trade: .gardener, act: r.nextFloat() < 0.5 ? CityAct(clip: "Hoe", tool: .hoe, doing: "tending the flower beds") : CityAct(clip: "Rake", tool: .rake, doing: "tending the flower beds"))) } }
         if e >= 2, pop >= 500 { var n = 0; for s in l.streets.shuffledStably(hash(5, 5, 5)) where s.length > 0.8 && n < (city ? 5 : 2) { n += 1; let f = rnd(0.15, 0.7), (p, t) = s.sample(f), (q, _) = s.sample(min(0.98, f + 0.35 / s.length)), o = SIMD2(-t.y, t.x) * (s.width * roadScale * 0.5 + sidewalk * 0.35); if insidePlot(p + o) || insidePlot(q + o) { continue }; plan.rows.append(.init(a: p + o, b: q + o, trade: .sweeper, walk: CityAct(clip: "WalkStaff", tool: .broom, doing: "sweeping the street"), work: CityAct(clip: "Sweep", tool: .broom, doing: "sweeping the street"), pace: 0.8, stride: 1.1, dwell: 5.6)) } }
         // Lessons in the open: elders and teachers with children round them.
         if e <= 9, let l0 = lesson(&r) { let old = e < 3; plan.posts.append(.init(pos: l0.0, yaw: l0.1, trade: old ? .entertainer : .teacher, act: CityAct(clip: "Talk", doing: old ? "telling the children a story" : "teaching a class"))); for k in 0..<6 { let a = l0.1 + (Float(k % 3) - 1) * 0.55 + (k > 2 ? 0.27 : 0), d = (k < 3 ? 1.9 : 2.9) * m; plan.pupils.append((l0.0 + SIMD2(sinf(a), cosf(a)) * d, a + .pi)) } }
@@ -522,7 +656,17 @@ final class CityWorld {
     private func prop(_ k: CityProp, _ p: SIMD2<Float>, _ yaw: Float, scale: Float = 1, color: SIMD3<Float> = rgb(0.5, 0.5, 0.5)) {
         props[k.rawValue].append(CityPropInstance(posScale: SIMD4(p.x, ground.height(p), p.y, scale * cityMetre), rot: SIMD4(cosf(yaw), sinf(yaw), 0, 0), color: SIMD4(color, 1)))
     }
-    static let paints = [rgb(0.55, 0.56, 0.57), rgb(0.02, 0.02, 0.022), rgb(0.62, 0.62, 0.60), rgb(0.12, 0.125, 0.13), rgb(0.28, 0.02, 0.018), rgb(0.02, 0.06, 0.18), rgb(0.60, 0.60, 0.58), rgb(0.05, 0.075, 0.06), rgb(0.22, 0.20, 0.17)]
+    /// Cars before the terminal, vehicles about the aircraft, and machines at rest on the quiet apron.
+    private func parkAt(_ a: CityAirfield, _ b: CityBlock, _ y: Float) {
+        let dev = input.development, seed = Int(truncatingIfNeeded: input.layout.seed & 0xFFFF), top = y + 0.24 * cityMetre
+        func put(_ k: CityProp, _ x: Float, _ z: Float, _ turn: Float, _ c: SIMD3<Float>, up: Float = 0) { let p = SIMD2(x, z) * cityMetre, c0 = cosf(b.yaw), s0 = sinf(b.yaw), yaw = b.yaw + turn; props[k.rawValue].append(CityPropInstance(posScale: SIMD4(b.x + p.x * c0 + p.y * s0, top + up * cityMetre, b.z - p.x * s0 + p.y * c0, cityMetre), rot: SIMD4(cosf(yaw), sinf(yaw), 0, 0), color: SIMD4(c, 1))) }
+        var n = 0; for row in 0..<3 { let x = a.backX + 14 + Float(row) * 6.2 - (row == 2 ? 0.8 : 0); var z = a.gate(0) - 20; while z < a.gate(4) + 20 { n += 1; let h = CityFleet.mix(seed, n, 3); if h % 100 < 62 { let k = CityFleet.car(dev, h >> 9); put(k, x, z, (h >> 7) % 4 == 0 ? .pi / 2 : -.pi / 2, CityFleet.paint(k, h >> 30)) }; z += 2.75 } }
+        for i in 0..<4 { let h = CityFleet.mix(seed, i, 5), k: CityProp = dev < 10.85 ? .oldBus : h % 2 == 0 ? .taxi : .coach; put(k, a.backX + 5.5, a.gate(1) + Float(i) * 21, .pi, CityFleet.paint(k, h)) }
+        for (i, k) in CityFleet.resting(dev).enumerated() { let s = CityFleet.shared.size(k), q = a.quiet, z = q.lowerBound + (q.upperBound - q.lowerBound) * [0.20, 0.50, 0.80, 0.42][i], x = i == 3 ? a.txX + 24 + s.z / 2 : a.noseX - 34 - Float(i) * 3; put(k, min(x, a.noseX - 40), z, i == 3 ? .pi / 2 : .pi / 2 + 0.5, CityFleet.liveries[Int(CityFleet.mix(seed, i, 7) % UInt64(CityFleet.liveries.count))]) }
+        // Service vehicles stand between the stands.
+        for i in 0..<CityAirfield.stands { let z = a.gate(i) - CityAirfield.gap / 2, l: [CityProp] = dev < 10.85 ? [.oldLorry, .oldVan] : [.tanker, .van, .boxlorry, .minibus]; for j in 0..<2 { let k = l[(i * 2 + j) % l.count]; put(k, a.noseX - 9 - Float(j) * 5, z + 2, j == 0 ? 0 : .pi, CityFleet.paint(k, CityFleet.mix(seed, i, 11 + j))) } }
+        if dev >= 10.85 { for j in 0..<2 { put(.fireengine, a.noseX + 14, a.quiet.upperBound - 14 - Float(j) * 5, -.pi / 2, CityFleet.paint(.fireengine, 0)) } }
+    }
 
     private func streetFurniture(streetLevel: [Int], paved: Bool, rng: inout SplitMix64) {
         let l = input.layout, dev = input.development, big = input.population >= 3000, lampKind: CityProp? = dev >= 10.6 ? .lampModern : dev >= 7.2 ? .lampOld : (big || input.population > 900) && dev >= 1 ? .lampTorch : nil
@@ -543,7 +687,7 @@ final class CityWorld {
                     t += (9 + 5 * rng.nextFloat()) * cityMetre } }
             if dev >= 9.6, streetLevel[si] == 2, s.width * roadScale > 0.11 || !main { var t: Float = 0.2; while t < s.length - 0.2 { let (p, tan) = s.sample(t / s.length); t += (6.6 + 4 * rng.nextFloat()) * cityMetre; let sd: Float = rng.nextFloat() < 0.5 ? 1 : -1; if rng.nextFloat() > (big ? 0.42 : 0.12) { continue }
                 let n = SIMD2(-tan.y, tan.x) * sd, q = p + n * (h + 0.004); if roadDistance(q) < -0.004 || standing.contains(where: { simd_distance($0, q) < 0.075 }) { continue }; standing.append(q)
-                let kinds: [CityProp] = dev < 10.9 ? [.oldCar] : [.sedan, .hatch, .suv, .sedan, .van, .hatch]; let f = tan * (sd > 0 ? -1 : 1); prop(kinds[Int(rng.next() % UInt64(kinds.count))], q, atan2f(f.x, f.y), color: Self.paints[Int(rng.next() % UInt64(Self.paints.count))]) } }
+                let f = tan * (sd > 0 ? -1 : 1), h = rng.next(), k: CityProp = h % 11 == 0 ? (dev < 10.85 ? .oldVan : .van) : CityFleet.car(dev, h >> 8); prop(k, q, atan2f(f.x, f.y), color: CityFleet.paint(k, rng.next())) } }
             if dev < 9.6, dev >= 1.5, rng.nextFloat() < 0.5 { let (p, tan) = s.sample(rng.nextFloat()), n = SIMD2(-tan.y, tan.x), q = p + n * (h + 0.03); if roadDistance(q) > 0.02, !insidePlot(q) { prop(.cart, q, atan2f(tan.x, tan.y)) } }
             // People who linger on the pavement.
             var t: Float = 0.1; while t < s.length { let (p, tan) = s.sample(t / s.length), n = SIMD2(-tan.y, tan.x) * (rng.nextFloat() < 0.5 ? 1 : -1), q = p + n * (h + sidewalk * 0.78); t += (big ? 11 : 26) * cityMetre * (0.6 + rng.nextFloat()); if roadDistance(q) < 0.02 || insidePlot(q) || inWater(q, margin: 0) { continue }
@@ -557,6 +701,7 @@ final class CityWorld {
     // MARK: Nature
 
     private func plant(_ k: CityTreeKind, _ p: SIMD2<Float>, _ s: Float, _ r: inout SplitMix64) {
+        if let s = strip, k != .grass { let (ax, az) = axes(s), d = p - s.c; if abs(simd_dot(d, ax)) < s.h.x + 1.1, abs(simd_dot(d, az)) < s.h.y + 1.6 { return } }      // nothing tall beside the runway
         let a = r.nextFloat() * 6.2832; trees[k.rawValue].append(CityTreeInstance(posScale: SIMD4(p.x, ground.height(p), p.y, s * cityMetre), rot: SIMD4(cosf(a), sinf(a), r.nextFloat(), r.nextFloat())))
     }
     private func tree(_ p: SIMD2<Float>, street: Bool, _ s: Float, _ r: inout SplitMix64) {

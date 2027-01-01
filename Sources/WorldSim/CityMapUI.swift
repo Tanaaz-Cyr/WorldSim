@@ -37,6 +37,8 @@ struct CityMapSnapshot {
     var temperatureC: Double
     var condition: WeatherCondition
     var solarElevationDeg: Double
+    /// Where the wind blows to, in metres a second: east and south.
+    var wind = SIMD2<Float>(4, 2)
 
     /// Neutral fair-weather snapshot for the off-screen renderer (`CityShot`).
     static func sample(population: Double, development: Double) -> CityMapSnapshot {
@@ -56,6 +58,14 @@ extension CityMapSnapshot {
 
     /// The region's day count starts at 1 when the world begins; this turns it into a day of the year.
     static func calendarDay(_ r: RegionInfo?) -> Int { (r?.localDay ?? 1) + Int(WeatherSimulation.startDayOfYear) }
+
+    static func wind(_ r: RegionInfo) -> SIMD2<Float> { let a = r.windDirDeg * .pi / 180; return SIMD2(Float(-sin(a)), Float(cos(a))) * Float(r.windSpeedMS) }
+    /// The same place at another moment, given in seconds of its own time since the world began.
+    mutating func move(to raw: Double) {
+        let d = floor(raw / 86400); localSeconds = raw - d * 86400; calendarDay = Int(d) + 1 + Int(WeatherSimulation.startDayOfYear)
+        season = CitySeason.on(dayOfYear: Double(calendarDay - 1) + localSeconds / 86400, latitude: latitude)
+    }
+    var moment: Double { Double(calendarDay - 1 - Int(WeatherSimulation.startDayOfYear)) * 86400 + localSeconds }
 
     init(city c: City, nation n: Nation?, region r: RegionInfo?) {
         population = c.population
@@ -91,6 +101,7 @@ extension CityMapSnapshot {
         temperatureC = r?.tempC ?? 15
         condition = r?.condition ?? .clear
         solarElevationDeg = r?.solarElevationDeg ?? 35
+        if let r { wind = Self.wind(r) }
     }
 }
 
@@ -270,7 +281,7 @@ struct CityMapWindowView: View {
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8))
                                     .overlay(alignment: .topTrailing) {
-                                        Text("CLICK A PERSON TO FOLLOW THEM · DRAG TO PAN · RIGHT-DRAG TO ROTATE · SCROLL TO ZOOM · DOUBLE-CLICK TO RESET")
+                                        Text((app.paused ? "PAUSED · " : "") + "CLICK A PERSON TO FOLLOW THEM · DRAG TO PAN · RIGHT-DRAG TO ROTATE · SCROLL TO ZOOM · DOUBLE-CLICK TO RESET")
                                             .font(.system(size: 8.2, weight: .bold, design: .rounded))
                                             .tracking(0.8)
                                             .foregroundColor(Color.white.opacity(0.72))
@@ -330,6 +341,8 @@ struct CityMapWindowView: View {
                             VStack(alignment: .leading, spacing: 9) {
                                 CityConditionsCard(lat: c.lat, lon: c.lon, snapshot: snap, region: app.cityMapRegion)
                                 if let l = c.leader { CityLeaderCard(leader: l, day: app.civilDays, open: { app.meetLeader(of: c.id) }) { app.choosingLeader = true } }
+                                CityFaithCard(city: c, faiths: app.faiths, layout: app.cityMapLayout, snapshot: snap, day: app.civilDays, introduce: { app.openFaith(.new, in: c.id) }, teach: { app.faithDesk = .teach($0.id) }, record: { app.faithDesk = .record }, canonize: { app.openFaith(.saint($0.id), in: c.id) })
+                                CityVenuesCard(city: c, era: nation?.era ?? 0, day: app.civilDays)
                                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                                     CivStatTile(label: "Population", value: formatCompactNumber(c.population), sub: "level \(c.level) · \(formatAnnualGrowth((c.birthRate ?? 0) - (c.deathRate ?? 0)))")
                                     CivStatTile(label: "Crime rate", value: "\(Int((crime * 100).rounded()))%", sub: crimeT.0, tint: crimeT.1)
@@ -366,6 +379,7 @@ struct CityMapWindowView: View {
                                     if infra.banks > 0 { budgetLine("Banks", value: infra.banks, expense: true) }
                                     if infra.civic > 0 { budgetLine("Civic buildings", value: infra.civic, expense: true) }
                                     if infra.docks > 0 { budgetLine("Docks", value: infra.docks, expense: true) }
+                                    if infra.venues > 0 { budgetLine("Places that draw people", value: infra.venues, expense: true) }
                                     Divider().overlay(Color.white.opacity(0.08))
                                     let cityNet = cityTax - cityMaint - infra.total
                                     HStack(spacing: 6) {
@@ -626,6 +640,14 @@ struct CityMapWindowView: View {
             }
             if app.choosingLeader, let id = app.cityMapCityID, let c = app.cities.first(where: { $0.id == id }) {
                 LeaderChooser(city: c, day: app.civilDays, pick: { app.selectCityLeader(cityID: id, candidateID: $0.id); app.choosingLeader = false }, close: { app.choosingLeader = false })
+            }
+            if let desk = app.faithDesk, let id = app.cityMapCityID, let c = app.cities.first(where: { $0.id == id }) {
+                let old: Faith? = { if case .teach(let f) = desk { return app.faiths.first { $0.id == f } }; return nil }()
+                switch desk {
+                case .record: FaithRecord(city: c, cities: app.cities, faiths: app.faiths, day: app.civilDays, canonize: { app.openFaith(.saint($0.id), in: id) }, close: { app.faithDesk = nil })
+                case .saint(let f): SaintChooser(faith: app.faiths.first { $0.id == f }?.name ?? "", city: c.name, people: app.saintCandidates, day: app.civilDays, pick: { app.canonize($0, faith: f, in: id); app.faithDesk = nil }, close: { app.faithDesk = nil })
+                default: FaithDesigner(city: c, existing: old, biome: app.cityMapLayout?.biome ?? .temperateForest, era: app.nations.indices.contains(c.ownerIndex) ? app.nations[c.ownerIndex].era : 0, people: app.saintCandidates, day: app.civilDays, done: { app.bringFaith($0, to: id, saint: $1); app.faithDesk = nil }, close: { app.faithDesk = nil }).id("\(desk)")
+                }
             }
         }
         .preferredColorScheme(.dark)

@@ -118,10 +118,22 @@ struct CityWorkplan {
     /// Animals that stay about one spot.
     struct Herd { var center: SIMD2<Float>, radius: Float, beasts: [(CityBeast, SIMD2<Float>, Float, SIMD3<Float>)], penned: Bool }
     /// Work done along a line, to and fro: `walk` all the way, or `work` for `dwell` seconds after every `stride` metres.
-    struct Row { var a: SIMD2<Float>, b: SIMD2<Float>, trade: CityTrade, walk: CityAct, work: CityAct?, pace: Float, stride: Float = 1, dwell: Float = 5 }
+    struct Row { var a: SIMD2<Float>, b: SIMD2<Float>, trade: CityTrade, walk: CityAct, work: CityAct?, pace: Float, stride: Float = 1, dwell: Float = 5, lift: Float = 0 }
+    var hunts: [CityHunt] = []
     var sites: [Site] = [], posts: [Post] = [], rows: [Row] = [], herds: [Herd] = [], pastures: [SIMD2<Float>] = []
     /// Front doors of homes and of public buildings, and the customers' side of market stalls: place and the way they face.
     var doors: [(SIMD2<Float>, Float)] = [], halls: [(SIMD2<Float>, Float)] = [], stalls: [(SIMD2<Float>, Float)] = [], parks: [(SIMD2<Float>, Float, Float)] = [], pupils: [(SIMD2<Float>, Float)] = []
+    /// A place of worship: its own frame is in metres, with +z towards the street.
+    struct Shrine { var worship: CityWorship, pos: SIMD2<Float>, yaw: Float, shape: CityShrine, name: String, y: Float = 0
+        func at(_ x: Float, _ z: Float) -> SIMD2<Float> { let c = cosf(yaw), s = sinf(yaw); return pos + SIMD2(x * c + z * s, -x * s + z * c) * cityMetre } }
+    /// A place where children play: swings (and how high they hang, 0 = none), a ring, a ball, and open grass to run on.
+    struct Green { var pos: SIMD2<Float>, yaw: Float, size: SIMD2<Float>, swings: [SIMD2<Float>] = [], pivot: Float = 0, ring: SIMD2<Float>?, ball: SIMD2<Float>?, run: (SIMD2<Float>, SIMD2<Float>)?, name: String
+        func at(_ p: SIMD2<Float>) -> SIMD2<Float> { let c = cosf(yaw), s = sinf(yaw); return pos + SIMD2(p.x * c + p.y * s, -p.x * s + p.y * c) * cityMetre } }
+    /// Small holy places by the road: where, and the way they face.
+    var waysides: [(SIMD2<Float>, Float)] = []
+    var shrines: [Shrine] = [], greens: [Green] = []
+    /// Where the whole place comes together for a feast: middle, radius in metres, way it faces.
+    var square: (pos: SIMD2<Float>, radius: Float, yaw: Float)?
     /// Where game is stalked, and where wood is cut.
     var hunting: SIMD2<Float>?, forest: SIMD2<Float>?, water: SIMD2<Float>?
 
@@ -235,14 +247,14 @@ struct CityWorkshop {
             piece(-0.10, 0.62); a.f.cylinder(0, 0, -0.1, 0.52, 0.26, 0.24, 12, Mat.bark, Self.wood); let iron = rgb(0.11, 0.11, 0.115); if era >= 2 { a.f.box(-0.09, 0.09, 0.52, 0.66, -0.13, 0.13, Mat.metal, iron); a.f.box(-0.24, 0.20, 0.66, 0.80, -0.075, 0.075, Mat.metal, iron, bottom: true); a.stick([V(0.18, 0.75, 0), V(0.34, 0.77, 0), V(0.46, 0.78, 0)], 0.055, 0.010, Mat.metal, iron, sides: 8) } else { a.stone(0, 0.48, 0, 0.26, Self.stone) }
             post(0.0, 0.06, 0, .smith, CityAct(clip: "Strike", tool: .hammer, load: .tongs, doing: era == 1 ? "hammering bronze" : "forging at the anvil")); piece(1.6, -1.2); bench(1.5, 0.6); for i in 0..<5 { a.f.box(-0.6 + Float(i) * 0.26, -0.55 + Float(i) * 0.26, 0.80, 0.82, -0.2, 0.2, Mat.metal, iron * 2) }; post(1.6, -0.45, .pi, .smith, CityAct(clip: "Bench", doing: "finishing tools")); piece(1.9, 0.9); vat(0.34, 0.58, rgb(0.03, 0.04, 0.045))
         case .carpentry:
-            piece(-1.5, -0.7); for s in [Float(-1), 1] { for q in [Float(-1), 1] { a.f.beam(V(s * 0.8, 0.76, 0), V(s * 0.8, -0.1, q * 0.30), 0.07, Mat.timber, Self.wood) } }; a.f.box(-1.2, 1.2, 0.76, 0.84, -0.16, 0.16, Mat.planks, Self.pale, bottom: true); post(-1.5, -1.22, 0, .carpenter, CityAct(clip: "Scrape", tool: era == 0 ? .handstone : .plane, doing: era == 0 ? "smoothing a pole" : "planing a board"))
-            piece(1.5, 0.3); a.stick([V(-1.3, 0.24, 0), V(0, 0.25, 0.02), V(1.4, 0.23, 0)], 0.20, 0.17, Mat.bark, Self.wood * 1.2, sides: 10); post(1.5, -0.72, 0, .carpenter, CityAct(clip: "Hoe", tool: era == 0 ? .axeStone : .axe, doing: "hewing a log")); if era >= 1 { piece(-1.2, 1.5); bench(1.6, 0.6, h: 0.86); a.f.box(-0.5, 0.3, 0.86, 0.94, -0.10, 0.02, Mat.planks, Self.pale); post(-1.2, 0.95, 0, .carpenter, CityAct(clip: "Strike", tool: .mallet, load: nil, doing: "cutting a joint")) }
+            piece(-1.5, -0.7); for s in [Float(-1), 1] { for q in [Float(-1), 1] { a.f.beam(V(s * 0.8, 0.76, 0), V(s * 0.8, -0.1, q * 0.30), 0.07, Mat.timber, Self.wood) } }; a.f.box(-1.2, 1.2, 0.76, 0.84, -0.16, 0.16, Mat.planks, Self.pale, bottom: true); post(-1.5, -1.22, 0, .carpenter, CityAct(clip: "Plane", tool: era == 0 ? .handstone : .plane, doing: era == 0 ? "smoothing a pole" : "planing a board"))
+            piece(1.5, 0.3); a.stick([V(-1.3, 0.24, 0), V(0, 0.25, 0.02), V(1.4, 0.23, 0)], 0.20, 0.17, Mat.bark, Self.wood * 1.2, sides: 10); post(1.5, -0.90, 0, .carpenter, CityAct(clip: "Chop", tool: era == 0 ? .axeStone : .axe, doing: "hewing a log")); if era >= 1 { piece(-1.2, 1.5); bench(1.6, 0.6, h: 0.86); a.f.box(-0.5, 0.3, 0.86, 0.94, -0.10, 0.02, Mat.planks, Self.pale); post(-1.2, 0.95, 0, .carpenter, CityAct(clip: "Strike", tool: .mallet, load: nil, doing: "cutting a joint")) }
             piece(1.9, -1.8); if era == 0 { a.firewood(0, 0) } else { for i in 0..<9 { let y = Float(i / 3) * 0.10, z = Float(i % 3) * 0.26 - 0.26; a.f.box(-1.4, 1.4, y, y + 0.07, z - 0.11, z + 0.11, Mat.planks, Self.pale * a.r(0.8, 1.15), bottom: true) } }; piece(-1.5, -0.7); for _ in 0..<40 { let g = a.r(0, 6.28), q = a.r(0, 0.9); a.f.dome(cosf(g) * q, 0.008, sinf(g) * q, V(0.04, 0.012, 0.03), 0, 1.57, 5, 2, Mat.thatch, rgb(0.50, 0.38, 0.22)) }
         case .masonry:
             for (x, z, s) in [(Float(-1.4), Float(0.55), Float(1)), (1.3, 0.75, 0.9)] { piece(x, z); a.f.box(-0.45 * s, 0.45 * s, 0, 0.80, -0.30, 0.30, era >= 9 ? Mat.clay : Mat.sandstone, Self.stone * 1.3); post(x, z - 0.72, 0, .mason, CityAct(clip: "Strike", tool: .mallet, load: nil, doing: "dressing a block of stone")) }
             piece(0, -1.9); let brick = era >= 9; for r in 0..<3 { for i in 0..<(6 - r) { let x = -1.9 + Float(i) * 0.72 + Float(r % 2) * 0.36; a.f.box(x, x + 0.69, Float(r) * 0.36, Float(r) * 0.36 + 0.34, -0.25, 0.25, brick ? Mat.redBrick : Mat.sandstone, (brick ? rgb(0.36, 0.15, 0.09) : Self.stone * 1.25) * a.r(0.85, 1.12)) } }; post(1.4, -1.15, .pi, .mason, CityAct(clip: "Bench", doing: "laying a course")); for _ in 0..<30 { piece(a.r(-2.2, 2.2), a.r(-0.6, 1.8)); a.stone(0, 0, 0, a.r(0.02, 0.06), Self.stone) }
         case .woodpile:
-            piece(-0.2, 0.4); a.f.cylinder(0, 0, -0.1, 0.42, 0.24, 0.22, 12, Mat.bark, Self.wood, cap: Mat.planks, capCol: Self.pale); post(-0.2, -0.62, 0, .woodcutter, CityAct(clip: "Hoe", tool: era == 0 ? .axeStone : .axe, doing: "splitting firewood")); for (x, z) in [(Float(1.4), Float(-0.6)), (1.4, 0.4), (-1.7, -0.4)] { piece(x, z, a.r(-0.2, 0.2)); a.firewood(0, 0) }
+            piece(-0.2, 0.4); a.f.cylinder(0, 0, -0.1, 0.42, 0.24, 0.22, 12, Mat.bark, Self.wood, cap: Mat.planks, capCol: Self.pale); post(-0.2, -0.80, 0, .woodcutter, CityAct(clip: "Chop", tool: era == 0 ? .axeStone : .axe, doing: "splitting firewood")); for i in 0..<7 { let g = 0.3 + Float(i) * 0.52, q = a.r(0.48, 0.78), t = a.r(0, 3.1), d = V(cosf(t), 0, sinf(t)) * 0.17, m = V(-0.2 + cosf(g) * q, 0.05, 0.4 + sinf(g) * q); piece(0, 0); a.stick([m - d, m + d], 0.065, 0.055, Mat.planks, Self.pale * a.r(0.8, 1.1), sides: 5) }; for (x, z) in [(Float(1.4), Float(-0.6)), (1.4, 0.4), (-1.7, -0.4)] { piece(x, z, a.r(-0.2, 0.2)); a.firewood(0, 0) }
         case .cobbler:
             piece(0, -0.5); shed(3.4, 2.2); for (x, t) in [(Float(-0.7), Float(0.2)), (0.8, -0.2)] { seat(x, 0, t, .cobbler, CityAct(clip: "Tap", tool: .hammer, load: nil, doing: era <= 2 ? "working leather into bags and belts" : "nailing a sole")); piece(x, 0, t); a.f.box(-0.02, 0.14, 0.40, 0.50, 0.28, 0.46, Mat.clay, rgb(0.20, 0.10, 0.05), bottom: true) }
             piece(0, -1.2); bench(2.4, 0.4, h: 0.9); for i in 0..<7 { let x = -1.0 + Float(i) * 0.33; for s in [Float(-0.05), 0.05] { a.f.dome(x + s, 0.90, 0.04, V(0.040, 0.060, 0.12), 0, 1.57, 8, 3, Mat.clay, rgb(0.17, 0.085, 0.04) * a.r(0.6, 1.5)); if i % 2 == 0 { a.f.cylinder(x + s, -0.05, 0.92, 1.16, 0.045, 0.052, 8, Mat.clay, rgb(0.15, 0.075, 0.035)) } } }

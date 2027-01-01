@@ -20,9 +20,9 @@ final class CityWorks {
         var homes: Int { lock.lock(); defer { lock.unlock() }; return jobs.values.lazy.filter { !$0.hall }.count }
         func wantsHall(_ day: Double) -> Bool { lock.lock(); defer { lock.unlock() }; return day >= rest && !jobs.values.contains { $0.hall } }
         /// Work begins. Those first seen when a city is opened are already some way along.
-        func begin(_ k: UInt64, day: Double, length: Double, hall: Bool) -> Job {
+        func begin(_ k: UInt64, day: Double, length: Double, hall: Bool, from: Double? = nil) -> Job {
             lock.lock(); defer { lock.unlock() }; let f = hall ? 0.44 : [0.46, 0.14, 0.70, 0.30, 0.84, 0.56, 0.22][count % 7]; var j = Job(key: k, start: opened ? day : day - length * f, length: length, hall: hall); if !hall { count += 1 }
-            if let p = CityWorks.pinned { j.start = day - length * p }; jobs[k] = j; built.remove(k); return j
+            if let from { j.start = from }; if let p = CityWorks.pinned { j.start = day - length * p }; jobs[k] = j; built.remove(k); return j
         }
         func open() { lock.lock(); opened = true; lock.unlock() }
         /// Strikes off what is finished. Returns whether anything was.
@@ -74,6 +74,8 @@ final class CityWorks {
         /// A point of the site's own frame (metres) in the world, and the height of the land there above the building's floor.
         func at(_ x: Float, _ z: Float) -> SIMD2<Float> { pos + SIMD2(x * c + z * s, -x * s + z * c) * cityMetre }
         private func land(_ x: Float, _ z: Float) -> Float { (ground.height(at(x, z)) - y) / cityMetre }
+        /// Whether a point is within the walls as far as they stand, or so near that the camera would look through them.
+        func inside(_ q: SIMD3<Float>, _ p: Float) -> Bool { let v = (SIMD2(q.x, q.z) - pos) / cityMetre, x = v.x * c - v.y * s, z = v.x * s + v.y * c; return abs(x) < w / 2 + 0.5 && abs(z) < d / 2 + 0.5 && (q.y - y) / cityMetre < walls(p) + 0.3 }
         var center: SIMD3<Float> { SIMD3(pos.x, y + top * 0.4 * cityMetre, pos.y) }
         var radius: Float { (max(w, d) + top + 8) * cityMetre }
 
@@ -273,7 +275,7 @@ final class CityWorks {
             if kind == .hut {
                 let skin = p > 0.34; switch j {
                 case 0: return p < 0.30 ? stand(-X * 0.5, Z * 0.62, 2.6, job(p < 0.08 ? "Strike" : "Dig", p < 0.08 ? .hammerStone : .paddle, p < 0.08 ? "driving in the pegs" : "digging holes for the poles")) : stand(-X * 0.35, Z * 0.95, .pi, job("Upright", nil, skin ? "tying on the covering" : "lashing the poles together"))
-                case 1: return stand(A.x + 0.2, A.y + 0.85, .pi, job("Hoe", era == 0 ? .axeStone : .axe, "trimming poles for the hut"))
+                case 1: return stand(A.x + 0.2, A.y + 1.20, .pi, job("Chop", era == 0 ? .axeStone : .axe, "trimming poles for the hut"))
                 case 2: return carry(skin ? C : A, SIMD2(X * 0.4, Z * 0.95), skin ? job("WalkCarry", nil, "carrying thatch for the hut", load: .sheaf) : job("WalkCarry", nil, "carrying poles for the hut", load: .firewood), empty, 0.1)
                 default: return skin ? stand(X * 0.75, Z * 0.72, .pi + 0.8, job("Upright", nil, "daubing the wall with mud")) : stand(C.x, C.y, .pi, job("Gather", nil, "bundling grass for the roof", load: .sheaf)) }
             }
@@ -281,12 +283,12 @@ final class CityWorks {
             if p < 0.05 { switch j { case 0: return stand(-X + 0.3, Z + 0.75, .pi, job("Strike", .mallet, "driving in the corner pegs")); case 1: return stand(X - 0.3, Z + 0.75, .pi, job("Staff", .crook, "stretching the line for the walls")); case last: return boss; default: return j % 2 == 0 ? carry(A, B, job("WalkShoulder", .planks, "bringing in timber"), empty, Float(j) * 0.17) : stand(-X + Float(j) * 1.1, Z + 0.9, .pi, job("Dig", .spade, "clearing the ground")) } }
             if p < 0.20 { switch j { case 0, 1, 3: return stand([-X * 0.55, X * 0.1, 0, X * 0.66][j], Z + 0.95, .pi, job("Dig", old ? .paddle : .spade, "digging the footings of \(name)")); case 2: return stand(X * 0.38, Z * 0.2, 2.2, job("Hoe", old ? .hoe : .pick, "breaking the ground for \(name)")); case 4: return p > 0.12 ? stand(-X * 0.1, Z * 0.72, 0, job("Strike", .mallet, "bedding the first stones")) : carry(SIMD2(0, Z + 1.1), A, job("WalkPush", nil, "wheeling earth away", load: .barrow, color: rgb(0.20, 0.14, 0.09)), empty, 0.2); case last: return boss; default: return carry(A, SIMD2(X * 0.6, Z + 1.2), job("WalkCarry", nil, "carrying \(heavy)", load: masonry ? bricks : .firewood), empty, Float(j) * 0.21) } }
             let face = Z + 0.84; func aloft(_ x: Float, _ a: CityAct) -> Hand { lift > 0 ? stand(x, face, .pi, a, up: lift + (x == 0 ? 0 : 0)) : stand(x, Z + 0.62, .pi, a) }
-            if p >= 0.90 { switch j { case 0: return aloft(-X * 0.5, job("Upright", nil, modern ? "painting the front of \(name)" : "finishing the front of \(name)")); case 1: return stand(0.1, Z + 0.72, .pi, job("Bench", nil, "fitting the door")); case 2: return stand(B.x, B.y - 0.55, 0, job("Scrape", .plane, "planing a door")); case 3: return stand(X * 0.5, Z + 1.2, 1.4, job("Sweep", .broom, "sweeping up the site")); case last: return boss; default: return carry(SIMD2(X * 0.4, Z + 1.2), A, job("WalkShoulder", .planks, "taking down the scaffold"), empty, Float(j) * 0.19) } }
+            if p >= 0.90 { switch j { case 0: return aloft(-X * 0.5, job("Upright", nil, modern ? "painting the front of \(name)" : "finishing the front of \(name)")); case 1: return stand(0.1, Z + 0.72, .pi, job("Bench", nil, "fitting the door")); case 2: return stand(B.x, B.y - 0.55, 0, job("Plane", .plane, "planing a door")); case 3: return stand(X * 0.5, Z + 1.2, 1.4, job("Sweep", .broom, "sweeping up the site")); case last: return boss; default: return carry(SIMD2(X * 0.4, Z + 1.2), A, job("WalkShoulder", .planks, "taking down the scaffold"), empty, Float(j) * 0.19) } }
             let roofWork = thatched ? "laying thatch on the roof" : p < 0.72 ? "nailing up the rafters" : "laying the roof"
             switch j {
             case 0: return aloft(-X * 0.62, roofing ? job("Upright", nil, roofWork) : masonry ? job("Bench", nil, modern ? "laying bricks for \(name)" : "laying stones for \(name)") : job("Upright", nil, "pegging the wall timbers"))
             case 1: return aloft(X * 0.18, roofing ? job("Upright", nil, roofWork) : masonry ? job("Bench", nil, modern ? "pointing the brickwork" : "setting a course of stone") : job("Upright", nil, "boarding the wall"))
-            case 2: return stand(B.x - 0.2, B.y - 0.52, 0, job("Scrape", .plane, "trimming a beam"))
+            case 2: return stand(B.x - 0.2, B.y - 0.52, 0, job("Plane", .plane, "trimming a beam"))
             case 3: return masonry && !roofing ? stand(D.x, D.y + 0.72, .pi, job("Dig", .spade, "mixing mortar")) : carry(B, SIMD2(-X * 0.2, Z + 1.7), job("WalkShoulder", .planks, "carrying rafters"), empty, 0.4)
             case 4: return !modern && masonry ? stand(A.x + 1.7, A.y + 0.1, -1.57, job("Strike", .mallet, "dressing stone for \(name)")) : aloft(X * 0.60, roofing ? job("Upright", nil, roofWork) : job("Upright", nil, kind == .frame ? "bolting on a panel" : "raising the scaffold"))
             case last: return boss

@@ -398,16 +398,18 @@ struct InfrastructureExpenses: Codable, Equatable {
     var banks: Double = 0
     var civic: Double = 0
     var docks: Double = 0
+    /// Graveyards, halls, arenas, theatres and the like (see CityVenues.swift).
+    var venues: Double = 0
     var total: Double {
         footpaths + roads + waterSupply + powerPlants + walls + schools + colleges
-            + universities + hospitals + parks + banks + civic + docks
+            + universities + hospitals + parks + banks + civic + docks + venues
     }
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case footpaths, roads, waterSupply, powerPlants, walls, schools, colleges,
-             universities, hospitals, parks, banks, civic, docks
+             universities, hospitals, parks, banks, civic, docks, venues
     }
 
     /// Tolerant decoding for saves made before a category existed.
@@ -426,6 +428,7 @@ struct InfrastructureExpenses: Codable, Equatable {
         banks = try c.decodeIfPresent(Double.self, forKey: .banks) ?? 0
         civic = try c.decodeIfPresent(Double.self, forKey: .civic) ?? 0
         docks = try c.decodeIfPresent(Double.self, forKey: .docks) ?? 0
+        venues = try c.decodeIfPresent(Double.self, forKey: .venues) ?? 0
     }
 
     mutating func add(_ other: InfrastructureExpenses) {
@@ -433,7 +436,7 @@ struct InfrastructureExpenses: Codable, Equatable {
         powerPlants += other.powerPlants; walls += other.walls
         schools += other.schools; colleges += other.colleges; universities += other.universities
         hospitals += other.hospitals; parks += other.parks; banks += other.banks
-        civic += other.civic; docks += other.docks
+        civic += other.civic; docks += other.docks; venues += other.venues
     }
 
     func scaled(by f: Double) -> InfrastructureExpenses {
@@ -442,7 +445,7 @@ struct InfrastructureExpenses: Codable, Equatable {
         e.powerPlants = powerPlants * f; e.walls = walls * f
         e.schools = schools * f; e.colleges = colleges * f; e.universities = universities * f
         e.hospitals = hospitals * f; e.parks = parks * f; e.banks = banks * f
-        e.civic = civic * f; e.docks = docks * f
+        e.civic = civic * f; e.docks = docks * f; e.venues = venues * f
         return e
     }
 }
@@ -826,6 +829,12 @@ struct City: Codable, Identifiable {
     var leaderCandidates: [CityLeader]? = nil
     /// People put forward so far: seeds the next one.
     var leaderSerial: Int? = nil
+    /// What its people believe (see CityFaith.swift), the largest faith first.
+    var faiths: [FaithShare]? = nil
+    /// Its people and what they believed, counted again and again since it was founded (see CitySaint.swift).
+    var census: [FaithCount]? = nil
+    /// Graveyard, halls, arenas and the like, and what the city can carry of them (see CityVenues.swift).
+    var venues: VenueBooks? = nil
 
     init(name: String, cellIndex: Int, lat: Double, lon: Double, ownerIndex: Int, founderIndex: Int, isCapital: Bool, population: Double, foundedDay: Double) {
         self.name = name
@@ -838,6 +847,11 @@ struct City: Codable, Identifiable {
         self.population = population
         self.foundedDay = foundedDay
     }
+}
+
+extension City {
+    /// Gives every city tastes of its own.
+    var venueSeed: UInt64 { UInt64(bitPattern: Int64(cellIndex)) &* 0x9E37_79B9_7F4A_7C15 ^ UInt64(bitPattern: Int64(foundedDay)) }
 }
 
 struct CivWar: Codable, Identifiable {
@@ -1022,6 +1036,7 @@ struct CivSnapshot: Codable {
     var pendingSpatialDays: Double
     var revision: Int
     var warHistory: [CivWarRecord]? = nil
+    var faiths: [Faith]? = nil
 }
 
 // MARK: - Civilization simulation
@@ -1038,6 +1053,9 @@ final class CivilizationSimulation {
 
     private(set) var nations: [Nation] = []
     private(set) var cities: [City] = []
+    /// Every religion there has been.
+    private(set) var faiths: [Faith] = []
+    private var faithDay: Double?
     private(set) var wars: [CivWar] = []
     /// Called the moment any war breaks out.
     var onWarStarted: (() -> Void)?
@@ -1309,7 +1327,8 @@ final class CivilizationSimulation {
             rngState: rng.state,
             pendingSpatialDays: pendingSpatialDays,
             revision: revision,
-            warHistory: warHistory
+            warHistory: warHistory,
+            faiths: faiths
         )
     }
 
@@ -1350,6 +1369,7 @@ final class CivilizationSimulation {
         }
         wars = snapshot.wars
         warHistory = snapshot.warHistory ?? []
+        faiths = snapshot.faiths ?? []; faithDay = nil
         tradeLinks = snapshot.tradeLinks ?? []
         for i in tradeLinks.indices {
             tradeLinks[i].a = min(tradeLinks[i].a, tradeLinks[i].b)
@@ -1364,6 +1384,7 @@ final class CivilizationSimulation {
         // far-flung territory that lies outside every city's reach.
         enforceCityBounds()
         updateLeaders()      // saves from before cities had leaders
+        updateFaiths()
         lastCityBoundsDay = elapsedDays
         for i in nations.indices where nations[i].isFounded {
             refreshNationFacilities(index: i)
@@ -1652,7 +1673,7 @@ final class CivilizationSimulation {
         capital.gdp = cityGDP(pop: pop, nation: n)
         capital.crimeRate = cityCrimeRate(capital, n)
         cities.append(capital)
-        defer { updateLeaders() }
+        defer { updateLeaders(); updateFaiths() }
         n.capitalCityID = capital.id
         n.citiesFounded = 1
         n.population = pop
@@ -2572,6 +2593,7 @@ final class CivilizationSimulation {
         e.banks = Double(f.banks) * unit * 0.70
         e.civic = Double(f.civic) * unit * 0.90
         e.docks = Double(f.docks) * unit * 0.80
+        if let v = c.venues { e.venues = v.weight() * VenueBooks.purse(people: pop, era: n.era) }
         return e
     }
 
@@ -3189,6 +3211,7 @@ final class CivilizationSimulation {
         if let wn = city.wallsName, !wn.isEmpty { b.append(wn) }
         if city.level >= 5 { b.append("Grand Plaza") }
         if city.level >= 7 { b.append("Academy") }
+        for v in city.venues?.list ?? [] where v.open(elapsedDays) { b.append(v.kind.title(era: n.era)) }
         for name in facilityBuildingNames(city.facilities ?? CityFacilities()) where !b.contains(name) {
             b.append(name)
         }
@@ -3845,7 +3868,7 @@ final class CivilizationSimulation {
         let hasLiving = nations.contains { $0.isFounded && $0.isAlive }
         guard hasLiving else { return }
         countCities()
-        defer { countCities(); updateLeaders() }
+        defer { countCities(); updateLeaders(); updateFaiths() }
         advanceContinuous(dtDays: dtDays, weather: w)
         pendingSpatialDays += dtDays
         // Spatial work normally runs in 0.125-day chunks. Very large steps (year
@@ -3873,6 +3896,105 @@ final class CivilizationSimulation {
             if let now = cities[ci].leader?.portrait, now != before { pictured![now, default: 0] += 1; if let b = before { pictured![b, default: 1] -= 1 } }
             revision += 1
         }
+    }
+
+    private func biome(ofCity c: City) -> Biome { weather.flatMap { $0.biome.indices.contains(c.cellIndex) ? Biome(rawValue: $0.biome[c.cellIndex]) : nil } ?? .grassland }
+    /// Gives every new city the beliefs of those who founded it and, once a month, lets faiths spread, fade and arise.
+    private func updateFaiths() {
+        func alive(_ i: Int) -> Bool { nations.indices.contains(i) && nations[i].isFounded && nations[i].isAlive }
+        for ci in cities.indices where cities[ci].faiths?.isEmpty != false && alive(cities[ci].ownerIndex) {
+            let c = cities[ci], kin = cities.indices.filter { $0 != ci && cities[$0].ownerIndex == c.ownerIndex && cities[$0].faiths?.isEmpty == false }
+            func d(_ k: Int) -> Double { let a = cities[k], x = abs(a.lon - c.lon); return abs(a.lat - c.lat) + min(x, 360 - x) * cos(c.lat * .pi / 180) }
+            if let k = kin.min(by: { d($0) < d($1) }) { cities[ci].faiths = cities[k].faiths!.map { FaithShare(faith: $0.faith, share: $0.share, since: c.foundedDay) } }
+            else {
+                var h: UInt64 = 0xcbf2_9ce4_8422_2325; for b in c.id.uuidString.utf8 { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3 }; var r = SplitMix64(seed: h)
+                let f = FaithHistory.first(era: nations[c.ownerIndex].era, biome: biome(ofCity: c), city: c.name, day: c.foundedDay, &r); faiths.append(f); cities[ci].faiths = [FaithShare(faith: f.id, share: 1, since: c.foundedDay)]
+            }
+            FaithHistory.settle(&cities[ci].faiths!, day: c.foundedDay); revision += 1
+        }
+        if cities.contains(where: { $0.faiths != nil && $0.census == nil }) { count() }
+        guard let last = faithDay, elapsedDays >= last else { faithDay = elapsedDays; return }
+        let years = (elapsedDays - last) / 365.2425; guard years >= 1.0 / 12 else { return }; faithDay = elapsedDays
+        let known = Dictionary(faiths.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }), before = cities
+        // Where a saint is, people listen; and a faith whose saint lives, or that is young, is not forgotten for being small.
+        var gifts: [UUID: [UUID: Double]] = [:]; for f in faiths { if let s = f.saint { gifts[s.city, default: [:]][f.id] = Saint.gift(s.persuasion) } }; let keep = Set(faiths.filter { $0.saint != nil || $0.byPlayer == true && elapsedDays - $0.bornDay < 80 * 365.2425 }.map(\.id))
+        for ci in cities.indices where alive(cities[ci].ownerIndex) {
+            guard var mine = cities[ci].faiths else { continue }; let c = before[ci]; var near: [([FaithShare], Double)] = []
+            for (k, o) in before.enumerated() where k != ci { guard let f = o.faiths else { continue }; let x = abs(o.lon - c.lon), d = abs(o.lat - c.lat) + min(x, 360 - x) * cos(c.lat * .pi / 180), own = o.ownerIndex == c.ownerIndex; if own || d < 18 { near.append((f, (own ? 1 : 0.25) / (1 + d / 6))) } }
+            FaithHistory.step(&mine, faiths: known, era: nations[c.ownerIndex].era, day: elapsedDays, years: years, near: near, city: c.id, gift: gifts[c.id] ?? [:], keep: keep); cities[ci].faiths = mine
+        }
+        walkSaints(years)
+        // Now and then someone somewhere hears a new voice.
+        for i in nations.indices where alive(i) && nations[i].population > 400 {
+            var r = SplitMix64(seed: UInt64(bitPattern: Int64(elapsedDays * 24)) ^ UInt64(i) &* 0x9E37_79B9_7F4A_7C15); guard Double(r.nextFloat()) < years * 0.0016 else { continue }
+            let own = cities.indices.filter { cities[$0].ownerIndex == i }; guard !own.isEmpty else { continue }; let ci = own[Int(r.next() % UInt64(own.count))], now = known[cities[ci].faiths?.first?.faith ?? UUID()]?.form ?? .spirits, e = nations[i].era, x = r.nextFloat()
+            let form: FaithForm = now == .spirits ? .idols : now == .idols ? (e >= 1 ? .gods : .spirits) : now == .gods ? (e >= 2 ? .one : .gods) : x < 0.7 ? .one : .gods
+            bring(FaithHistory.make(form, biome: biome(ofCity: cities[ci]), city: cities[ci].name, day: elapsedDays, &r), to: ci, share: 0.04)
+        }
+        count(); let held = Set(cities.flatMap { ($0.faiths ?? []).map(\.faith) + ($0.census ?? []).flatMap { $0.shares.keys } }).union(faiths.filter { $0.saint != nil }.map(\.id)); faiths.removeAll { !held.contains($0.id) }; revision += 1
+    }
+    private func bring(_ f: Faith, to ci: Int, share: Double) {
+        faiths.append(f); var c = cities[ci].faiths ?? []; for i in c.indices { c[i].share *= 1 - share }; c.append(FaithShare(faith: f.id, share: share, since: elapsedDays)); FaithHistory.settle(&c, day: elapsedDays); cities[ci].faiths = c; revision += 1
+    }
+    /// Writes down how many live in each city and what they believe.
+    private func count() { for ci in cities.indices { guard let f = cities[ci].faiths, cities[ci].population >= 1 else { continue }; var l = cities[ci].census ?? []; FaithCensus.add(&l, day: elapsedDays, people: cities[ci].population, faiths: f); if l != cities[ci].census { cities[ci].census = l } } }
+    /// Saints win people one by one where they are, go on to the next city when their word has taken root, grow old and die.
+    private func walkSaints(_ years: Double) {
+        func gap(_ a: City, _ b: City) -> Double { let x = abs(a.lon - b.lon); return abs(a.lat - b.lat) + min(x, 360 - x) * cos(b.lat * .pi / 180) }
+        func share(_ ci: Int, _ f: UUID) -> Double { cities[ci].faiths?.first { $0.faith == f }?.share ?? 0 }
+        func win(_ ci: Int, _ f: UUID, _ more: Double) {      // `more` of everyone joins, out of all the others alike
+            guard var c = cities[ci].faiths, more > 0 else { return }; let old = share(ci, f), new = min(0.97, old + more), k = (1 - new) / max(1e-9, 1 - old); for i in c.indices where c[i].faith != f { c[i].share *= k }
+            if let i = c.firstIndex(where: { $0.faith == f }) { c[i].share = new } else { c.append(FaithShare(faith: f, share: new, since: elapsedDays)) }; FaithHistory.settle(&c, day: elapsedDays, keep: [f]); cities[ci].faiths = c
+        }
+        for fi in faiths.indices {
+            guard var s = faiths[fi].saint, let last = faiths[fi].saints?.indices.last else { continue }; let f = faiths[fi]; defer { faiths[fi].saints![last] = s }
+            if elapsedDays >= s.person.diesDay { s.died = s.person.diesDay; continue }
+            guard let ci = cities.firstIndex(where: { $0.id == s.city }) ?? cities.indices.max(by: { share($0, f.id) < share($1, f.id) }) else { continue }; if cities[ci].id != s.city { s.city = cities[ci].id; s.place = cities[ci].name; s.arrived = elapsedDays }
+            let c = cities[ci], p = max(1, c.population), now = share(ci, f.id), room = max(0, 1 - now / FaithHistory.reach(f, city: c.id)), heard = min(0.005 * years, (4 + 16 * s.persuasion) * years / p) * room; win(ci, f.id, heard)
+            s.won += max(0, share(ci, f.id) - now) * p + now * p * (1 - exp(-FaithHistory.pace * Saint.gift(s.persuasion) * room * years)); let stay = (elapsedDays - s.arrived) / 365.2425; guard now > 0.10 && stay > 4 || stay > 7 else { continue }
+            // To the nearest place that has not heard it yet: the saint's own people first, then the neighbours.
+            let open = cities.indices.filter { k in k != ci && cities[k].faiths != nil && nations.indices.contains(cities[k].ownerIndex) && nations[cities[k].ownerIndex].isAlive && (cities[k].ownerIndex == c.ownerIndex || gap(c, cities[k]) < 55 + 16 * Double(nations[c.ownerIndex].era)) }; if open.isEmpty { continue }
+            let fresh = open.filter { !s.visited.contains(cities[$0].id) }; if fresh.isEmpty { s.visited = [c.id] }; let next = (fresh.isEmpty ? open : fresh).min { a, b in func cost(_ k: Int) -> Double { (gap(c, cities[k]) + 1) * (cities[k].ownerIndex == c.ownerIndex ? 1 : 1.6) * (1 + 4 * share(k, f.id)) }; return cost(a) < cost(b) }!
+            s.city = cities[next].id; s.place = cities[next].name; s.arrived = elapsedDays; s.visited.append(s.city); let few = FaithHistory.handful(cities[next].population, 4); if share(next, f.id) < few { win(next, f.id, few) }
+        }
+    }
+    /// People of whom the player can make a saint.
+    func saintCandidates(cityID: UUID) -> [CityLeader] {
+        guard let ci = cityIndex(id: cityID) else { return [] }; let c = cities[ci]; return CityLeadership.saints(for: c, day: elapsedDays, era: nations.indices.contains(c.ownerIndex) ? nations[c.ownerIndex].era : 0, biome: biome(ofCity: c))
+    }
+    /// The player brings a new religion to a city: at first only the saint and a handful of others follow it.
+    @discardableResult
+    func introduceFaith(_ f: Faith, cityID: UUID, saint p: CityLeader? = nil) -> Bool {
+        guard let ci = cityIndex(id: cityID) else { return false }; var f = f; f.bornDay = elapsedDays; f.birthplace = cities[ci].name; f.byPlayer = true; f.saints = nil; if let p { f.saints = [saint(p, in: cities[ci])] }
+        faiths.append(f); let few = FaithHistory.handful(cities[ci].population); var c = cities[ci].faiths ?? []; for i in c.indices { c[i].share *= 1 - few }; c.append(FaithShare(faith: f.id, share: few, since: elapsedDays)); FaithHistory.settle(&c, day: elapsedDays, keep: [f.id]); cities[ci].faiths = c; count(); revision += 1; return true
+    }
+    private func saint(_ p: CityLeader, in c: City) -> Saint { Saint(person: p, since: elapsedDays, city: c.id, place: c.name, arrived: elapsedDays, visited: [c.id]) }
+    /// Chooses who carries a religion on when it has nobody.
+    @discardableResult
+    func canonize(_ p: CityLeader, faith id: UUID, cityID: UUID) -> Bool {
+        guard let i = faiths.firstIndex(where: { $0.id == id }), faiths[i].saint == nil, let ci = cityIndex(id: cityID) else { return false }; faiths[i].saints = ((faiths[i].saints ?? []) + [saint(p, in: cities[ci])]).suffix(12); revision += 1; return true
+    }
+    /// The saint who is in a city now.
+    func preacher(cityID: UUID) -> CityPreacher? {
+        guard let f = faiths.first(where: { $0.saint?.city == cityID }), let s = f.saint, let c = cityIndex(id: cityID).map({ cities[$0] }) else { return nil }
+        return CityPreacher(name: s.name, female: s.person.female, worship: CityWorship(faith: f.id, name: f.name, form: f.form, house: f.worship, teachings: f.teachings, share: ((c.faiths?.first { $0.faith == f.id }?.share ?? 0) * 20).rounded() / 20, begun: -1e6))
+    }
+    /// The player teaches the followers of a religion something new, or has them give something up.
+    @discardableResult
+    func teach(_ id: UUID, teachings: [FaithTeaching], sayings: [String]) -> Bool {
+        guard let i = faiths.firstIndex(where: { $0.id == id }) else { return false }; faiths[i].teachings = teachings; faiths[i].sayings = sayings.isEmpty ? nil : sayings; faiths[i].byPlayer = true; revision += 1; return true
+    }
+    func faith(_ id: UUID) -> Faith? { faiths.first { $0.id == id } }
+    /// The places of worship a city has, in the order in which they were begun.
+    func cityWorship(id: UUID) -> [CityWorship] {
+        guard let ci = cityIndex(id: id) else { return [] }; let c = cities[ci], shift = Double(WeatherSimulation.startDayOfYear) + (c.lat >= 0 ? 0 : 182.5)
+        return (c.faiths ?? []).compactMap { s in guard let b = s.housed, let f = faith(s.faith) else { return nil }; return CityWorship(faith: f.id, name: f.name, form: f.form, house: f.worship, teachings: f.teachings, share: (s.share * 20).rounded() / 20, begun: b + shift) }.sorted { ($0.begun, $1.share) < ($1.begun, $0.share) }.prefix(5).map { $0 }
+    }
+
+    /// Halls, arenas, graveyards and the like, in the order in which they were begun.
+    func cityVenues(id: UUID) -> [CityVenueSite] {
+        guard let ci = cityIndex(id: id) else { return [] }; let c = cities[ci], shift = Double(WeatherSimulation.startDayOfYear) + (c.lat >= 0 ? 0 : 182.5)
+        return (c.venues?.list ?? []).map { CityVenueSite(kind: $0.kind, begun: $0.begun + shift, worn: $0.condition < 0.6) }.sorted { $0.begun < $1.begun }
     }
 
     /// The player hands a city to one of its candidates. The former leader joins the candidates in turn.
@@ -4007,9 +4129,12 @@ final class CivilizationSimulation {
             } else {
                 c.founderShare += (1.0 - c.founderShare) * (1.0 - exp(-0.008 * dtDays))
             }
-            c.gdp = cityGDP(pop: c.population, nation: n)
+            // A place people like to come to: some stay, and visitors leave their money there.
+            let charm = (c.venues?.attraction ?? 0) / 100
+            if charm > 0 { let come = 0.0015 * charm * max(0, 1 - occupancy) / 365.2425 * c.population; c.population += come * dtDays; c.venues?.settlers = come }
+            c.gdp = cityGDP(pop: c.population, nation: n) * (c.venues?.trade ?? 1)
             let taxHappy = (cityTax - 0.12) * 55.0
-            let cityHappyTarget = clampd(n.happiness - (c.founderIndex != owner ? (1.0 - c.founderShare) * 10.0 : 0) + (c.isCapital ? 3.0 : 0) - taxHappy, 3, 98)
+            let cityHappyTarget = clampd(n.happiness - (c.founderIndex != owner ? (1.0 - c.founderShare) * 10.0 : 0) + (c.isCapital ? 3.0 : 0) - taxHappy + 10 * charm, 3, 98)
             c.happiness += (cityHappyTarget - c.happiness) * (1.0 - exp(-dtDays / 5.0))
             let newLevel = min(12, 1 + Int(log2(max(c.population / 130.0, 1.0))))
             if newLevel != c.level {
@@ -4264,6 +4389,17 @@ final class CivilizationSimulation {
             let armyPaid = min(availableGold, armyKeep * dtDays), armyPay = armyKeep * dtDays > 1e-9 ? clampd(armyPaid / (armyKeep * dtDays), 0, 1) : 1.0
             availableGold -= armyPaid
 
+            var constructionSpent = 0.0
+            // Halls, arenas, graveyards and gardens: each city weighs what they draw against what they cost,
+            // and lays by for the next one before the realm spends the rest.
+            for ci in citiesByOwner[i] {
+                let c = cities[ci], means = VenueBooks.Means(day: elapsedDays, days: dtDays, era: n.era, people: c.population, seed: c.venueSeed, founded: c.foundedDay, state: state,
+                                                             tax: c.taxIncomePerDay ?? 0, costs: (c.maintenancePerDay ?? 0) + (c.infrastructureExpenses.map { $0.total - $0.venues } ?? 0), paid: infraPayRatio, culture: cultureFund)
+                var books = c.venues ?? VenueBooks.inherited(means)
+                if books.tend(means, gold: &availableGold, spent: &constructionSpent) { revision += 1 }
+                cities[ci].venues = books
+            }
+
             // Weapons and armour are one policy among the others: short of gold, all are
             // cut alike. Nobody is taken on while the men already serving go unpaid.
             let armsPlanned = state && armyPay > 0.985 ? orders.cost / max(dtDays, 1e-6) : 0
@@ -4278,7 +4414,6 @@ final class CivilizationSimulation {
             // clears disrepair. Surplus treasury is invested in new facilities
             // one project at a time per settlement.
             n.facilityFunding = infra.total > 0.000001 ? infraPayRatio : 1.0
-            var constructionSpent = 0.0
             if state { for ci in citiesByOwner[i] {
                 var c = cities[ci]
                 var fac = c.facilities ?? CityFacilities()
@@ -4651,7 +4786,8 @@ final class CivilizationSimulation {
         guard count > 1, dtDays > 0 else { return }
         var alive = [Bool](repeating: false, count: count)
         var beforePop = [Double](repeating: 0, count: count)
-        var foodCondition = [Double](repeating: 0, count: count)
+        var foodCondition = [Double](repeating: 0, count: count), charm = [Double](repeating: 0, count: count)
+        for c in cities where nations.indices.contains(c.ownerIndex) { charm[c.ownerIndex] += (c.venues?.attraction ?? 0) * c.population / max(25, nations[c.ownerIndex].population) }
         for i in 0..<count {
             alive[i] = nations[i].isFounded && nations[i].isAlive
             if alive[i] {
@@ -4663,7 +4799,7 @@ final class CivilizationSimulation {
         for a in 0..<count where alive[a] {
             for b in landNeighbours(ofNationIndex: a) where b > a && b < count && alive[b] {
                 if hasWar(a, b) { continue }
-                let diff = foodCondition[b] - foodCondition[a]
+                let diff = foodCondition[b] - foodCondition[a] + (min(charm[b], 100) - min(charm[a], 100)) * 0.004      // food first, then a fine place to live
                 guard abs(diff) > 0.05 else { continue }
                 let from = diff > 0 ? a : b
                 let to = diff > 0 ? b : a
@@ -4729,6 +4865,7 @@ final class CivilizationSimulation {
         score += (0.85 - min(crowding, 1.5)) * 34.0
         score += (perCapita - 1.5) * 9.0
         score -= (c.crimeRate ?? 0.05) * 80.0
+        score += (c.venues?.attraction ?? 0) * 0.35      // halls, arenas, theatres, gardens
         return score
     }
 

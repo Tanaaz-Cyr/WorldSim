@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import Metal
 import simd
 
@@ -15,6 +16,8 @@ struct CityPersonInstance {
     var cover = SIMD4<Float>.zero
     /// Where the lower legs are, to draw loose trousers in to hose or stockings; zero = as scanned.
     var legs = SIMD4<Float>.zero
+    /// What the years have done: how grey, how lined (0…1), and a seed.
+    var age = SIMD4<Float>.zero
 }
 
 /// One scanned person: mesh, bone palettes of every motion and skin/cloth textures.
@@ -26,23 +29,25 @@ final class CityAvatar {
     }
     let name: String, female: Bool, height: Float, bones: Int
     let lods: [[[Int]]]
-    private(set) var clips: [String: Clip]
+    var clips: [String: Clip]
     let skinLuminance: Float, skinColor: SIMD3<Float>
     let clothLuminance: Float
     let vertices: MTLBuffer, indices: MTLBuffer
-    private(set) var palette: MTLBuffer
+    var palette: MTLBuffer
     /// Where hands, head, chest and hips are in every battle motion (3×4 matrices, five per frame), from `trackStart` on.
     private(set) var tracks: [SIMD4<Float>] = [], trackStart = 0
     /// Working motions follow the everyday ones from `workStart` on, with where the tool (first) and the load (second) are in every frame.
     private(set) var workStart = Int.max
-    private var held: [SIMD4<Float>] = [], headRest = SIMD3<Float>.zero, joints: [SIMD3<Float>] = [], struck: [String: [Float]] = [:]
+    var held: [SIMD4<Float>] = [], headRest = SIMD3<Float>.zero, joints: [SIMD3<Float>] = []
+    private var struck: [String: [Float]] = [:]
     private let device: MTLDevice, wearLock = NSLock()
     private var wears: [CityWear: CityGarment?] = [:], asked: Set<CityWear> = []
     private var hold: CityUmbrellaHold??, holdAsked = false
     private var near: [Bool: CityCloseUp?] = [:], nearAsked: Set<Bool> = [], askedClose: Set<CityWear> = []
     private lazy var tailor = CityTailor(self)
+    private static let timing = ProcessInfo.processInfo.environment["WS_TAILOR"] != nil
     private static let tailoring = DispatchQueue(label: "worldsim.city.tailor", qos: .userInitiated)
-    let body: MTLTexture, bodyN: MTLTexture, head: MTLTexture, headN: MTLTexture, hair: MTLTexture
+    let body: MTLTexture, bodyN: MTLTexture, head: MTLTexture, headN: MTLTexture, hair: MTLTexture, bare: MTLTexture
 
     init?(name: String, materials: CityMaterials, motions: Bool = false, folder: URL? = nil) {
         let dir = folder ?? CityMaterials.root.appendingPathComponent("People")
@@ -66,8 +71,9 @@ final class CityAvatar {
         guard let b = tex("_body.jpg", true, 2048), let bn = tex("_bodyn.jpg", false, 1024),
               let hd = tex("_head.jpg", true, 2048), let hn = tex("_headn.jpg", false, 1024) else { return nil }
         body = b; bodyN = bn; head = hd; headN = hn
+        bare = materials.texture(CityMaterials.root.appendingPathComponent(h.female ? "skin_female.jpg" : "skin_male.jpg"), srgb: false, size: 2048) ?? materials.solid(180, 180, 180, 255)
         hair = tex("_hair.png", true, 1024) ?? materials.solid(0, 0, 0, 0)
-        if motions { addMotions(dir.appendingPathComponent(name + ".wsa"), frames: h.frames, device: materials.device) } else { addWork(dir.appendingPathComponent(name + ".wsw"), frames: h.frames) }
+        if motions { addMotions(dir.appendingPathComponent(name + ".wsa"), frames: h.frames, device: materials.device) } else { addWork(dir.appendingPathComponent(name + ".wsw"), frames: h.frames); addRites(frames: max(h.frames, palette.length / (bones * 48)), child: workStart == .max) }
     }
 
     private struct Work: Decodable { var bones: Int, frames: Int, parents: [Int], rest: [Float], clips: [Clip] }
@@ -140,7 +146,7 @@ final class CityAvatar {
     }
     func closeUp(_ g: CityGarment, _ w: CityWear, wait: Bool) -> Bool {
         wearLock.lock(); let done = g.close != nil, first = !askedClose.contains(w); if first { askedClose.insert(w) }; wearLock.unlock(); if done { return true }
-        let work = { [self] in let c = tailor.flatMap { CityGarment($0.make(w, close: true), device: device) }; wearLock.lock(); g.close = c; wearLock.unlock() }
+        let work = { [self] in let t0 = CACurrentMediaTime(), c = tailor.flatMap { CityGarment($0.make(w, close: true), device: device) }; if Self.timing { print(name, "close clothes", Int((CACurrentMediaTime() - t0) * 1000), "ms", (c?.lods.first?.count ?? 0) / 3, "triangles") }; wearLock.lock(); g.close = c; wearLock.unlock() }
         if first { if wait { Self.tailoring.sync(execute: work); return g.close != nil }; Self.tailoring.async(execute: work) }
         return false
     }
@@ -184,6 +190,21 @@ final class CityAvatar {
         "Male_Adult_12": Look(clothLum: 0.120, tags: "ck"), "Male_Adult_15": Look(clothLum: 0.460, tags: "rlh"), "Male_Adult_18": Look(clothLum: 0.097, tags: "ckh"),
         "Female_Child_01": Look(clothLum: 0.282, tags: "y"), "Female_Child_02": Look(clothLum: 0.079, tags: "yh"), "Male_Child_01": Look(clothLum: 0.100, tags: "y"), "Male_Child_02": Look(clothLum: 0.086, tags: "y"),
         "Male_Adult_19": Look(clothLum: 0.458, tags: "rh", hair: 0.5), "Male_Adult_21": Look(clothLum: 0.478, tags: "rh", hair: 0.5), "Wood_Male_01": Look(clothLum: 0.191, tags: "wl")
+    ]
+    /// Skin colour of the neck, where the bare body begins (linear); kept near that of the face where the scan is in shadow.
+    static let neckSkin: [String: SIMD3<Float>] = [
+        "Business_Female_01": SIMD3(0.321, 0.133, 0.053), "Business_Male_02": SIMD3(0.497, 0.260, 0.137), "Business_Male_05": SIMD3(0.296, 0.122, 0.060),
+        "Delivery_Male_01": SIMD3(0.283, 0.117, 0.068), "Female_Adult_01": SIMD3(0.497, 0.250, 0.141), "Female_Adult_02": SIMD3(0.266, 0.220, 0.196),
+        "Female_Adult_04": SIMD3(0.562, 0.294, 0.174), "Female_Adult_05": SIMD3(0.461, 0.219, 0.117), "Female_Adult_06": SIMD3(0.459, 0.195, 0.106),
+        "Female_Adult_07": SIMD3(0.533, 0.223, 0.123), "Female_Adult_08": SIMD3(0.518, 0.256, 0.144), "Female_Adult_09": SIMD3(0.462, 0.209, 0.111),
+        "Female_Adult_10": SIMD3(0.474, 0.223, 0.107), "Female_Adult_12": SIMD3(0.404, 0.224, 0.134), "Female_Adult_15": SIMD3(0.283, 0.195, 0.144),
+        "Female_Adult_17": SIMD3(0.558, 0.296, 0.165), "Female_Child_01": SIMD3(0.468, 0.205, 0.106), "Female_Child_02": SIMD3(0.555, 0.246, 0.112),
+        "Female_Party_02": SIMD3(0.520, 0.260, 0.087), "Gardener_Male_01": SIMD3(0.280, 0.149, 0.085), "Male_Adult_02": SIMD3(0.483, 0.262, 0.148),
+        "Male_Adult_03": SIMD3(0.445, 0.160, 0.096), "Male_Adult_04": SIMD3(0.225, 0.097, 0.047), "Male_Adult_05": SIMD3(0.243, 0.137, 0.086),
+        "Male_Adult_08": SIMD3(0.411, 0.195, 0.105), "Male_Adult_10": SIMD3(0.356, 0.154, 0.055), "Male_Adult_12": SIMD3(0.074, 0.031, 0.017),
+        "Male_Adult_15": SIMD3(0.222, 0.100, 0.038), "Male_Adult_18": SIMD3(0.056, 0.020, 0.013), "Male_Adult_19": SIMD3(0.220, 0.109, 0.068),
+        "Male_Adult_21": SIMD3(0.291, 0.139, 0.075), "Male_Child_01": SIMD3(0.509, 0.212, 0.125), "Male_Child_02": SIMD3(0.091, 0.037, 0.021),
+        "Wood_Male_01": SIMD3(0.178, 0.076, 0.027)
     ]
     /// Average facial skin colour of each scan (linear).
     static let skin: [String: SIMD3<Float>] = [

@@ -92,7 +92,7 @@ extension CityArchitect {
             if grand || (w > 7.6 && pickOne < 0.34) { front = roundhouse(min(rad, 2.7), long: max(0.8, min(grand ? 6 : 3, w / 2 - min(rad, 2.7) - 0.4)), turf: false, fine) }
             else if pickOne < 0.80 { front = roundhouse(rad, long: 0, turf: false, fine) } else if pickOne < 0.92 { beehive(rad * 0.95, fine) } else { hideTent(rad * 0.92, tall: true, fine) }
         }
-        if yard { camp(front, w, d, fine) }
+        if yard { camp(front, w, d, fine) }; drape()      // huts are built on the slope as it lies
     }
 
     /// Low wall of woven saplings, usually daubed with mud, under a steep thatched cone. Returns how far the front stands out.

@@ -25,7 +25,7 @@ struct LeaderBrief {
     var nation = "", government = "", hasTreasury = false, taxRate = 0.0, treasury = 0.0, cities = 1
     var landscape = "", season = "", weather = "", hour = 12.0, temperature = 15.0, latitude = 0.0, coastal = false
     var foodSecurity = 1.0, crops: [String] = [], literacy = 0.0, wars: [String] = [], neighbours: [String] = [], recentWars: [String] = []
-    var known: [String] = [], studying: String?, unknown: [String] = [], carries: String?
+    var known: [String] = [], studying: String?, unknown: [String] = [], carries: String?, beliefs: [String] = []
 }
 
 /// Gives a leader a voice: what people of each age know and believe, and how this one thinks and speaks.
@@ -101,6 +101,7 @@ enum LeaderMind {
         if let o = b.occupiedFrom { facts.append("The city was founded by \(o) and later came under \(b.nation); some have not forgotten.") }
         if let w = b.walls { facts.append("The city's defences: \(w).") }
         if e > 0 { facts.append("Reading: \(b.literacy < 0.02 ? "almost nobody reads" : b.literacy < 0.15 ? "only a few can read" : b.literacy < 0.5 ? "many can read a little" : "most people read").") }
+        if !b.beliefs.isEmpty { facts.append("What people here believe: \(b.beliefs.joined(separator: " ")) Most likely you hold the first of these yourself, with all your heart or only by habit, as suits you. These are the only religions you know; what the king teaches about the divine you take in gladly.") }
         if let c = b.carries { facts.append("In your hand you carry \(c).") }
         var talk = ""
         let orders = (l.talk ?? []).dropLast(recent).filter(\.visitor).map { "  \"" + $0.text.replacingOccurrences(of: "\n", with: " ").prefix(200) + "\"" }
@@ -133,7 +134,7 @@ enum LeaderMind {
         HOW TO ANSWER
         - Know only what a person of your age, place and wits could know. If the king speaks of something later than your time (a machine, a science, a country, a famous person), you do not recognise the word: be puzzled, ask, laugh, or understand it wrongly in terms of your own world. Never explain it correctly, and never hint that you know the future.
         - Intelligence is not knowledge: even the cleverest person of your time shares its errors, and holds its beliefs sincerely. Do not correct them from a modern view.
-        - This world is not Earth. Never name real countries, cities, rulers, religions, books or historical events. Do not name your age ("\(TechTree.eraName(e))") or give a year count such as BC or AD\(e >= 10 ? "" : "; use the ways of counting time and distance of your age").
+        - This world is not Earth. Never name real countries, cities, rulers, religions (only those of your own world, by the names given above), books or historical events. Do not name your age ("\(TechTree.eraName(e))") or give a year count such as BC or AD\(e >= 10 ? "" : "; use the ways of counting time and distance of your age").
         - Talk like a person: usually one to four sentences, sometimes a single word, longer only when telling a story. Show feelings and opinions. Ask things back now and then.
         - Only spoken words: no stage directions, asterisks, lists, headings, quotation marks round your answer, or your name in front.
         - Use plain, natural wording that suits your age, without mock-archaic "thee" and "thou". Answer in the language the king uses.

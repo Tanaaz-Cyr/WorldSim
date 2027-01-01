@@ -81,12 +81,12 @@ enum CityLeadership {
     /// Age by which most adults of each era have died.
     static let lifespan: [Double] = [52, 53, 54, 56, 56, 57, 58, 60, 62, 66, 72, 77, 81, 86]
 
-    private static func person(for c: inout City, among list: [CityLeader], day: Double, era: Int, region: Int, pictured: [String: Int]) -> CityLeader {
+    static func person(for c: inout City, among list: [CityLeader], day: Double, era: Int, region: Int, pictured: [String: Int], women: Double? = nil) -> CityLeader {
         let serial = (c.leaderSerial ?? 0) + 1; c.leaderSerial = serial
         var h: UInt64 = 0xcbf2_9ce4_8422_2325; for b in c.id.uuidString.utf8 { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3 }
         // The seed is scrambled first: SplitMix64 itself counts up in fixed steps, so evenly spaced seeds would give everyone the same numbers.
         var scramble = SplitMix64(seed: h ^ (UInt64(serial) &* 0xD1B5_4A32_D192_ED03)), rng = SplitMix64(seed: scramble.next()); func r() -> Double { Double(rng.nextFloat()) }
-        let here = list + (c.leader.map { [$0] } ?? []), female = r() < womenShare[min(max(era, 0), 13)]
+        let here = list + (c.leader.map { [$0] } ?? []), female = r() < women ?? womenShare[min(max(era, 0), 13)]
         let taken = Set(here.map(\.portrait)), all = PortraitLibrary.portraits(era: era, region: region, female: female), free = all.filter { !taken.contains($0) }
         // The face least often seen at the head of other cities.
         let picture = (free.isEmpty ? all : free).map { ($0, Double(pictured[$0] ?? 0) + r()) }.min { $0.1 < $1.1 }?.0 ?? ""
@@ -170,7 +170,7 @@ struct LeaderLine: View {
     let leader: CityLeader, day: Double
     var body: some View {
         HStack(spacing: 4) {
-            Text(leader.female ? "♀ Woman" : "♂ Man").foregroundColor(leader.female ? Theme.coral : Theme.cyan)
+            Text(leader.female ? "♀ Woman" : "♂ Man").foregroundColor(leader.female ? Theme.coral : Theme.cyan).fixedSize()
             Text("· age \(leader.age(on: day))").foregroundColor(Theme.dim).monospacedDigit()
         }
         .font(.system(size: 10, weight: .bold, design: .rounded)).lineLimit(1)

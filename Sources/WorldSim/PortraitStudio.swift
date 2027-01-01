@@ -167,7 +167,7 @@ private final class Studio {
             if var l = look { if l.wear.wrapOnly { look = nil; continue }; if l.wear.hat != .none, r() < 0.45 { l.wear.hat = .none }; if l.wear.hood, r() < 0.68 { l.wear.hood = false }; if PortraitStudio.bigHair.contains(o.scan) || PortraitStudio.modern.contains(o.scan) { l.wear.hat = .none; l.wear.hood = false }; if l.wear.shells.isEmpty, l.wear.hat == .none { look = nil }; if l.wear.hat == .furCap, r() < 0.65 { l.wear.hat = .none }; if [.cone, .straw, .turban, .bonnet].contains(l.wear.hat) { l.wear.hat = .none }; look = l }
             if look != nil || !uniform { break } } }
         if uniform, look == nil { return nil }
-        if var l = look { let flesh = own * skin, y = simd_dot(flesh, SIMD3(0.3, 0.6, 0.1)), bare = (y + (flesh - y) * 0.70) * 1.12; if l.bareLegs { l.legs = bare; l.tight = true }; if l.bareArms { l.sleeve = bare }; look = l }
+        if var l = look { let flesh = own * skin, y = simd_dot(flesh, SIMD3(0.3, 0.6, 0.1)), bare = (y + (flesh - y) * 0.70) * 1.12; if l.bareLegs { l.legs = bare; l.tight = true }; if l.bareArms { l.sleeve = bare }; l.bare = bare; look = l }
         // Dyes as they look indoors, a little worn.
         if var l = look { func worn(_ c: SIMD4<Float>) -> SIMD4<Float> { if c.w > 7 { return c }; let v = SIMD3(c.x, c.y, c.z), y = simd_dot(v, SIMD3(0.3, 0.6, 0.1)); return SIMD4((y + (v - y) * 0.80) * 0.55, c.w) }; l.main = worn(l.main); l.second = worn(l.second); l.trim = worn(l.trim); l.top = worn(l.top); look = l }
         if let l = look, l.wear.shells.isEmpty, uniform { return nil }
@@ -201,9 +201,10 @@ private final class Studio {
 
         var it = CityPersonInstance(model: simd_float4x4(diagonal: SIMD4(g, g, g, 1)), skin: SIMD4(skin, a.skinLuminance), hair: SIMD4(hairMul, 1), cloth: .zero, cloth2: SIMD4(-1, -1, -1, 0.98), anim: SIMD4(Float(frame), Float(frame), 0, 0.12)), people: [CityPersonInstance] = []
         if let w = garment, let l = look {
-            it.cover = w.cover; if a.capped, w.cover.z > 1, w.cover.x > 0 { it.cover.z = 0.01 }; if l.tight { it.legs = w.legs }
-            if !l.wear.shells.isEmpty { it.cloth = SIMD4(l.sleeve, 0.95 + ((l.bareArms ? 2 : 0) + (l.bareLegs ? 4 : barelegged(a) ? 8 : 0) + (o.scan.hasPrefix("Medical") || o.scan.hasPrefix("Gardener") ? 16 : 0))); it.cloth2 = SIMD4(l.legs, l.split == nil ? w.cover.x + 0.12 : w.knee) }
-            people.append(it); it.cloth = l.main; it.cloth2 = l.second; it.skin = l.trim; it.hair = l.top; it.cover = .zero; it.legs = .zero; people.append(it)
+            it.cover = w.cover; it.age.w = w.cut; if a.capped, w.cover.z > 1, w.cover.x > 0 { it.cover.z = 0.01 }; if l.tight { it.legs = w.legs }
+            if !l.wear.shells.isEmpty { it.cloth = SIMD4(l.sleeve, 0.95 + ((l.bareArms ? 2 : 0) + (l.bareLegs ? 4 : barelegged(a) ? 8 : 0) + (o.scan.hasPrefix("Medical") || o.scan.hasPrefix("Gardener") ? 16 : 0) + (l.bareArms ? 32 : 0))); it.cloth2 = SIMD4(l.legs, l.split == nil ? w.cover.x + 0.12 : w.knee) }
+            if l.wear.wrapOnly { it.cloth = SIMD4(l.bare, it.cloth.w) }
+            people.append(it); it.cloth = l.main; it.cloth2 = l.second; it.skin = l.trim; it.hair = l.top; it.cover = .zero; it.legs = .zero; it.age = SIMD4(l.bare, 9); people.append(it)
         } else { people.append(it) }
         let ib = device.makeBuffer(bytes: people, length: people.count * MemoryLayout<CityPersonInstance>.stride)!
 
@@ -220,7 +221,7 @@ private final class Studio {
             for k in 0..<3 { let d = MTLRenderPassDescriptor(); d.depthAttachment.texture = shadow; d.depthAttachment.slice = k; d.depthAttachment.loadAction = .clear; d.depthAttachment.clearDepth = 1; d.depthAttachment.storeAction = .store; let e = cmd.makeRenderCommandEncoder(descriptor: d)!; e.setDepthStencilState(write); e.setDepthClipMode(.clamp); e.setDepthBias(0, slopeScale: 1.2, clamp: 0.01); draw(e, z: true); e.endEncoding() }
             let d = MTLRenderPassDescriptor(); d.colorAttachments[0].texture = msaa; d.colorAttachments[0].resolveTexture = hdr; d.colorAttachments[0].loadAction = .clear; d.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0); d.colorAttachments[0].storeAction = .multisampleResolve; d.depthAttachment.texture = msaaZ; d.depthAttachment.loadAction = .clear; d.depthAttachment.clearDepth = 1; d.depthAttachment.storeAction = .dontCare
             let e = cmd.makeRenderCommandEncoder(descriptor: d)!; e.setDepthStencilState(write); e.setFrontFacing(.counterClockwise); e.setFragmentBytes(&u, length: MemoryLayout<CityUniforms>.stride, index: 0); e.setFragmentBuffer(mats.layers, offset: 0, index: 1); e.setFragmentBuffer(ib, offset: 0, index: 3)
-            for (i, t) in [mats.albedo, mats.normal, shadow, black, white, a.body, a.bodyN, a.head, a.headN, a.hair].enumerated() { e.setFragmentTexture(t, index: i) }; e.setFragmentSamplerState(mats.sampler, index: 0); e.setFragmentSamplerState(mats.shadowSampler, index: 1); draw(e, z: false); e.endEncoding(); cmd.commit(); cmd.waitUntilCompleted()
+            for (i, t) in [mats.albedo, mats.normal, shadow, black, white, a.body, a.bodyN, a.head, a.headN, a.hair].enumerated() { e.setFragmentTexture(t, index: i) }; e.setFragmentTexture(a.bare, index: 12); e.setFragmentSamplerState(mats.sampler, index: 0); e.setFragmentSamplerState(mats.shadowSampler, index: 1); draw(e, z: false); e.endEncoding(); cmd.commit(); cmd.waitUntilCompleted()
             var px = [Float16](repeating: 0, count: S * S * 4); hdr.getBytes(&px, bytesPerRow: S * 8, from: MTLRegionMake2D(0, 0, S, S), mipmapLevel: 0)
             for i in 0..<(S * S) { let v = SIMD4(Float(px[i * 4]), Float(px[i * 4 + 1]), Float(px[i * 4 + 2]), Float(px[i * 4 + 3])); if pass == 0 { sum[i] = v } else { sum[i] += SIMD4(v.x, v.y, v.z, 0) } }
         }

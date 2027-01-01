@@ -21,6 +21,8 @@ struct FrameUniforms {
     var storm2: SIMD4<Float>
     var storm3: SIMD4<Float>
     var planetCenterNDC: SIMD4<Float>
+    /// Days run together (0…1), cyclone clock, lightning clock, solar declination.
+    var lapse: SIMD4<Float>
 }
 
 /// Must match `ResourceInstance` in the Metal shader source.
@@ -39,7 +41,6 @@ final class Renderer: NSObject, MTKViewDelegate {
     // User-controllable state.
     var overlayMode: Float = 0
     var simSpeed: Double = 2.0
-    var yearMode: Bool = false
     var paused: Bool = false
     var hasWorld: Bool = false
     var keyYaw: Float = 0
@@ -127,7 +128,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var lastStatsTime: CFTimeInterval = 0
     private var simAccumulator: Double = 0
     private var visualTime: Float = 0
-    private var weatherTime: Float = 0
+    private var weatherTime: Float = 0, stormTime: Float = 0, flashTime: Float = 0
+    /// 0 while day and night can be told apart, 1 when they pass too fast.
+    private var dayless: Float = 0
     private var selectionVector = SIMD4<Float>(0, 0, 1, 0)
     private var weatherBytes = [UInt8](repeating: 0, count: SimConst.N * 4)
     private var fieldsBytes = [UInt8](repeating: 0, count: SimConst.N * 4)
@@ -540,7 +543,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     func jumpOneHour() {
         guard hasWorld else { return }
         sim.advanceCoarse(seconds: 3600.0)
-        weatherTime += 1.4
+        weatherTime += 3600 * 0.0018
         uploadWeatherTextures()
         simAccumulator = 0
         lastFrameTime = CACurrentMediaTime()
@@ -554,7 +557,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         sim.jumpCalendar(days: days)
         // Advance the cloud-detail animation clock in proportion to the jump so
         // the pattern visibly shifts even while paused.
-        weatherTime += Float(min(20.0, 0.8 + days * 0.04))
+        weatherTime += Float(min(1000.0, days * 155))
         uploadWeatherTextures()
         simAccumulator = 0
         lastFrameTime = CACurrentMediaTime()
@@ -579,26 +582,28 @@ final class Renderer: NSObject, MTKViewDelegate {
         if dt < 0 { dt = 0 }
         if dt > 0.25 { dt = 0.25 }
         if !paused {
-            // Cloud animation runs with the simulation clock: faster time speeds
-            // (and Day/s, Year/s) make the cloud pattern drift / evolve faster.
-            let cloudRate: Float
-            if yearMode {
-                cloudRate = 24
-            } else {
-                cloudRate = min(max(Float(simSpeed), 1), 24)
-            }
-            weatherTime += Float(dt) * cloudRate
+            // Cloud billows drift with the real flow of the air (about 20 m/s aloft), cyclones turn once in a little over an
+            // hour. Past the point where the eye could follow, they go as fast as they can still be seen to go, and blur.
+            let aloft = simSpeed * 0.0018
+            weatherTime += Float(dt * min(aloft, 160))
+            stormTime = (stormTime + Float(dt * min(aloft, 5))).truncatingRemainder(dividingBy: 20_000)
+            flashTime = (flashTime + Float(dt * min(simSpeed, 2))).truncatingRemainder(dividingBy: 4_000)
         }
+        // Light and dark run together into the light of the day once days pass faster than the eye can follow.
+        dayless += ((hasWorld && simSpeed > SimClock.dayless ? 1 : 0) - dayless) * Float(1 - exp(-dt * 7))
+        if dayless < 0.002 { dayless = 0 } else if dayless > 0.998 { dayless = 1 }
         if hasWorld && !paused {
             simAccumulator += dt
             let tick = 1.0 / 30.0
             if simAccumulator >= tick {
-                let advanceBy = min(simAccumulator, 0.1)
+                let advanceBy = min(simAccumulator, 0.25)
                 simAccumulator = 0
-                _ = sim.advance(realDt: advanceBy, speed: simSpeed, yearMode: yearMode)
+                _ = sim.advance(realDt: advanceBy, speed: simSpeed)
                 uploadWeatherTextures()
             }
         }
+        // Between two steps everything that is drawn runs on by itself, so the time already collected counts.
+        if hasWorld { let r = paused ? 0 : simSpeed, part = paused ? 0 : simAccumulator * simSpeed; SimClock.shared.set(seconds: sim.simSeconds + part, civil: (civilization?.elapsedDayCount ?? 0) + part / 86400, rate: r) }
         if hasWorld && now - lastStatsTime > 0.10 {
             lastStatsTime = now
             let stats = sim.stats()
@@ -615,7 +620,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime()
-        var dt = Float(now - lastFrameTime)
+        let passed = now - lastFrameTime      // a slow frame must not lose simulated time
+        var dt = Float(passed)
         if dt < 0 { dt = 0 }
         if dt > 0.1 { dt = 0.1 }
         lastFrameTime = now
@@ -628,7 +634,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         camera.update(dt: dt)
 
         // Advance simulation at 30 Hz (rendering stays at display refresh).
-        stepSimulation(realDt: Double(dt), now: now)
+        stepSimulation(realDt: passed, now: now)
 
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return }
         guard let cmd = commandQueue.makeCommandBuffer(), let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
@@ -884,7 +890,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             storm1: storms[1],
             storm2: storms[2],
             storm3: storms[3],
-            planetCenterNDC: SIMD4<Float>(0, 0, cam.planetRadiusNDC, 1)
+            planetCenterNDC: SIMD4<Float>(0, 0, cam.planetRadiusNDC, 1),
+            lapse: SIMD4<Float>(dayless, stormTime, flashTime, decl)
         )
     }
 }

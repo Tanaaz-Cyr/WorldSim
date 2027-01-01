@@ -16,6 +16,13 @@ final class CityRoutes {
             if s.closed { link(first, pos.count - 1) }
         }
         for i in pos.indices { let c = cell(pos[i]); for x in Int32(-1)...1 { for z in Int32(-1)...1 { for j in grid[c &+ SIMD2(x, z)] ?? [] where j > i && street[j] != street[i] && simd_distance(pos[i], pos[j]) < 0.125 { link(i, j) } } } }
+        // Streets that meet no other are joined to the rest by a footpath over open ground.
+        var group = [Int](repeating: -1, count: pos.count), sizes: [Int] = []; for s in pos.indices where group[s] < 0 { var todo = [s], n = 0; group[s] = sizes.count; while let i = todo.popLast() { n += 1; for (j, _) in next[i] where group[Int(j)] < 0 { group[Int(j)] = sizes.count; todo.append(Int(j)) } }; sizes.append(n) }
+        guard sizes.count > 1, let main = sizes.indices.max(by: { sizes[$0] < sizes[$1] }) else { return }
+        for c in sizes.indices.sorted(by: { sizes[$0] > sizes[$1] }).dropFirst() {
+            let mine = pos.indices.filter { group[$0] == c }, rest = pos.indices.filter { group[$0] == main }; var near: [(Float, Int, Int)] = []; for i in mine { var b: (Float, Int, Int)?; for j in rest { let d = simd_distance(pos[i], pos[j]); if d < b?.0 ?? 2.5 { b = (d, i, j) } }; if let b { near.append(b) } }
+            if let (_, i, j) = near.sorted(by: { $0.0 < $1.0 }).first(where: { !blocked(pos[$0.1], pos[$0.2]) }) { link(i, j); for k in mine { group[k] = main } }
+        }
     }
     private func link(_ a: Int, _ b: Int) { let d = simd_distance(pos[a], pos[b]) + 0.004; next[a].append((Int32(b), d)); next[b].append((Int32(a), d)) }
 
@@ -236,27 +243,27 @@ struct CityFieldCrew {
         case .plough:
             if modern { if j == 0 { var a = drive; a.doing = "ploughing with a tractor"; return loop(a, r: 4.2, pace: 1.7, tractor: true) }; return nil }
             if era >= 1, j == 0, D > 4, shape.heart.h.y > 5 { return loop(CityAct(clip: "WalkPush", load: .plough, doing: "ploughing with an ox"), r: 2.4, pace: 0.72, ahead: 4.0) }
-            let d = j % 2 == 0 ? "breaking the ground" : "turning the soil"; return rows(CityAct(clip: j % 2 == 0 || stone ? "Hoe" : "Dig", tool: j % 2 == 0 || stone ? hoe : .spade, doing: d), with(j % 2 == 0 || stone ? hoe : .spade, d), dwell: 10.4, gap: [1.4, 0.9])
+            let d = j % 2 == 0 ? "breaking the ground" : "turning the soil"; return rows(CityAct(clip: j % 2 == 0 || stone ? "Hoe" : "Dig", tool: j % 2 == 0 || stone ? hoe : .spade, doing: d), with(j % 2 == 0 || stone ? hoe : .spade, d), dwell: 13.2, gap: [1.4, 0.9])
         case .sow:
             if modern, j == 0 { var a = drive; a.doing = "sowing \(name) with a tractor"; return loop(a, r: 4.2, pace: 1.7, tractor: true) }
-            if look.paddy || ["Vegetables", "Taro", "Sugarcane", "Potatoes", "Bananas"].contains(crop) { let s = "planting out \(name)"; return rows(CityAct(clip: "Gather", load: .basket, doing: s), carrying(.basket, s), dwell: 7.2, gap: [1.2, 0.8]) }
-            if j % 3 == 2 { return rows(CityAct(clip: "Hoe", tool: .rake, doing: "covering the seed"), with(.rake, "covering the seed"), dwell: 5.2, gap: [1.4, 0.9]) }
+            if look.paddy || ["Vegetables", "Taro", "Sugarcane", "Potatoes", "Bananas"].contains(crop) { let s = "planting out \(name)"; return rows(CityAct(clip: "Gather", load: .basket, doing: s), carrying(.basket, s), dwell: 6.0, gap: [1.2, 0.8]) }
+            if j % 3 == 2 { return rows(CityAct(clip: "Rake", tool: .rake, doing: "covering the seed"), with(.rake, "covering the seed"), dwell: 6.4, gap: [1.4, 0.9]) }
             return loop(CityAct(clip: "WalkSow", load: .seedbag, doing: "sowing \(name) by hand"), r: 1.4 + Float(j) * 0.9, pace: 0.95)
         case .tend:
-            if orchard { if j > 1 { return nil }; return rows(CityAct(clip: "Hoe", tool: hoe, doing: "hoeing between the \(name)"), with(hoe, "hoeing between the \(name)"), dwell: 10.4, gap: [max(2.3, look.step.x), 2.0], beside: look.step.x * 0.5) }
-            if j >= max(2, (n + 1) / 2) { return nil }; if j % 2 == 1 { let s = "pulling weeds from the \(name)"; return rows(CityAct(clip: "Gather", load: .basket, doing: s), carrying(.basket, s), dwell: 7.2, gap: [1.4, 0.9]) }
-            return rows(CityAct(clip: "Hoe", tool: hoe, doing: "hoeing the \(name)"), with(hoe, "hoeing the \(name)"), dwell: 7.8, gap: [1.4, 0.9])
+            if orchard { if j > 1 { return nil }; return rows(CityAct(clip: "Hoe", tool: hoe, doing: "hoeing between the \(name)"), with(hoe, "hoeing between the \(name)"), dwell: 13.2, gap: [max(2.3, look.step.x), 2.0], beside: look.step.x * 0.5) }
+            if j >= max(2, (n + 1) / 2) { return nil }; if j % 2 == 1 { let s = "pulling weeds from the \(name)"; return rows(CityAct(clip: "Gather", load: .basket, doing: s), carrying(.basket, s), dwell: 6.0, gap: [1.4, 0.9]) }
+            return rows(CityAct(clip: "Hoe", tool: hoe, doing: "hoeing the \(name)"), with(hoe, "hoeing the \(name)"), dwell: 6.6, gap: [1.4, 0.9])
         case .harvest:
             if modern, j == 0, grain || !look.single { var a = drive; a.doing = "harvesting \(name)"; return loop(a, r: 4.2, pace: 1.5, tractor: true) }
-            if !grain { let s = "harvesting \(name)", dig = ["Potatoes", "Turnips", "Taro"].contains(crop) && j % 2 == 0; return dig ? rows(CityAct(clip: "Dig", tool: stone ? .paddle : .spade, doing: "digging up \(name)"), with(stone ? .paddle : .spade, s), dwell: 6.8, gap: [1.3, 0.8]) : rows(CityAct(clip: "Gather", load: .basket, doing: s), carrying(.basket, s), dwell: 7.2, gap: [1.3, 0.8]) }
+            if !grain { let s = "harvesting \(name)", dig = ["Potatoes", "Turnips", "Taro"].contains(crop) && j % 2 == 0; return dig ? rows(CityAct(clip: "Dig", tool: stone ? .paddle : .spade, doing: "digging up \(name)"), with(stone ? .paddle : .spade, s), dwell: 5.4, gap: [1.3, 0.8]) : rows(CityAct(clip: "Gather", load: .basket, doing: s), carrying(.basket, s), dwell: 6.0, gap: [1.3, 0.8]) }
             if j == n - 1, n > 2 { return loop(carrying(.sheaf, "carrying in the \(name)"), r: 1.8, pace: 1.05) }
-            if era >= 5, era < 10, !["Maize", "Sugarcane", "Sorghum", "Rice"].contains(crop) { return rows(CityAct(clip: "Sweep", tool: .scythe, doing: "mowing \(name) with a scythe"), with(.scythe, "mowing \(name) with a scythe"), dwell: 5.6, gap: [1.9, 0.6]) }
-            let k: CityTool = stone ? .sickleFlint : .sickle, s = "cutting \(name) with a \(stone ? "flint " : "")sickle"; return rows(CityAct(clip: "Reap", tool: k, load: .sheaf, doing: s), carrying(.sheaf, s), dwell: 6.4, gap: [1.3, 0.7])
+            if era >= 5, era < 10, !["Maize", "Sugarcane", "Sorghum", "Rice"].contains(crop) { return rows(CityAct(clip: "Mow", tool: .scythe, doing: "mowing \(name) with a scythe"), with(.scythe, "mowing \(name) with a scythe"), dwell: 6.0, gap: [1.9, 0.6]) }
+            let k: CityTool = stone ? .sickleFlint : .sickle, s = "cutting \(name) with a \(stone ? "flint " : "")sickle"; return rows(CityAct(clip: "Reap", tool: k, load: .sheaf, doing: s), carrying(.sheaf, s), dwell: 5.6, gap: [1.3, 0.7])
         case .clear:
-            if j == 0 { return loop(carrying(.sheaf, "carrying in the \(name)"), r: 2, pace: 1.05) }; if j % 2 == 0 { return rows(CityAct(clip: "Gather", load: .basket, doing: "gleaning the stubble"), carrying(.basket, "gleaning the stubble"), dwell: 7.2, gap: [1.6, 1.2]) }; return rows(CityAct(clip: "Hoe", tool: .rake, doing: "raking up the straw"), with(.rake, "raking up the straw"), dwell: 5.2, gap: [1.7, 0.9])
+            if j == 0 { return loop(carrying(.sheaf, "carrying in the \(name)"), r: 2, pace: 1.05) }; if j % 2 == 0 { return rows(CityAct(clip: "Gather", load: .basket, doing: "gleaning the stubble"), carrying(.basket, "gleaning the stubble"), dwell: 6.0, gap: [1.6, 1.2]) }; return rows(CityAct(clip: "Rake", tool: .rake, doing: "raking up the straw"), with(.rake, "raking up the straw"), dwell: 6.4, gap: [1.7, 0.9])
         case .pick: let s = "picking \(name)"; return rows(CityAct(clip: "Pick", doing: s), carrying(.basket, s), dwell: 14.4, gap: look.kind == .vine ? [look.step.x, 1.3] : look.step, beside: look.kind == .vine ? 0.75 : 1.0)
         case .prune: if j > 2 { return nil }; return rows(CityAct(clip: "Pick", doing: "pruning the \(name)"), with(era < 1 ? .axeStone : .axe, "pruning the \(name)"), dwell: 14.4, gap: look.kind == .vine ? [look.step.x, 1.3] : look.step, beside: look.kind == .vine ? 0.75 : 1.0)
-        case .rest: if j > 0 { return nil }; return rows(CityAct(clip: "Dig", tool: stone ? .paddle : .spade, doing: "clearing the ditch"), with(stone ? .paddle : .spade, "clearing the ditch"), dwell: 17, gap: [2 * W, 1.0], beside: W)
+        case .rest: if j > 0 { return nil }; return rows(CityAct(clip: "Dig", tool: stone ? .paddle : .spade, doing: "clearing the ditch"), with(stone ? .paddle : .spade, "clearing the ditch"), dwell: 16.2, gap: [2 * W, 1.0], beside: W)
         }
     }
 }

@@ -22,6 +22,10 @@ struct CityArchitect {
     var rng = SplitMix64(seed: 1)
     var trad: CityTradition = .temperate
     var era = 12
+    /// Height of the ground anywhere, when building on real land rather than on a drawing board.
+    var soil: ((SIMD2<Float>) -> Float)?
+    /// Sets everything built since `i` down on the ground under it: what was made for level land follows the slope.
+    mutating func drape(from i: Int = 0) { guard let soil else { return }; for k in i..<f.out.count { let p = f.out[k].pos; f.out[k].pos.y += soil(SIMD2(p.x, p.z)) - f.base } }
 
     mutating func r(_ a: Float = 0, _ b: Float = 1) -> Float { a + (b - a) * rng.nextFloat() }
     mutating func chance(_ p: Float) -> Bool { rng.nextFloat() < p }
@@ -56,10 +60,10 @@ struct CityArchitect {
         f.box(-w * 0.18, w * 0.12, y, y + 3.0, -d * 0.30, -d * 0.02, Mat.concrete, rgb(0.36, 0.355, 0.34), top: Mat.gravel, topCol: Self.roofGrey)
         for _ in 0..<(tall ? 7 : 4) {
             let x = r(-w * 0.38, w * 0.38), z = r(d * 0.03, d * 0.36), s = r(0.6, 1.3)
-            f.box(x - s, x + s, y + 0.2, y + 0.2 + s * 1.1, z - s * 0.7, z + s * 0.7, Mat.paint, g, top: Mat.paint, topCol: g * 0.8)
+            f.box(x - s, x + s, y, y + 0.2 + s * 1.1, z - s * 0.7, z + s * 0.7, Mat.paint, g, top: Mat.paint, topCol: g * 0.8)
             f.cylinder(x, z, y + 0.2 + s * 1.1, y + 0.32 + s * 1.1, s * 0.5, s * 0.5, 12, Mat.paint, rgb(0.05, 0.05, 0.05))
         }
-        f.beam(SIMD3(-w * 0.35, y + 0.25, -d * 0.35), SIMD3(-w * 0.35, y + 0.25, d * 0.35), 0.18, Mat.metal, rgb(0.4, 0.4, 0.4))
+        f.beam(SIMD3(-w * 0.35, y + 0.09, -d * 0.35), SIMD3(-w * 0.35, y + 0.09, d * 0.35), 0.18, Mat.metal, rgb(0.4, 0.4, 0.4))
         if chance(0.4) { f.cylinder(w * 0.25, -d * 0.25, y, y + r(4, 9), 0.06, 0.02, 6, Mat.metal, rgb(0.3, 0.3, 0.3)) }
     }
     mutating func flatRoof(_ w: Float, _ d: Float, _ y: Float, parapet: Float, mat: Int, col: SIMD3<Float>, top: Int = Mat.gravel) {
@@ -77,7 +81,7 @@ struct CityArchitect {
         f.box(-0.52, 0.52, -0.3, 1.6, rad * 0.93, rad + 0.06, Mat.planks, rgb(0.03, 0.02, 0.015))
         for x in [Float(-0.58), 0.58] { f.beam(SIMD3(x, -0.4, rad + 0.05), SIMD3(x, 1.7, rad + 0.05), 0.14, Mat.timber, Self.wood) }
         f.beam(SIMD3(-0.75, 1.7, rad + 0.05), SIMD3(0.75, 1.7, rad + 0.05), 0.15, Mat.timber, Self.wood)
-        if chance(0.6) { f.dome(rad + 0.8, 0.0, 0.6, SIMD3(0.28, 0.36, 0.28), 0, 2.2, 12, 6, Mat.clay, rgb(0.36, 0.17, 0.09)) }
+        if chance(0.6) { f.dome(rad + 0.8, 0.0, 0.6, SIMD3(0.28, 0.36, 0.28), 0, 2.2, 12, 6, Mat.clay, rgb(0.36, 0.17, 0.09)) }; drape()
     }
     mutating func farmhouse(_ w: Float, _ d: Float, floors: Int) {
         let flat = trad == .arid || (trad == .savanna && chance(0.5)), fh: Float = 2.7, h = Float(floors) * fh + 0.2
@@ -374,11 +378,11 @@ struct CityArchitect {
         f.hip(t, t, h + 1, 11, over: 0.2, Mat.slate, Self.slateC); f.cylinder(0, 0, h + 12, h + 15, 0.1, 0.02, 6, Mat.metal, rgb(0.8, 0.6, 0.2))
     }
     mutating func fountain(_ R: Float) {
-        let s = rgb(0.50, 0.47, 0.41); f.cylinder(0, 0, 0, 0.62, R, R, 32, Mat.sandstone, s, closed: false); f.cylinder(0, 0, 0.0, 0.62, R - 0.35, R - 0.35, 32, Mat.sandstone, s * 0.6, closed: false)
+        let s = rgb(0.50, 0.47, 0.41); f.cylinder(0, 0, -3, 0.62, R, R, 32, Mat.sandstone, s, closed: false); f.cylinder(0, 0, 0.0, 0.62, R - 0.35, R - 0.35, 32, Mat.sandstone, s * 0.6, closed: false)
         for i in 0..<32 { let a = Float(i) / 32 * 2 * .pi, b = Float(i + 1) / 32 * 2 * .pi, p = SIMD3(cosf(a), 0, sinf(a)), q = SIMD3(cosf(b), 0, sinf(b)), y = SIMD3<Float>(0, 0.62, 0); f.quad(p * R + y, q * R + y, q * (R - 0.35) + y, p * (R - 0.35) + y, Mat.sandstone, s, hint: SIMD3(0, 1, 0)); f.tri(p * (R - 0.35) + SIMD3(0, 0.48, 0), q * (R - 0.35) + SIMD3(0, 0.48, 0), SIMD3(0, 0.48, 0), Mat.glass, rgb(0.10, 0.20, 0.22), hint: SIMD3(0, 1, 0)) }
         f.cylinder(0, 0, 0, 1.9, 0.42, 0.26, 16, Mat.marble, s); f.cylinder(0, 0, 1.7, 2.1, 0.3, 1.35, 24, Mat.marble, s, cap: Mat.glass, capCol: rgb(0.12, 0.22, 0.24)); f.cylinder(0, 0, 2.1, 3.0, 0.2, 0.14, 12, Mat.marble, s); f.cylinder(0, 0, 2.9, 3.15, 0.15, 0.62, 18, Mat.marble, s, cap: Mat.glass, capCol: rgb(0.12, 0.22, 0.24)); f.dome(0, 3.4, 0, SIMD3(0.22, 0.32, 0.22), 0, .pi, 12, 8, Mat.marble, s)
     }
-    mutating func well() { let s = rgb(0.32, 0.31, 0.28); f.cylinder(0, 0, 0, 0.9, 1.0, 0.95, 18, Mat.castle, s, cap: Mat.paint, capCol: rgb(0.01, 0.012, 0.014)); for x in [Float(-0.95), 0.95] { f.box(x - 0.07, x + 0.07, 0, 2.4, -0.07, 0.07, Mat.timber, Self.wood) }; f.beam(SIMD3(-0.95, 1.8, 0), SIMD3(0.95, 1.8, 0), 0.14, Mat.timber, Self.wood); f.gable(2.4, 1.7, 2.35, 0.7, over: 0.1, alongX: true, Mat.weathered, Self.wood, wall: Mat.weathered, wallCol: Self.wood, seed: 0) }
+    mutating func well() { let s = rgb(0.32, 0.31, 0.28); defer { drape() }; f.cylinder(0, 0, 0, 0.9, 1.0, 0.95, 18, Mat.castle, s, cap: Mat.paint, capCol: rgb(0.01, 0.012, 0.014)); for x in [Float(-0.95), 0.95] { f.box(x - 0.07, x + 0.07, 0, 2.4, -0.07, 0.07, Mat.timber, Self.wood) }; f.beam(SIMD3(-0.95, 1.8, 0), SIMD3(0.95, 1.8, 0), 0.14, Mat.timber, Self.wood); f.gable(2.4, 1.7, 2.35, 0.7, over: 0.1, alongX: true, Mat.weathered, Self.wood, wall: Mat.weathered, wallCol: Self.wood, seed: 0) }
 
     func mixv(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a + (b - a) * t }
 }

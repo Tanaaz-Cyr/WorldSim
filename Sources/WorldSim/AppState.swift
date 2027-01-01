@@ -453,9 +453,13 @@ final class AppState: ObservableObject {
     @Published var cityDetailsID: UUID? = nil
     /// The city whose map popup window is open, and its saved (seed-determined)
     /// layout. The layout is generated once per city and stays fixed.
-    @Published var cityMapCityID: UUID? = nil { didSet { if cityMapCityID != oldValue { choosingLeader = false; talkingToLeader = false } } }
+    @Published var cityMapCityID: UUID? = nil { didSet { if cityMapCityID != oldValue { choosingLeader = false; talkingToLeader = false; faithDesk = nil } } }
     /// The list of candidates is open in the city window.
     @Published var choosingLeader = false
+    /// The religion window over the city: founding a religion or teaching one.
+    @Published var faithDesk: FaithDesk?
+    @Published var faiths: [Faith] = []
+    @Published var saintCandidates: [CityLeader] = []
     /// The leader's page, with the figure and the conversation, is open in the city window. Time stands still meanwhile.
     @Published var talkingToLeader = false { didSet { if talkingToLeader != oldValue { controller?.leaderPageChanged() } } }
     @Published var cityMapLayout: CityMapLayout? = nil
@@ -908,6 +912,13 @@ final class AppState: ObservableObject {
     func selectCityLeader(cityID: UUID, candidateID: UUID) {
         controller?.selectCityLeader(cityID: cityID, candidateID: candidateID)
     }
+
+    /// Brings a city a new religion, or changes what the followers of an old one are taught.
+    func bringFaith(_ f: Faith, to cityID: UUID, saint: CityLeader? = nil) { controller?.bringFaith(f, to: cityID, saint: saint) }
+    /// Opens the religion window; for choosing a saint, people of the city are put forward.
+    func openFaith(_ d: FaithDesk, in cityID: UUID) { switch d { case .new, .saint: saintCandidates = controller?.saintCandidates(cityID) ?? []; default: break }; faithDesk = d }
+    /// Makes someone the saint of a religion that has none.
+    func canonize(_ p: CityLeader, faith: UUID, in cityID: UUID) { controller?.canonize(p, faith: faith, cityID: cityID) }
 
     /// Gives a technology and everything it rests on (double-click in the research tree).
     func giftTechnologyChain(to nationID: UUID, techIndex: Int) {

@@ -282,11 +282,6 @@ final class WeatherSimulation {
     private(set) var declinationRad: Float = 0
     var sunLonDeg: Float = -57.0
     var worldSeed: UInt64 = 0
-    /// True while Year/s mode is active: the calendar races ahead at one simulated
-    /// year per real second while the weather keeps a smooth time-lapse.
-    private(set) var yearModeActive: Bool = false
-    /// Smoothly animated subsolar longitude used in Year/s mode.
-    private var yearSunLon: Float = -57.0
 
     /// Elapsed simulated days since the start of day 1 UTC.
     var simDays: Float { Float(simSeconds / 86400.0) }
@@ -438,16 +433,9 @@ final class WeatherSimulation {
     }
 
     /// Local mean solar time at a longitude: UTC plus 4 minutes per degree east.
-    /// In Year/s mode the time of day follows the smoothly animated sun instead
-    /// of the racing clock, so clocks and day/night stay consistent with the sky.
     func localTime(forLon lonDeg: Double) -> (seconds: Double, day: Int) {
         let raw = simSeconds + lonDeg * 240.0
         let dayIndex = floor(raw / 86400.0)
-        if yearModeActive {
-            var solar = (43200.0 + (lonDeg - Double(sunLonDeg)) * 240.0).truncatingRemainder(dividingBy: 86400.0)
-            if solar < 0 { solar += 86400.0 }
-            return (solar, Int(dayIndex) + 1)
-        }
         var seconds = raw - dayIndex * 86400.0
         if seconds < 0 { seconds += 86400.0 }
         if seconds >= 86400.0 { seconds -= 86400.0 }
@@ -912,40 +900,32 @@ final class WeatherSimulation {
 
     // MARK: Time integration
 
-    /// Advance the model. `speed` is the user-selected time multiplier (1, 8, 16,
-    /// Day/s or Year/s). At 1x one simulated second passes per real second; higher
-    /// speeds multiply the simulated clock and every process driven by it. With
-    /// `yearMode` the calendar and the civilisation layer advance by the full
-    /// span while the weather runs as a smooth time-lapse (see advanceYearMode).
-    func advance(realDt: Double, speed: Double, yearMode: Bool = false) -> Bool {
-        let raw = max(realDt, 0)
-        if yearMode {
-            // Year mode always runs one fixed weather step, so the calendar can
-            // follow the full frame interval (up to the draw loop's 0.1 s cap)
-            // and keep one year per second even through a slow frame.
-            let seconds = min(raw, 0.1)
-            guard seconds > 0 else { return false }
-            advanceYearMode(realDt: seconds, speed: speed)
-            return true
-        }
-        let simulatedSeconds = min(raw, 0.1) * max(speed, 0)
-        guard simulatedSeconds > 0 else { return false }
-        let days = simulatedSeconds / 86400.0
-        if days <= 0.12 {
-            // One stable coarse step (up to ~3 hours of simulated time per call:
-            // covers 1x/8x/16x frames, Day/s ticks at 30 Hz and +1h jumps). The
-            // relaxation and semi-Lagrangian terms are stable at this step size,
-            // so weather and clouds keep pace with whichever speed is selected.
-            simSeconds += simulatedSeconds
-            updateSolarPosition()
-            yearModeActive = false
-            stepWeather(dt: Float(days), dailyMeanOnly: false)
-            advanceEcology(days: Float(days))
-            civilization?.advance(dtDays: days, weather: self)
-            return true
-        }
-        advanceSimulated(seconds: simulatedSeconds)
+    /// Advance the model. `speed` is the user-selected time multiplier, from 1 (real time) to a year per second.
+    /// The clock, the sun, the weather, plant life and the nations all move on by exactly the same span.
+    func advance(realDt: Double, speed: Double) -> Bool {
+        let days = min(max(realDt, 0), 0.25) * max(speed, 0) / 86400
+        guard days > 0 else { return false }
+        simSeconds += days * 86400
+        updateSolarPosition()
+        // Steps of up to three hours while that can be kept up with. In a month or a year a second the air is carried the
+        // full way in a few long strides, and settles at the end of each: it forgets what it was like within a day.
+        let n = min(2, max(1, Int((days / 0.12).rounded(.up)))), dayless = speed > SimClock.dayless
+        for _ in 0..<n { stepWeather(dt: Float(days / Double(n)), dailyMeanOnly: dayless) }
+        // What is seen of weather that changes from frame to frame is the average of the last third of a second.
+        exposure = dayless ? 1 - expf(-Float(realDt) / 0.35) : 1
+        stormsSeen = Float(min(1, max(0, 1.35 - speed / 86400 / 30)))
+        advanceEcology(days: Float(days))
+        civilization?.advance(dtDays: days, weather: self)
         return true
+    }
+    private var exposure: Float = 1, stormsSeen: Float = 1
+    /// The weather as it is seen: cloud, rain, storm, temperature, instability, wind.
+    private var seen: [[Float]] = []
+    private func expose() {
+        let k = seen.isEmpty ? 1 : exposure; exposure = 1; if seen.isEmpty { seen = Array(repeating: [Float](repeating: 0, count: N), count: 7) }
+        func take(_ j: Int, _ f: (Int) -> Float) { seen[j].withUnsafeMutableBufferPointer { b in if k >= 1 { for i in 0..<N { b[i] = f(i) } } else { for i in 0..<N { b[i] += (f(i) - b[i]) * k } } } }
+        take(0) { clampf(cloud[$0] + stormCloud[$0] * 0.9, 0, 1) }; take(1) { clampf(rain[$0] + stormRain[$0] * 1.15, 0, 1) }; take(2) { clampf(stormInt[$0], 0, 1) }
+        take(3) { temp[$0] }; take(4) { instab[$0] }; take(5) { u[$0] }; take(6) { v[$0] }
     }
 
     /// Advances the weather by a single coarse step of `seconds` simulated time
@@ -954,7 +934,6 @@ final class WeatherSimulation {
         guard seconds > 0 else { return }
         simSeconds += seconds
         updateSolarPosition()
-        yearModeActive = false
         let d = min(seconds / 86400.0, 0.12)
         stepWeather(dt: Float(d), dailyMeanOnly: false)
         advanceEcology(days: Float(seconds / 86400.0))
@@ -966,7 +945,6 @@ final class WeatherSimulation {
     /// jumps.
     func advanceSimulated(seconds: Double) {
         guard seconds > 0 else { return }
-        yearModeActive = false
         let n = max(1, Int(ceil(seconds / maxSubstepSeconds)))
         let stepSeconds = Float(seconds / Double(n))
         for _ in 0..<n {
@@ -974,42 +952,9 @@ final class WeatherSimulation {
         }
     }
 
-    /// One simulated year per real second: the calendar (and the civilisation
-    /// layer) races ahead by `realDt × speed` simulated seconds. Integrating a
-    /// whole year of five-minute weather substeps in real time is far beyond the
-    /// CPU, so the planet runs a smooth time-lapse instead: the sun sweeps once
-    /// around the globe per real second, the axial tilt follows the racing
-    /// calendar (seasons pass once per second), and the weather fields take one
-    /// ordinary five-minute step per frame through the annual-mean climate (the
-    /// day/night swing and seasonal push average out at this timescale).
-    private func advanceYearMode(realDt: Double, speed: Double) {
-        let calDays = realDt * max(speed, 0) / 86400.0
-        if !yearModeActive {
-            // Entering the mode: continue from the sun position we are showing.
-            yearModeActive = true
-            yearSunLon = sunLonDeg
-        }
-        simSeconds += calDays * 86400.0
-        // Sun sweeps once per simulated year at any fast calendar speed
-        // (week/month/year per second).
-        yearSunLon = wrapLon(yearSunLon - 360.0 * Float(calDays / 365.2425))
-        sunLonDeg = yearSunLon
-        let doy = Double(dayOfYear).truncatingRemainder(dividingBy: 365.0)
-        let seasonAngle = 2.0 * Double.pi * (doy - 80.0) / 365.0
-        declinationRad = Float(23.44 * Double.pi / 180.0 * sin(seasonAngle))
-
-        // Weather runs as a smooth time-lapse at ~0.6 simulated day per real
-        // second (independent of the calendar racing through a year), so the
-        // cloud systems, rain, temperature and storms evolve consistently.
-        stepWeather(dt: 0.020, dailyMeanOnly: true)
-        advectCloudsOnly(dtDays: 0.004)
-        advanceEcology(days: Float(calDays))
-        civilization?.advance(dtDays: calDays, weather: self)
-    }
-
     /// Advects the fast weather layers — cloud and rain (and optionally humidity)
     /// — semi-Lagrangian, stable for any step, using the current upper-level winds.
-    /// Used by Year/s mode and by month/year jumps so weather systems actually
+    /// Used by month/year jumps so weather systems actually
     /// travel across the globe instead of drifting back to their old places.
     private func advectCloudsOnly(dtDays: Float, includeHumidity: Bool = false) {
         adCW = cloudWater
@@ -1058,7 +1003,6 @@ final class WeatherSimulation {
         guard days > 0 else { return }
         simSeconds += days * 86400.0
         updateSolarPosition()
-        yearModeActive = false
         // 1. Coarse thermodynamic adjustment to the new date (temperature,
         //    clouds, rain and soil settle toward the new seasonal equilibrium).
         stepWeather(dt: min(Float(days), 0.35), dailyMeanOnly: false)
@@ -1235,13 +1179,13 @@ final class WeatherSimulation {
     /// One integration step of the weather model alone (the caller owns the
     /// clock and advances the civilisation layer).
     private func stepWeather(dt: Float, dailyMeanOnly: Bool) {
-        updateStorms(dt: dt)
+        var left = dt; while left > 0 { let d = min(left, 0.25); updateStorms(dt: d); left -= d }
         fillStormOverlays()
         computeGlobalMeans()
         computePressure()
         computeWinds()
         advect(dt: dt)
-        thermodynamics(dt: dt, dailyMeanOnly: dailyMeanOnly)
+        thermodynamics(dt: min(dt, 0.35), dailyMeanOnly: dailyMeanOnly)
         constrainHumidity(dt: dt)
     }
 
@@ -1421,7 +1365,7 @@ final class WeatherSimulation {
 
                 // --- Temperature ---
                 let landAmpFactor: Float = oc > 0.5 ? 0.42 : (0.85 + 0.35 * arid)
-                let season = dailyMeanOnly ? 0 : zonalSeasonAmp[r] * landAmpFactor * (oc > 0.5 ? seasonOcean : seasonLand)
+                let season = zonalSeasonAmp[r] * landAmpFactor * (oc > 0.5 ? seasonOcean : seasonLand)
                 let cosHourT = colCosLon[c] * cosSunT + colSinLon[c] * sinSunT
                 let insolT = max(0, sinL * sinDec + cosLGeo * cosDec * cosHourT)
                 let dtr: Float = oc > 0.5 ? 1.8 : (7.5 + 9.5 * arid)
@@ -1604,21 +1548,21 @@ final class WeatherSimulation {
     func buildTextures(weather: inout [UInt8], fields: inout [UInt8]) {
         if weather.count != N * 4 { weather = [UInt8](repeating: 0, count: N * 4) }
         if fields.count != N * 4 { fields = [UInt8](repeating: 0, count: N * 4) }
+        expose()
+        let (cl, rn, st, te, ins, uu, vv) = (seen[0], seen[1], seen[2], seen[3], seen[4], seen[5], seen[6])
         for i in 0..<N {
-            let cloudOut = clampf(cloud[i] + stormCloud[i] * 0.9, 0, 1)
-            let rainOut = clampf(rain[i] + stormRain[i] * 1.15, 0, 1)
-            let stormOut = clampf(stormInt[i], 0, 1)
-            let snowOut = temp[i] < 0.6 ? clampf(rainOut * 1.15 + cloudOut * 0.18, 0, 1) : 0
+            let cloudOut = cl[i], rainOut = rn[i], stormOut = st[i]
+            let snowOut = te[i] < 0.6 ? clampf(rainOut * 1.15 + cloudOut * 0.18, 0, 1) : 0
             let o = i * 4
             weather[o + 0] = UInt8(cloudOut * 255.0 + 0.5)
             weather[o + 1] = UInt8(rainOut * 255.0 + 0.5)
             weather[o + 2] = UInt8(stormOut * 255.0 + 0.5)
             weather[o + 3] = UInt8(snowOut * 255.0 + 0.5)
 
-            let tN = clampf((temp[i] + 60.0) / 120.0, 0, 1)
-            let uN = clampf(u[i] / 60.0 * 0.5 + 0.5, 0, 1)
-            let vN = clampf(v[i] / 60.0 * 0.5 + 0.5, 0, 1)
-            let iN = clampf(instab[i], 0, 1)
+            let tN = clampf((te[i] + 60.0) / 120.0, 0, 1)
+            let uN = clampf(uu[i] / 60.0 * 0.5 + 0.5, 0, 1)
+            let vN = clampf(vv[i] / 60.0 * 0.5 + 0.5, 0, 1)
+            let iN = clampf(ins[i], 0, 1)
             fields[o + 0] = UInt8(tN * 255.0 + 0.5)
             fields[o + 1] = UInt8(uN * 255.0 + 0.5)
             fields[o + 2] = UInt8(vN * 255.0 + 0.5)
@@ -1672,7 +1616,7 @@ final class WeatherSimulation {
         let sorted = storms.sorted { $0.intensity > $1.intensity }.prefix(4)
         var out: [SIMD4<Float>] = []
         for s in sorted {
-            out.append(SIMD4<Float>(s.lon, s.lat, s.radius, s.intensity))
+            out.append(SIMD4<Float>(s.lon, s.lat, s.radius, s.intensity * stormsSeen))
         }
         while out.count < 4 { out.append(SIMD4<Float>(0, 0, 1, 0)) }
         return out
@@ -1728,14 +1672,8 @@ final class WeatherSimulation {
         let c = ((Int(floorf((lonWrapped + 180.0) / cellLonDeg)) % W) + W) % W
         let i = r * W + c
 
-        let t = temp[i]
-        let qq = q[i]
-        let cl = clampf(cloud[i] + stormCloud[i] * 0.9, 0, 1)
-        let rn = clampf(rain[i] + stormRain[i] * 1.15, 0, 1)
-        let si = clampf(stormInt[i], 0, 1)
-        let inst = instab[i]
-        let uu = u[i]
-        let vv = v[i]
+        if seen.isEmpty { expose() }
+        let qq = q[i], cl = seen[0][i], rn = seen[1][i], si = seen[2][i], t = seen[3][i], inst = seen[4][i], uu = seen[5][i], vv = seen[6][i]
         let sp = sqrtf(uu * uu + vv * vv)
         // Meteorological direction: where the wind is coming from.
         var dir = atan2f(-uu, -vv) * 180.0 / .pi

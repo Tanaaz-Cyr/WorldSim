@@ -11,7 +11,7 @@ final class CitySoundscape {
     }
     private typealias Bed = SoundEngine.Bed; private typealias Shot = SoundEngine.Shot
     private var rng = SplitMix64(seed: UInt64(Date().timeIntervalSince1970 * 1000)), turns: [Int: Double] = [:], quiet: [UInt64: Float] = [:], ears = SoundEngine.Ears(), started = false
-    private var slow: Float = 0, near: [CityCrowd.Heard] = [], beasts: [(kind: CityBeast, pos: SIMD3<Float>, id: Int, penned: Bool)] = [], woods: [(SIMD3<Float>, Bool)] = [], beds: [Bed] = [], hourWas = -1, passed: Set<Int> = [], storm: Float = 6, placeWas = SIMD3<Float>(repeating: 1e9)
+    private var slow: Float = 0, near: [CityCrowd.Heard] = [], beasts: [(kind: CityBeast, pos: SIMD3<Float>, id: Int, penned: Bool)] = [], woods: [(SIMD3<Float>, Bool)] = [], beds: [Bed] = [], hourWas = -1, passed: Set<Int> = [], storm: Float = 6, hunts: [Int: Float] = [:], placeWas = SIMD3<Float>(repeating: 1e9)
     private weak var was: CityWorld?
     private func r(_ a: Float = 0, _ b: Float = 1) -> Float { a + (b - a) * rng.nextFloat() }
     private func pick<T>(_ a: [T]) -> T? { a.isEmpty ? nil : a[min(a.count - 1, Int(r() * Float(a.count)))] }
@@ -20,7 +20,7 @@ final class CitySoundscape {
     /// Listens for one frame.
     func hear(_ v: View) -> (ears: SoundEngine.Ears, beds: [SoundEngine.Bed], shots: [SoundEngine.Shot], voices: [UInt64: SIMD3<Float>]) {
         var shots: [Shot] = []; let w = v.world, l = w.input.layout, e = min(13, max(l.foundingEra, Int(w.input.development))), dt = v.dt, hour = Float((v.snap.localSeconds / 3600).truncatingRemainder(dividingBy: 24)), t = v.time
-        if was !== w { was = w; turns = [:]; near = []; beasts = []; woods = []; slow = 0; CityTongue.shared.speak(of: l.seed) }
+        if was !== w { was = w; turns = [:]; hunts = [:]; near = []; beasts = []; woods = []; slow = 0; CityTongue.shared.speak(of: l.seed) }
         let sun = CityHours.sun(latitude: v.snap.latitude, day: v.snap.growDay, hot: v.snap.temperatureC > 26), day = hour > sun.rise - 0.6 && hour < sun.set + 0.4, dark = hour < sun.rise - 0.8 || hour > sun.set + 0.9
         let wet: Float = [.lightRain: 0.35, .rain: 0.7, .heavyRain: 1, .thunderstorm: 1, .cyclone: 1][v.snap.condition] ?? 0, snowy = v.snap.condition == .snow || v.snap.condition == .blizzard || v.snap.temperatureC < -3
 
@@ -47,7 +47,7 @@ final class CitySoundscape {
             let own = h.id == v.follow, d = simd_distance(m(h.pos), ears.at), old = turns[h.id]; turns[h.id] = h.turn; if d > 70 * ears.reach { continue }
             let walks = h.clip.hasPrefix("Walk") || h.clip == "Run"; if own || (walks ? steps < 6 && d < 22 * ears.reach : work < 9) { } else { continue }; if walks { steps += 1 }
             if let o = old, h.turn > o, h.turn - o < 0.6 { for b in v.crowd.beats(h) { let n = floor(h.turn - Double(b)), q = floor(o - Double(b)); if n == q { continue }
-                if walks { let run = h.clip == "Run"; shot(ground(w, h.pos, e: e, wet: wet, snowy: snowy), m(h.pos), (own ? 0.34 : 0.20) * (run ? 1.3 : 1) * (h.child ? 0.55 : 1), own ? 2.4 : 1.8, rate: h.child ? 1.25 : h.female ? 1.08 : 1, wobble: 0.09)
+                if walks { let run = h.clip == "Run"; shot(ground(w, h.pos, e: e, wet: wet, snowy: snowy), m(h.pos), (own ? 0.085 : 0.05) * (run ? 1.3 : 1) * (h.child ? 0.55 : 1), own ? 2.4 : 1.8, rate: h.child ? 1.25 : h.female ? 1.08 : 1, wobble: 0.09)
                     if own, h.act?.load != nil, r() < 0.25 { shot("woodcreak", m(h.pos) + SIMD3(0, 1, 0), 0.05, 1.5, rate: 1.4) } }
                 else if let (s, g, k) = blow(h, e) { work += 1; shot(s, m(h.pos) + SIMD3(0, 1, 0), g, 4, rate: k); if s == "anvil", r() < 0.3 { shot("anvil", m(h.pos) + SIMD3(0, 1, 0), g * 0.4, 4, rate: k * 1.02, late: 0.16) } } } }
             if !walks, v.crowd.beats(h).isEmpty, let (s, g, n, k) = busy(h, e), now(n) { shot(s, m(h.pos) + SIMD3(0, 1, 0), g, 3, rate: k) }
@@ -56,6 +56,7 @@ final class CitySoundscape {
             if let o = h.ox, now(4) { shot(r() < 0.6 ? "snort" : "cow", m(o) + SIMD3(0, 1, 0), 0.25, 6) }
             if h.tractor { all.append(Bed(id: "tractor\(h.id)", sound: "truck", at: m(h.pos), gain: 0.38, rate: 0.78, near: 9)) }
         }
+        for (s, p, g) in v.crowd.hunted(&hunts) where simd_distance(m(p), ears.at) < 60 * ears.reach { shot(s, m(p), g, 4) }
         speak(v, who, list, e, hour, dt, &shots, &voices, now: now)
         if let h = who, h.inside { indoors(v, h, e, hour, cold: v.snap.temperatureC < 12, dark: dark, &all, room, now) }
 
@@ -81,21 +82,27 @@ final class CitySoundscape {
         // ---- the sky
         if v.snap.condition == .thunderstorm || v.snap.condition == .cyclone { storm -= dt; if storm <= 0 { storm = r(5, 22); shots.append(Shot(sound: "thunder", at: ears.at + SIMD3(r(-300, 300), 200, r(-300, 300)), gain: r(0.5, 1), near: 260, rate: r(0.85, 1.05))) } }
 
+        rites(v, e, dt, &shots, now: now)
+
         // ---- bells and clocks
         let hr = Int(hour); if hr != hourWas { let first = hourWas < 0 || abs(hr - hourWas) > 1 && !(hr == 0 && hourWas == 23); hourWas = hr
-            if !first, v.snap.population > 150, e >= 4, e <= 11, let hall = w.plan.halls.min(by: { simd_distance($0.0, flat) < simd_distance($1.0, flat) }), abs(hour - sun.rise) < 1 || hr == 12 || abs(hour - sun.set) < 1 || (e >= 7 && !dark) {
-                let p = SIMD3(hall.0.x, 0, hall.0.y) / cityMetre + SIMD3(0, 22, 0), n = e >= 7 ? (hr % 12 == 0 ? 12 : hr % 12) : hr == 12 ? 6 : 4; for k in 0..<n { shots.append(Shot(sound: "churchbell", at: p, gain: 0.55, near: 70, rate: e >= 7 ? 1 : 0.92, late: 0.3 + Float(k) * 2.1)) } } }
+            let church = w.plan.shrines.filter { $0.worship.form == .one && $0.worship.house == .church }.min { simd_distance($0.pos, flat) < simd_distance($1.pos, flat) }
+            if !first, v.snap.population > 150, e >= 4, e <= 11, let (from, high) = church.map({ ($0.pos, $0.shape.voice) }) ?? (e >= 7 ? w.plan.halls.min(by: { simd_distance($0.0, flat) < simd_distance($1.0, flat) }).map { ($0.0, Float(22)) } : nil), abs(hour - sun.rise) < 1 || hr == 12 || abs(hour - sun.set) < 1 || (e >= 7 && !dark) {
+                let p = SIMD3(from.x, 0, from.y) / cityMetre + SIMD3(0, high, 0), n = e >= 7 ? (hr % 12 == 0 ? 12 : hr % 12) : hr == 12 ? 6 : 4; for k in 0..<n { shots.append(Shot(sound: "churchbell", at: p, gain: 0.55, near: 70, rate: e >= 7 ? 1 : 0.92, late: 0.3 + Float(k) * 2.1)) } } }
 
         // ---- wheels, rails and wings
         for (k, a) in v.moving.enumerated() where !a.isEmpty { guard let kind = CityProp(rawValue: k) else { continue }
             func each(_ s: String, _ g: Float, _ near: Float, rate: Float = 1, most: Int = 2) { for (i, p) in a.enumerated().map({ ($0.offset, SIMD3($0.element.posScale.x, $0.element.posScale.y, $0.element.posScale.z)) }).filter({ simd_distance($0.1, here) < near * 20 * cityMetre * ears.reach }).sorted(by: { simd_distance($0.1, here) < simd_distance($1.1, here) }).prefix(most) { all.append(Bed(id: "\(k).\(i)", sound: s, at: m(p) + SIMD3(0, 0.6, 0), gain: g, rate: rate * (0.94 + 0.03 * Float(i % 5)), near: near, doppler: true)) } }
             switch kind {
-            case .oldCar: each("oldcar", 0.34, 5); if now(1.4), let p = pick(a) { shot("horn", m(SIMD3(p.posScale.x, p.posScale.y, p.posScale.z)), 0.4, 9) }
-            case .sedan, .hatch, .suv: each("car", 0.30, 5, rate: kind == .suv ? 0.9 : 1)
-            case .van, .bus: each("truck", 0.34, 6, rate: kind == .van ? 1.15 : 1)
+            case .oldCar, .oldCoupe, .oldLimo, .firstCar, .tourer, .oldVan, .oldLorry, .oldBus: each("oldcar", 0.34, 5, rate: kind == .oldLorry || kind == .oldBus ? 0.8 : 1); if now(0.5), let p = pick(a) { shot("horn", m(SIMD3(p.posScale.x, p.posScale.y, p.posScale.z)), 0.4, 9) }
+            case .van, .panelvan, .minibus, .ambulance, .pickup: each("truck", 0.30, 6, rate: 1.15, most: 1)
+            case .bus, .bendybus, .doubledecker, .coach, .boxlorry, .tipper, .mixer, .dustcart, .tanker, .fireengine, .artic, .container: each("truck", 0.36, 7, rate: 0.95, most: 1)
+            case .electric, .pod: each("car", 0.12, 4, rate: 1.3, most: 1)
+            case .saloon, .hatch, .suv, .compact, .limousine, .sports, .coupe, .city, .estate, .crossover, .offroad, .minivan, .supercar, .taxi, .police, .finned, .cruiser, .beetle, .bubble, .mini, .sixties, .eighties, .roadster, .wagon50: each("car", 0.30, 5, rate: [.suv, .finned, .cruiser, .offroad].contains(kind) ? 0.88 : [.supercar, .sports, .mini, .bubble].contains(kind) ? 1.15 : 1, most: 1)
+            case .biplane, .trimotor, .twinprop, .propliner, .turboprop, .lightplane: each("oldcar", 0.5, 34, rate: kind == .turboprop ? 2.1 : 1.7, most: 1)
+            case .narrowbody, .narrowlong, .narrowshort, .widebody, .widelong, .quadjet, .jumbo, .superjumbo, .freighter, .regional, .executive, .firstjet, .trijet, .supersonic, .blendedwing: each("jet", kind == .supersonic ? 0.5 : 0.34, 80, rate: [.widebody, .widelong, .jumbo, .superjumbo].contains(kind) ? 0.85 : 1, most: 1)
             case .railSteam: each("steam", 0.7, 26, most: 1); each("rails", 0.5, 16, most: 1); rail(a, "trainwhistle")
             case .railExpress: each("rails", 0.55, 20, rate: 1.35, most: 1); rail(a, "dieselhorn")
-            case .jet: each("jet", 0.32, 70, most: 1)
             case .steamer, .tug, .boxShip, .liner: each("engineship", 0.30, 16, rate: 0.9)
             case .trawler, .yacht, .workBoat, .barge: if e >= 9 { each("motorboat", 0.26, 10) } else { each("creak", 0.20, 6) }
             case .sailOld, .cog, .cogSail, .carrack, .carrackSail, .merchantman, .barque, .barqueSail, .longship: each("creak", 0.24, 8)
@@ -106,6 +113,49 @@ final class CitySoundscape {
         // ---- building sites
         for s in v.works { let p = m(s.pos), d = simd_distance(p, ears.at); if d > 220 * ears.reach { continue }; for b in s.beds { all.append(Bed(id: "site\(s.id)\(b.0)", sound: b.0, at: p + SIMD3(0, 2, 0), gain: b.1, near: 11)) }; for q in s.shots where now(q.1) { shot(q.0, p + SIMD3(r(-6, 6), r(0, s.height), r(-6, 6)), q.2, 8, wobble: 0.10) } }
         _ = lowest; return (ears, all, shots, voices)
+    }
+
+    // MARK: Worship, weddings and feasts
+
+    /// When the next phrase of each feast's tune is due, and how many it has had.
+    private var tunes: [Int: (due: Float, count: Int)] = [:], rang: [Int: Float] = [:], festive: [UInt64] = []
+    /// Bells and calls that bring people together, prayer and song while they worship, music where they dance, clapping for the couple.
+    private func rites(_ v: View, _ e: Int, _ dt: Float, _ shots: inout [SoundEngine.Shot], now: (Float) -> Bool) {
+        let all = v.crowd.celebrations; if festive != all.map(\.feast.seed) { festive = all.map(\.feast.seed); tunes = [:]; rang = [:] }
+        for c in all {
+            let f = c.feast, i = c.index, t = c.since, L = f.span, p = m(c.at) + SIMD3(0, 1.4, 0), before = rang[i] ?? t; rang[i] = t; if simd_distance(p, ears.at) > 420 * ears.reach { continue }
+            func at(_ q: Float) -> Bool { before < q && t >= q && t - before < 5 }
+            let home = f.faith.flatMap { w in v.world.plan.shrines.first { $0.worship.faith == w.faith } }, tower = home.map { m(SIMD3($0.pos.x, c.at.y, $0.pos.y)) + SIMD3(0, $0.shape.voice, 0) } ?? p, one = f.faith?.form == .one, mosque = one && f.faith?.house == .mosque, church = one && f.faith?.house == .church
+            func bells(_ n: Int, _ gap: Float) { for k in 0..<n { shots.append(.init(sound: "churchbell", at: tower, gain: 0.55, near: 70, rate: k % 2 == 0 ? 1 : 0.89, late: Float(k) * gap)) } }
+            /// A phrase of the tune, as soon as the last one is over.
+            func play(_ k: CityMusic.Kind, _ g: Float, _ near: Float, at q: SIMD3<Float>, rest: Float = 0, dull: Float = 0) {
+                var s = tunes[i] ?? (0, 0); s.due -= dt; defer { tunes[i] = s }; if s.due > 0 { return }
+                guard let b = CityMusic.shared.phrase(k, seed: f.seed, era: e, s.count) else { s.due = 0.2; return }
+                _ = CityMusic.shared.phrase(k, seed: f.seed, era: e, s.count + 2); s.count += 1; s.due = max(0.05, b.seconds + s.due + (s.count % 8 == 0 ? max(rest, 3) : rest)); shots.append(.init(sound: "music", at: q, gain: g, near: near, dull: dull, buffer: b.sound))
+            }
+            func voice(_ key: UInt64, _ g: Float, _ near: Float, at q: SIMD3<Float>, pause: ClosedRange<Float>, dull: Float = 0, female: Bool = false, _ tone: CityTongue.Manner = .prayer) {
+                let key = key ^ f.seed; if quiet[key] ?? 0 > 0 { return }; guard let b = CityTongue.shared.says(.init(key: key, female: female, child: false, elder: true), tone) else { quiet[key] = 0.5; return }
+                quiet[key] = Float(b.frameLength) / Float(SoundEngine.rate) + r(pause.lowerBound, pause.upperBound); shots.append(.init(sound: "voice", at: q, gain: g, near: near, dull: dull, buffer: b, voice: key))
+            }
+            let out = home.map { m(SIMD3($0.pos.x, c.at.y, $0.pos.y)) + SIMD3(0, 2, 0) } ?? p
+            switch f.kind {
+            case .worship:
+                let dance = f.faith?.teachings.contains(.dance) == true || f.faith?.form == .spirits, end = dance ? L * 0.55 : L
+                if church, e >= 3 { if t > -360, t < -20 { var s = tunes[-i - 1] ?? (0, 0); s.due -= dt; if s.due <= 0 { bells(4, 1.9); s.due = 7.8 }; tunes[-i - 1] = s } } else if !mosque, at(-120) { for k in 0..<4 { shots.append(.init(sound: e == 0 ? "stone" : "handbell", at: p, gain: 0.3, near: 14, rate: e == 0 ? 0.6 : 0.8, late: Float(k) * 1.4)) } }
+                if mosque { if t > -420, t < -60 { voice(1, 0.95, 42, at: tower, pause: 1.2...3) } else if t >= 0, t < L { voice(2, 0.55, 6, at: p, pause: 1.5...5) } }
+                else if t >= 0, t < end { one ? play(.hymn, 0.60, church ? 13 : 9, at: out, rest: 14, dull: 0.45) : play(.chant, 0.55, 11, at: p, rest: 5); voice(2, 0.42, 5, at: one ? out : p, pause: 3...9, dull: one ? 0.5 : 0) }
+                else if t >= end, t < L { play(.dance, 0.55, 12, at: p) }
+            case .wedding:
+                if t >= 0, t < L * 0.28 { voice(2, 0.5, 5, at: p, pause: 1.5...4) }
+                if at(L * 0.30) { if church, e >= 3 { bells(14, 1.1) } }; if t > L * 0.30, t < L * 0.36 { cheer(p, now); if f.seed != 0 { var s = tunes[-i - 1] ?? (0, 0); s.due -= dt; if s.due <= 0, let b = CityMusic.shared.phrase(.applause, seed: f.seed, era: e, s.count) { shots.append(.init(sound: "music", at: p, gain: 0.5, near: 9, buffer: b.sound)); s.due = b.seconds; s.count += 1 }; tunes[-i - 1] = s } }
+                if t >= L * 0.33, t < L { play(.dance, 0.58, 13, at: p); if now(6) { cheer(p, { _ in true }) } }
+            case .sermon:
+                if at(-60) { for k in 0..<3 { shots.append(.init(sound: e == 0 ? "stone" : "handbell", at: p, gain: 0.25, near: 12, rate: e == 0 ? 0.6 : 0.9, late: Float(k) * 1.2)) } }; if t >= 0, t < L { voice(3, 0.62, 7, at: p, pause: 0.8...2.6, female: v.world.input.layout.preacher?.female ?? false, .lecture); if t > L * 0.35, now(5) { voice(4 + UInt64(r(0, 5)), 0.28, 5, at: p + SIMD3(r(-3, 3), 0, r(-3, 3)), pause: 2...6) } }
+            case .party:
+                if t >= 0, t < L { play(.dance, e >= 10 ? 0.85 : 0.60, e >= 10 ? 26 : 14, at: p); cheer(p) { now($0 * 0.25) } }
+            }
+        }
+        func cheer(_ p: SIMD3<Float>, _ now: (Float) -> Bool) { if now(40) { let k = r(); shots.append(.init(sound: k < 0.4 ? "laughwoman" : k < 0.75 ? "laughman" : "laughkid", at: p + SIMD3(r(-4, 4), 0, r(-4, 4)), gain: 0.32, near: 5, rate: r(0.95, 1.1))) } }
     }
 
     // MARK: Under foot
@@ -125,12 +175,14 @@ final class CitySoundscape {
         let a = h.act, doing = a?.doing ?? ""; switch h.clip {
         case "Strike": return h.trade == .smith ? ("anvil", 0.42, e == 1 ? 1.15 : 1) : h.trade == .mason ? ("chisel", 0.28, 1) : ("hammer", 0.34, 1)
         case "Tap": return h.trade == .knapper ? ("stone", 0.20, 1.7) : a?.tool == .hammer ? ("hammer", 0.16, 1.3) : ("plank", 0.14, 1.3)
+        case "Chop", "Fell": return ("axe", 0.36, 1)
         case "Hoe": return a?.tool == .axe || a?.tool == .axeStone ? ("axe", 0.36, 1) : a?.tool == .pick ? ("stone", 0.28, 1.1) : ("dig", 0.22, 1.1)
         case "Dig": return doing.contains("oven") ? ("scrape", 0.14, 0.9) : doing.contains("sand") || doing.contains("mortar") || doing.contains("concrete") ? ("shovel", 0.26, 1) : ("dig", 0.26, 1)
-        case "Scrape": return h.trade == .carpenter ? ("filing", 0.20, 0.85) : ("scrape", 0.14, 1)
+        case "Scrape", "Plane": return h.trade == .carpenter ? ("filing", 0.20, 0.85) : ("scrape", 0.14, 1)
         case "Grind": return ("scrape", 0.15, 0.62)
         case "Reap": return ("stepgrass", 0.24, 1.5)
-        case "Sweep": return ("stepgrass", 0.16, 1.9)
+        case "Sweep", "Rake": return ("stepgrass", 0.16, 1.9)
+        case "Mow": return ("stepgrass", 0.26, 1.2)
         case "Stir": return ("splash", 0.07, 0.8)
         case "Haul": return ("woodcreak", 0.20, 0.9)
         default: return nil }
@@ -187,20 +239,20 @@ final class CitySoundscape {
         func bed(_ s: String, _ g: Float, rate: Float = 1) { beds.append(Bed(id: "in:" + s, sound: s, at: ears.at + SIMD3(1.5, 0, 1.5), gain: g, rate: rate, near: 4)) }
         func one(_ s: String, _ g: Float, _ n: Float, _ k: Float = 1) { if now(n) { room(s, g, SIMD3(r(-3, 3), r(-1, 0.5), r(-3, 3)), k, 0) } }
         if h.home {
-            if e < 10, cold || dark { bed("fire", 0.16) }; if hour > 22 || hour < 5.5 { one("woodcreak", 0.06, 1.5); return }; one("pots", 0.16, 5); one("woodcreak", 0.10, 4); one("stepwood", 0.14, 14); if e < 11 { one("baby", 0.16, 0.5) }; if e >= 8 { bed("clock", 0) }; return
+            if e < 10, cold || dark { bed("fire", 0.16) }; if hour > 22 || hour < 5.5 { one("woodcreak", 0.06, 1.5); return }; one("pots", 0.16, 5); one("woodcreak", 0.10, 4); one("stepwood", 0.035, 14); if e < 11 { one("baby", 0.16, 0.5) }; if e >= 8 { bed("clock", 0) }; return
         }
         if h.child || h.trade == .teacher { bed("class", h.trade == .teacher ? 0.09 : 0.11); one("woodcreak", 0.08, 5); one("cough", 0.10, 1.2, 1.3); if e >= 6 { one("handbell", 0.14, 0.3) }; return }
         switch h.trade {
         case .factoryHand: bed(e >= 12 ? "hum" : "factory", 0.34); one("clank", 0.24, 20); if e >= 9 { one("ratchet", 0.14, 4) }
         case .weaver: bed(e >= 9 ? "loom" : "fire", e >= 9 ? 0.30 : 0.04); one("plank", 0.16, 40, 1.4)
         case .printer: bed(e >= 7 ? "press" : "fire", e >= 7 ? 0.26 : 0.04); one("plank", 0.14, 12)
-        case .priest: one("handbell", 0.18, 2); one("stepstone", 0.10, 8, 0.9)
-        case .shopkeeper: bed("cafe", 0.08); one("handbell", 0.16, 2, 1.3); one("plank", 0.10, 6); one("stepwood", 0.12, 20)
+        case .priest: one("handbell", 0.18, 2); one("stepstone", 0.025, 8, 0.9)
+        case .shopkeeper: bed("cafe", 0.08); one("handbell", 0.16, 2, 1.3); one("plank", 0.10, 6); one("stepwood", 0.03, 20)
         case .driver: bed(e < 11 ? "oldcar" : "car", 0.30); one("horn", 0.12, 1)
         case .cook: bed("fire", 0.12); one("pots", 0.24, 24)
         case .smith, .mechanic: bed("fire", 0.16); one("anvil", 0.34, 40)
         case .scientist, .technician: bed("hum", e >= 11 ? 0.06 : 0.03); one("pots", 0.06, 3, 1.5); one("clank", 0.06, 3, 1.4)
-        default: bed("cafe", 0.05); one("stepwood", 0.10, 10); one("plank", 0.06, 5, 1.3) }
+        default: bed("cafe", 0.05); one("stepwood", 0.025, 10); one("plank", 0.06, 5, 1.3) }
     }
 
     // MARK: All around

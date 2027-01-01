@@ -36,7 +36,7 @@ extension CityMapSnapshot {
     init(front r: RegionInfo, development: Double) {
         self = CityMapSnapshot.sample(population: 0, development: development); latitude = r.lat; longitude = r.lon; localSeconds = r.localSeconds; calendarDay = Self.calendarDay(r)
         season = CitySeason.on(dayOfYear: Double(calendarDay - 1) + r.localSeconds / 86400, latitude: r.lat)
-        seasonStrength = Float(clampd((abs(r.lat) - 8) / 55, 0.12, 1)); cloudPct = r.cloudPct; precipMM = r.precipMM; temperatureC = r.tempC; condition = r.condition; solarElevationDeg = r.solarElevationDeg
+        seasonStrength = Float(clampd((abs(r.lat) - 8) / 55, 0.12, 1)); cloudPct = r.cloudPct; precipMM = r.precipMM; temperatureC = r.tempC; condition = r.condition; solarElevationDeg = r.solarElevationDeg; wind = Self.wind(r)
     }
 }
 
@@ -83,7 +83,7 @@ struct BattleWindowView: View {
                             GeometryReader { g in HStack(spacing: 2) { RoundedRectangle(cornerRadius: 2).fill(b.attacker.color.uiColor).frame(width: max(0, g.size.width * share - 1)); RoundedRectangle(cornerRadius: 2).fill(b.defender.color.uiColor) }.clipShape(Capsule()) }.frame(height: 9)
                             Text(b.ending ?? (b.assessment.leader.flatMap { l in l == war.attacker ? b.attacker.name : l == war.defender ? b.defender.name : nil }.map { "\($0) is winning · \(Int((b.assessment.margin * 100).rounded()))% edge" } ?? "Evenly matched"))
                                 .font(.system(size: 11.5, weight: .heavy, design: .rounded)).foregroundColor(b.ending != nil ? Theme.amber : Theme.green).lineLimit(1).minimumScaleFactor(0.7)
-                            label("\(formatLocalClock(r.localSeconds, withSeconds: false)) LOCAL · \(r.condition.displayName.uppercased()) · \(String(format: "%.0f°C", r.tempC)) · \((r.biomeType == .ocean || r.biomeType == .seaIce ? b.layout.biome.displayName + " coast" : r.biome).uppercased())").minimumScaleFactor(0.6)
+                            label("\(app.paused ? "PAUSED · " : "")\(formatLocalClock(r.localSeconds, withSeconds: false)) LOCAL · \(r.condition.displayName.uppercased()) · \(String(format: "%.0f°C", r.tempC)) · \((r.biomeType == .ocean || r.biomeType == .seaIce ? b.layout.biome.displayName + " coast" : r.biome).uppercased())").minimumScaleFactor(0.6)
                         }.frame(width: 290).padding(.top, 2)
                         side(b.defender, "DEFENDER", 1, b, troops: war.troopsDefender ?? 0, deaths: war.deathsDefender ?? 0, ships: war.shipsLostDefender ?? 0, planes: war.planesLostDefender ?? 0, trailing: true)
                     }
@@ -142,7 +142,7 @@ struct WatchBattleButton: View {
         if large {
             Button(action: { app.openBattle(war) }) { HStack(spacing: 6) { Image(systemName: "binoculars.fill").font(.system(size: 11, weight: .bold)); Text("Watch the battle") } }
                 .buttonStyle(ProminentButtonStyle(colors: [Color(red: 1.0, green: 0.52, blue: 0.38), Color(red: 0.86, green: 0.24, blue: 0.24)], height: 30, radius: 9, disabled: false, fontSize: 12))
-                .help("See this war's front in real time, in its own weather and time of day")
+                .help("See this war's front at the speed of the game (up to 16×), in its own weather and time of day")
         } else {
             Button(action: { app.openBattle(war) }) { Image(systemName: "binoculars.fill").font(.system(size: 10, weight: .bold)).foregroundColor(Theme.coral).frame(width: 26, height: 26).background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.coral.opacity(0.14))) }
                 .buttonStyle(.plain).help("Watch the battle in real time")

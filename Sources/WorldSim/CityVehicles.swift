@@ -11,17 +11,15 @@ enum CityMover {
 extension CityProp {
     /// Height in world units, used for culling and for skipping tiny shadows.
     var tall: Float {
+        if CityFleet.shared.has(rawValue) { return CityFleet.shared.size(self).y * cityMetre }
         switch self {
-        case .sedan, .hatch: return 0.04
-        case .suv, .oldCar, .cart, .bench: return 0.05
-        case .van: return 0.06
-        case .bus: return 0.08
+        case .cart, .bench: return 0.05
+        case .idolElephant, .idolFortune, .idolWarrior, .idolDancer, .idolFlute, .idolHero, .idolKeeper, .idolBull, .farElephant, .farFortune, .farWarrior, .farDancer, .farFlute, .farHero, .farKeeper, .farBull: return 0.05
         case .lampModern: return 0.23
         case .lampOld: return 0.11
         case .yacht: return 0.55
         case .trawler, .sailOld: return 0.36
         case .railExpress, .railCoach, .railSteam, .railWagon: return 0.24
-        case .jet: return 0.30
         case .canoe, .rowboat: return 0.12
         case .workBoat: return 0.20
         case .longship, .merchantman, .tug: return 0.36
@@ -287,47 +285,6 @@ extension CityPropBuilder {
         f.loft(roof, { _, _ in (Mat.paint, rgb(0.20, 0.20, 0.20)) }); for z in [Float(-3.6), -1.2, 1.2, 3.6] { f.cylinder(0, z, 3.5, 3.72, 0.12, 0.15, 10, Mat.paint, dark) }
     }
 
-    // MARK: Aircraft
-
-    /// Twin-jet at half size (the airfield scales it by about two); wheels touch at y = −1.36.
-    static func jet(_ f: inout CityForge) {
-        let R: Float = 0.60, n = 28, st: [(Float, Float, Float)] = [(4.35, 0.02, -0.16), (4.30, 0.11, -0.155), (4.18, 0.21, -0.14), (3.98, 0.32, -0.115), (3.70, 0.43, -0.075), (3.36, 0.52, -0.035), (3.0, 0.575, -0.01), (2.6, R, 0), (-1.4, R, 0), (-2.1, 0.55, 0.045), (-2.8, 0.44, 0.13), (-3.5, 0.29, 0.24), (-4.0, 0.17, 0.32), (-4.25, 0.08, 0.36)]
-        f.loft(st.map { circle(0, $0.2, $0.0, $0.1, $0.1, n) }, { i, j in let a = (Float(j) + 0.5) / Float(n) * 2 * .pi, y = sinf(a); return y < -0.55 ? (Mat.car, rgb(0.36, 0.37, 0.39)) : y < -0.33 && y > -0.62 ? (Mat.car, own) : (Mat.car, rgb(0.76, 0.77, 0.78)) })
-        // Point on the skin, for windows and doors.
-        func skin(_ z: Float, _ a: Float, _ o: Float) -> SIMD3<Float> { var i = 0; while i < st.count - 2 && z < st[i + 1].0 { i += 1 }; let t = (z - st[i].0) / (st[i + 1].0 - st[i].0), r = st[i].1 + (st[i + 1].1 - st[i].1) * t + o, y = st[i].2 + (st[i + 1].2 - st[i].2) * t; return SIMD3(cosf(a) * r, y + sinf(a) * r, z) }
-        func patch(_ za: Float, _ zb: Float, _ a0: Float, _ a1: Float, _ m: Int, _ c: SIMD3<Float>, _ e: Float = 0, slant: Float = 0) {
-            for k in 0..<4 { let p = a0 + (a1 - a0) * Float(k) / 4, q = a0 + (a1 - a0) * Float(k + 1) / 4, s0 = slant * Float(k) / 4, s1 = slant * Float(k + 1) / 4; f.quad(skin(za + s0, p, 0.008), skin(zb + s0, p, 0.008), skin(zb + s1, q, 0.008), skin(za + s1, q, 0.008), m, c, hint: SIMD3(cosf(p), sinf(p), 0.05), e: e) } }
-        for sg in [Float(1), -1] {
-            func A(_ a: Float) -> Float { sg > 0 ? a : .pi - a }
-            for k in 0..<13 { let z = 2.15 - Float(k) * 0.29; patch(z, z + 0.125, A(0.10), A(0.42), Mat.glass, glassCol, 0.8) }
-            patch(2.52, 2.90, A(-0.55), A(0.78), Mat.car, rgb(0.62, 0.63, 0.64)); patch(2.62, 2.80, A(0.14), A(0.45), Mat.glass, glassCol)
-            patch(3.18, 3.42, A(0.42), A(0.86), Mat.glass, glassCol, 0.3, slant: -0.05); patch(3.46, 3.72, A(0.46), A(0.98), Mat.glass, glassCol, 0.3, slant: -0.08); patch(3.52, 3.80, A(1.03), A(1.53), Mat.glass, glassCol, 0.3)
-        }
-        // Lifting surfaces: rounded nose, sharp tail; stations are (span, height, leading edge z, chord, thickness).
-        func wing(_ s: [(Float, Float, Float, Float, Float)], _ sg: Float, upright: Bool = false, _ paint: @escaping (Int) -> SIMD3<Float>) {
-            let prof: [(Float, Float)] = [(0, 0), (0.02, 0.35), (0.10, 0.75), (0.30, 1), (0.60, 0.72), (1, 0.04), (1, -0.04), (0.60, -0.42), (0.30, -0.62), (0.10, -0.5), (0.02, -0.28)]
-            let rg = s.map { q in prof.map { p in upright ? SIMD3(p.1 * q.4, q.1, q.2 - p.0 * q.3) : SIMD3(sg * q.0, q.1 + p.1 * q.4, q.2 - p.0 * q.3) } }
-            f.loft(rg, { i, _ in (Mat.car, paint(i)) }, caps: false) }
-        let grey = rgb(0.55, 0.56, 0.58)
-        for sg in [Float(-1), 1] {
-            wing([(0.30, -0.42, 1.15, 2.10, 0.14), (1.25, -0.34, 0.55, 1.45, 0.10), (2.6, -0.21, -0.25, 1.02, 0.065), (3.95, -0.08, -1.05, 0.62, 0.035), (4.10, 0.02, -1.20, 0.52, 0.03), (4.20, 0.52, -1.62, 0.26, 0.015), (4.20, 0.53, -1.66, 0.12, 0.004)], sg) { $0 >= 3 ? own : grey }
-            // Flap line, engines on stub pylons, undercarriage.
-            for (x, z) in [(Float(1.2), Float(-0.80)), (2.2, -0.98)] { f.box(sg * x - 0.03, sg * x + 0.03, -0.42, -0.30, z - 0.22, z + 0.35, Mat.car, grey, bottom: true) }
-            let ex = sg * 0.98, ey: Float = 0.34
-            f.box(min(sg * 0.45, ex), max(sg * 0.45, ex), ey - 0.05, ey + 0.05, -2.75, -1.85, Mat.car, grey, bottom: true)
-            turned(&f, x: ex, [(-1.42, 0.20, ey), (-1.36, 0.255, ey), (-1.40, 0.30, ey), (-1.75, 0.335, ey), (-2.4, 0.32, ey), (-2.95, 0.22, ey)], 22, Mat.car, own, caps: false)
-            turned(&f, x: ex, [(-1.37, 0.255, ey), (-1.60, 0.24, ey), (-1.61, 0.02, ey)], 22, Mat.metal, rgb(0.10, 0.10, 0.11), caps: false); turned(&f, x: ex, [(-1.42, 0.02, ey), (-1.62, 0.09, ey)], 12, Mat.metal, chrome); turned(&f, x: ex, [(-2.90, 0.20, ey), (-3.15, 0.15, ey), (-3.16, 0.02, ey)], 18, Mat.metal, rgb(0.13, 0.12, 0.11), caps: false)
-            f.beam(SIMD3(sg * 0.98, -0.40, -0.25), SIMD3(sg * 0.98, -1.12, -0.28), 0.075, Mat.metal, chrome); f.beam(SIMD3(sg * 0.55, -0.45, -0.2), SIMD3(sg * 0.96, -0.95, -0.28), 0.04, Mat.metal, steelCol)
-            for x in [Float(0.88), 1.08] { let s = f.out.count; wheel(&f, sg * x, -0.28, 0.24, 0.12); for i in s..<f.out.count { f.out[i].pos.y -= 1.36 * cityMetre } }
-            let s = f.out.count; wheel(&f, sg * 0.08, 2.75, 0.17, 0.09); for i in s..<f.out.count { f.out[i].pos.y -= 1.36 * cityMetre }
-            f.dome(sg * 4.10, 0.02, -1.22, SIMD3(0.04, 0.03, 0.07), 0, .pi, 8, 5, Mat.emissive, sg > 0 ? rgb(0.9, 0.03, 0.02) : rgb(0.02, 0.8, 0.2), e: 3); f.dome(sg * 0.42, -0.38, 1.18, SIMD3(0.06, 0.05, 0.05), 0, .pi, 8, 5, Mat.emissive, rgb(1, 0.97, 0.9), e: 6)
-            wing([(0.02, 2.02, -3.62, 0.86, 0.045), (1.42, 2.07, -4.10, 0.46, 0.022), (1.45, 2.07, -4.16, 0.30, 0.004)], sg) { _ in rgb(0.74, 0.75, 0.76) }
-        }
-        f.beam(SIMD3(0, -0.5, 2.75), SIMD3(0, -1.2, 2.75), 0.065, Mat.metal, chrome)
-        wing([(0, 0.35, -2.15, 1.95, 0.085), (0, 0.62, -2.55, 1.62, 0.075), (0, 2.02, -3.52, 0.98, 0.05), (0, 2.12, -3.66, 0.80, 0.02)], 1, upright: true) { _ in own }
-        turned(&f, [(1.45, 0.02, -0.40), (1.2, 0.30, -0.40), (0.4, 0.38, -0.42), (-0.9, 0.36, -0.42), (-1.6, 0.05, -0.38)], 18, Mat.car, grey)
-    }
-
     static func makeMover(_ kind: CityProp, _ f: inout CityForge) {
         switch kind {
         case .trawler: trawler(&f)
@@ -338,7 +295,6 @@ extension CityPropBuilder {
         case .railCoach: railExpress(&f, nose: false)
         case .railSteam: railSteam(&f)
         case .railWagon: railWagon(&f)
-        case .jet: jet(&f)
         default: break
         }
         finish(&f)

@@ -30,10 +30,23 @@ enum CityShot {
         let biome = Biome(rawValue: UInt8(d("biome", 5))) ?? .temperateForest
         let grow: [CityCrop] = o["crops"]?.split(separator: ",").map { CityCrop(name: String($0), share: 1) }
             ?? CivilizationSimulation.localCrops(biome: biome, temp: f("temp", 18), moisture: f("moist", biome == .rainforest ? 0.8 : biome == .savanna ? 0.4 : 0.5), rain: 0, river: f("water", 0) == 1 ? 0.6 : 0, irrigation: 0, agri: Int(d("agri", 1 + dev * 4)))
-        let layout = CityMapLayout.make(seed: UInt64(d("seed", 77)), sizeClass: Int(d("size", 6)), foundingEra: Int(d("found", 0)),
+        var layout = CityMapLayout.make(seed: UInt64(d("seed", 77)), sizeClass: Int(d("size", 6)), foundingEra: Int(d("found", 0)),
                                         waterKind: Int(d("water", 0)), waterSide: Int(d("side", 0)), biome: biome, population: pop,
                                         terrainElevation: f("elev", 0.3), terrainRuggedness: f("rug", 0.12), farming: d("farming", 1) > 0, crops: grow, markets: d("market", dev >= 1 ? 1 : 0) > 0, modern: dev >= 10)
+        func faith(_ k: String, _ h: String, _ age: String, _ n: String) -> CityWorship? { o[k].flatMap(FaithForm.init(rawValue:)).map { CityWorship(faith: UUID(uuidString: "00000000-0000-0000-0000-0000000000\(k.count)\(k.count)")!, name: n, form: $0, house: o[h].flatMap(FaithHouse.init(rawValue:)) ?? FaithHistory.house(biome), teachings: (o["teach"] ?? "").split(separator: ",").compactMap { FaithTeaching(rawValue: String($0)) }, share: k == "faith" ? 0.7 : 0.3, begun: o[age].flatMap(Double.init).map { d("day", 197) - $0 } ?? -1e6) } }
+        layout.worship = [faith("faith", "house", "age", "Velunism"), faith("faith2", "house2", "age2", "Cult of Tadora"), faith("faith3", "house3", "age3", "Ulu Way")].compactMap { $0 }
+        // venues=all or venues=arena,graveyard: stands there; vbuilt=0.4: that far along; vworn=1: neglected; see=arena: look at it
+        if let v = o["venues"] { let e = min(13, Int(dev)), day = d("day", 197) - 1 + d("hour", 15) / 24 + (d("lat", 42) >= 0 ? 0 : 182.5); layout.venues = (v == "all" ? VenueKind.allCases.filter { $0.facts.era <= e && $0.facts.people <= pop } : v.split(separator: ",").compactMap { VenueKind(rawValue: String($0)) }).map { k in CityVenueSite(kind: k, begun: o["vbuilt"].flatMap(Double.init).map { day - k.facts.days * $0 } ?? -1e6, worn: o["vworn"] != nil) } }
+        if let n = o["saint"] { layout.preacher = CityPreacher(name: "Saint " + n, female: o["lady"] != nil, worship: layout.worship.last ?? CityWorship(faith: UUID(), name: "Velunism", form: .one, house: .church, teachings: [], share: 0.1, begun: -1e6)) }      // saint=Mara lady=1: someone preaches in the square
+        CityWorld.checks = o["float"] != nil      // float=1: lists what hangs in the air
+        if let p = o["faithui"] { FaithDesigner.picture(to: p, show: o["show"] ?? "new"); return }      // faithui=x.png: the religion card and window
+        if let p = o["venueui"] { MainActor.assumeIsolated {      // venueui=x.png: the card of a town in good and in hard times
+            func town(_ people: Double, _ era: Int, _ state: Bool, hard: Bool) -> City { var c = City(name: "Test", cellIndex: 3, lat: 40, lon: 0, ownerIndex: 0, founderIndex: 0, isCapital: true, population: people, foundedDay: 0), b = VenueBooks(), gold = people * 400, s = 0.0, d = 0.0; while d < 9000 { let bad = hard && d > 7600, tax = people * 0.3 * Double(max(1, era)) * 0.25 * (bad ? 0.3 : 1); gold += bad ? 0 : tax * 2; _ = b.tend(.init(day: d, days: 10, era: era, people: people, seed: 5, founded: 0, state: state, tax: tax, costs: tax * 0.4, paid: bad ? 0.55 : 1, culture: 1), gold: &gold, spent: &s); d += 10 }; c.venues = b; return c }
+            let v = NSHostingView(rootView: HStack(alignment: .top, spacing: 12) { CityVenuesCard(city: town(350, 0, false, hard: false), era: 0, day: 9000); CityVenuesCard(city: town(2600, 5, true, hard: false), era: 5, day: 9000); CityVenuesCard(city: town(9000, 9, true, hard: true), era: 9, day: 9000) }.padding(12).frame(width: 960).background(Color(red: 0.05, green: 0.08, blue: 0.14))); v.frame = NSRect(origin: .zero, size: v.fittingSize); v.layoutSubtreeIfNeeded()
+            let r = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: r); try? r.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: p)) }; return }
         if let p = o["voices"] { print(CityTongue.shared.sample(UInt64(d("seed", 7)), to: p)); return }
+        CityBorn.all = o["old"].flatMap(Double.init); SimClock.shared.run(at: 1, civil: 365.2425 * d("year", 3000))      // old=70: everyone is that old
+        CityFeast.always = o["feast"]; CityFeast.clock = o["since"].flatMap(Float.init)      // feast=wedding: one every day; since=1500 looks at it that many seconds in
         CityWorks.pinned = o["pin"].flatMap(Double.init)      // pin=0.4: every building site is that far along
         if o["census"] != nil { for j in CityJobs.summary(layout: layout, era: min(13, Int(dev)), population: pop) { print(j.count, j.name) }; return }
         var snap = CityMapSnapshot.sample(population: pop, development: dev)
@@ -90,10 +103,22 @@ enum CityShot {
             for k in 1...20 { let e = event(right ? .rightMouseDragged : .leftMouseDragged, x + m[0] * Double(k) / 20, y + m[1] * Double(k) / 20); right ? v.rightMouseDragged(with: e) : v.mouseDragged(with: e) }
             r.draw(in: view)
         }
+        if let k = o["speed"].flatMap(Double.init) {      // speed=86400 secs=3 shots=4 [pinned=child|grown n=0]: the city as it is seen while time runs at that speed
+            r.synchronous = false; let n = Int(d("shots", 4)), each = d("secs", 3) / Double(n), F = CityFollowed.shared; func run(_ s: Double) { let e = CACurrentMediaTime() + s; while CACurrentMediaTime() < e { autoreleasepool { r.draw(in: view); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.003)) } } }
+            run(0.3); var who: CitySomeone?; if let p = o["pinned"] { who = r.pin(child: p == "child", skip: Int(d("n", 0))); run(1.5) }; SimClock.shared.run(at: k); let c0 = SimClock.shared.civilDay, t0 = CACurrentMediaTime(); var frames = 0
+            print("speed \(k):", r.census)
+            for i in 0..<n {
+                let e = t0 + each * Double(i + 1); while CACurrentMediaTime() < e { autoreleasepool { r.draw(in: view); frames += 1; RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.003)) } }
+                let day = SimClock.shared.civilDay; r.draw(in: view); let b = r.queue.makeCommandBuffer()!; b.commit(); b.waitUntilCompleted(); if let t = view.currentDrawable?.texture { r.draw(in: view); let b = r.queue.makeCommandBuffer()!; b.commit(); b.waitUntilCompleted(); save(t, w, h, (o["out"] ?? "/tmp/city.png").replacingOccurrences(of: ".png", with: "_\(i).png")) }
+                print(String(format: "  %.2f days on, %.1f frames/s:", day - c0, Double(frames) / (CACurrentMediaTime() - t0)), r.census, who.map { String(format: "· followed: %.1f years old, dies at %.1f, %@ %@ %@", (day - $0.born) / 365.2425, ($0.dies - $0.born) / 365.2425, r.followed == nil ? "let go" : "still followed", F.now.doing, F.now.place) } ?? "")
+            }
+            return
+        }
         if let n = o["years"].flatMap(Double.init) {      // years=3: lives on for a while and tells what was built
             let day = snap.calendarDay; var was = ""; var t = 0.0, slow = 0.0; while t < n * 365 { snap.calendarDay = day + Int(t); r.update(layout: layout, snapshot: snap); let a = CACurrentMediaTime(); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001)); r.forget(); r.draw(in: view); slow = max(slow, CACurrentMediaTime() - a); let w = r.progress; if w != was { print(Int(t), w); was = w }; t += 20 }
             print("slowest", slow); return
         }
+        if o["float"] != nil { print("afloat", r.afloat.count); for l in r.afloat.prefix(Int(d("float", 1)) < 2 ? 25 : Int(d("float", 1))) { print("  " + l) } }
         if o["engine"] != nil { r.tryEngine(); return }
         if let p = o["sound"] { print(r.record(Double(o["secs"] ?? "20") ?? 20, to: p)); return }      // sound=x.wav secs=20: what is heard there, without playing it
         if o["click"] != nil { MainActor.assumeIsolated { clicks(r, view, layout, &snap, device, o) } }
@@ -111,7 +136,7 @@ enum CityShot {
         func event(_ t: NSEvent.EventType, _ p: NSPoint) -> NSEvent { NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)! }
         func click(_ q: SIMD2<Float>, shake: CGFloat = 1) { let p = NSPoint(x: CGFloat(q.x + 1) / 2 * W, y: CGFloat(q.y + 1) / 2 * H); v.mouseDown(with: event(.leftMouseDown, p)); v.mouseDragged(with: event(.leftMouseDragged, NSPoint(x: p.x + shake, y: p.y))); v.mouseUp(with: event(.leftMouseUp, p)) }
         func check(_ ok: Bool, _ s: String) { print(ok ? "PASS" : "FAIL", s) }
-        run(1); let day0 = 365.2425 * (3000 + (o["year"].flatMap(Double.init) ?? 900)); var day = day0, place = CityPlace(); place.name = "Halvora"; place.nation = "Keltia"; place.era = snap.era; place.founded = day - 365 * 60; place.leader = "Mara Holm"; place.leaderSince = day - 365 * 4; place.wars = [.init(enemy: "Orsini", start: day - 365 * 12, end: day - 365 * 9, won: true)]
+        run(1); let day0 = 365.2425 * (3000 + (o["year"].flatMap(Double.init) ?? 900)); SimClock.shared.run(at: 1, civil: day0); var day = day0, place = CityPlace(); place.name = "Halvora"; place.nation = "Keltia"; place.era = snap.era; place.founded = day - 365 * 60; place.leader = "Mara Holm"; place.leaderSince = day - 365 * 4; place.wars = [.init(enemy: "Orsini", start: day - 365 * 12, end: day - 365 * 9, won: true)]
         var hits = 0, tried = 0, exact = 0; for i in 0..<400 { guard r.look(at: i) else { continue }; run(0.03); guard let q = r.spot(i) else { continue }; tried += 1; if tried > 40 { break }; click(q); if let w = F.who { hits += 1; if r.followed == i { exact += 1 }; _ = w }; r.resetCamera() }
         print("clicked", tried, "people in view; followed", hits, "the very one", exact); check(hits > 0, "a click follows someone")
         func meet(_ child: Bool) -> Int? { r.resetCamera(); r.debugCamera(o); run(0.1); for i in 0..<600 { guard r.look(at: i) else { continue }; run(0.03); guard let q = r.spot(i) else { continue }; click(q); if let w = F.who, w.child == child, w.trade != nil || child { return r.followed }; r.resetCamera() }; return nil }
@@ -123,8 +148,8 @@ enum CityShot {
             let card = VStack(alignment: .leading, spacing: 8) { Text("\(l.name), \(l.age(day)), \(l.who.title)").font(.system(size: 17, weight: .heavy, design: .rounded)).foregroundColor(Theme.text); c.details(l, l.who.era, l.age(day), kids, past) }.padding(11).frame(width: 292).background(Color(red: 0.03, green: 0.045, blue: 0.08)).environment(\.colorScheme, .dark)
             for (n, x) in [("all", AnyView(card)), ("top", AnyView(c.frame(width: 300, height: 560)))] { let f = NSHostingView(rootView: x); f.appearance = NSAppearance(named: .darkAqua); f.frame = NSRect(origin: .zero, size: f.fittingSize); f.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1)); if let b = f.bitmapImageRepForCachingDisplay(in: f.bounds) { f.cacheDisplay(in: f.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: (o["out"] ?? "/tmp/c.png").replacingOccurrences(of: ".png", with: "_\(child ? "child" : "adult")_\(n).png"))) } }
             snap.population *= 1.12; r.update(layout: layout, snapshot: snap); run(7); check(r.followed != nil && F.who != nil && F.story(place, day: day)?.name == l.name, "still with \(l.name) after the city was rebuilt")
-            if child { day = l.born + 15 * 365.2425; if day < l.dies { _ = F.story(place, day: day); run(0.3); let g = F.story(place, day: day); check(g?.who.child == false && g?.name == l.name && g?.who.trade != nil && r.followed != nil, "grew up: \(g?.name ?? "-"), \(g?.age(day) ?? 0), \(g?.who.title ?? "-"), \(g?.events.last { $0.day <= day }?.text ?? "")") } }
-            _ = F.story(place, day: l.dies + 2); run(0.3); check(r.followed == nil && F.who != nil, "after \(l.name) died at \(l.age(l.dies + 2)) the camera lets go and the card stays"); day = day0
+            if child { day = l.born + 15 * 365.2425; SimClock.shared.run(at: 1, civil: day); if day < l.dies { _ = F.story(place, day: day); run(0.3); let g = F.story(place, day: day); check(g?.who.child == false && g?.name == l.name && g?.who.trade != nil && r.followed != nil, "grew up: \(g?.name ?? "-"), \(g?.age(day) ?? 0), \(g?.who.title ?? "-"), \(g?.events.last { $0.day <= day }?.text ?? "")") } }
+            _ = F.story(place, day: l.dies + 2); SimClock.shared.run(at: 1, civil: l.dies + 2); run(0.3); check(r.followed == nil && F.who != nil, "after \(l.name) died at \(l.age(l.dies + 2)) the camera lets go and the card stays"); day = day0; SimClock.shared.run(at: 1, civil: day0); run(0.1)
             let gone = F.who?.key; click(SIMD2(-0.98, 0.98)); run(0.1); if let g = gone, F.who?.key == g { print("  hit", r.followed ?? -1, r.followed.flatMap { r.spot($0) } ?? .zero) }; check(F.who == nil || F.who?.key != gone, "a click elsewhere closes the card")
         }
         if meet(false) != nil { click(SIMD2(0.2, 0.2), shake: 60); run(0.1); check(r.followed == nil && F.who == nil, "dragging the city lets go") }

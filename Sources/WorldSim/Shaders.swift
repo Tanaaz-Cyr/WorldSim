@@ -23,7 +23,20 @@ struct FrameUniforms {
     float4 storm2;
     float4 storm3;
     float4 planetCenterNDC; // xy = centre, z = radius, w = 1
+    float4 lapse;           // x = days run together (0..1), y = cyclone clock, z = lightning clock, w = solar declination
 };
+
+// Where the light comes from for a point of the globe. When days pass faster than the eye can follow, this is the
+// light of a whole day: from the sun's side of the sky at noon, as strong as the average from midnight to midnight.
+float3 lightOn(float3 n, constant FrameUniforms& U) {
+    float3 sun = normalize(U.sunDir.xyz);
+    if (U.lapse.x <= 0.0) return sun;
+    float sl = clamp(n.y, -0.999, 0.999), cl = sqrt(1.0 - sl * sl), sd = sin(U.lapse.w), cd = cos(U.lapse.w), k = -sl * sd / (cl * cd);
+    float h = acos(clamp(k, -1.0, 1.0)), day = (h * sl * sd + cl * cd * sin(h)) * 0.3183099;
+    float level = k >= 1.0 ? max(sl * sd + cl * cd, -0.35) : day * 1.35;
+    float3 north = float3(-sl * n.x / cl, cl, -sl * n.z / cl);
+    return mix(sun, n * level + north * clamp((U.lapse.w - asin(sl)) * 3.0, -1.0, 1.0) * 0.55, U.lapse.x);
+}
 
 struct PlanetOut {
     float4 pos [[position]];
@@ -299,7 +312,7 @@ fragment float4 backgroundFragment(BgOut in [[stage_in]],
     if (sp.w > 0.0) {
         float2 sunNDC = sp.xy / sp.w;
         float sd = length((ndc - sunNDC) * float2(aspect, 1.0));
-        float sunVis = smoothstep(-0.25, 0.25, dot(U.camForward.xyz, sunW));
+        float sunVis = smoothstep(-0.25, 0.25, dot(U.camForward.xyz, sunW)) * (1.0 - U.lapse.x);
         col += float3(1.0, 0.70, 0.42) * (exp(-sd * 3.2) * 0.09 + exp(-sd * 9.0) * 0.18 + exp(-sd * 48.0) * 0.85) * sunVis * sunVis;
         col += float3(1.0, 0.94, 0.84) * exp(-sd * 240.0) * 7.0 * sunVis;
     }
@@ -317,8 +330,8 @@ fragment float4 backgroundFragment(BgOut in [[stage_in]],
     float2 ln = d > 0.0001 ? delta / d : float2(0.0);
     float3 limbN = normalize(ln.x * U.camRight.xyz + ln.y * U.camUp.xyz);
     float sunA = dot(limbN, sunW);
-    float dayF = smoothstep(-0.32, 0.55, sunA);
-    float term = exp(-pow((sunA - 0.02) / 0.16, 2.0));
+    float dayF = mix(smoothstep(-0.32, 0.55, sunA), 0.62, U.lapse.x);
+    float term = exp(-pow((sunA - 0.02) / 0.16, 2.0)) * (1.0 - U.lapse.x);
     float3 haloCol = mix(float3(0.14, 0.34, 0.92), float3(1.0, 0.50, 0.24), clamp(term * 0.60, 0.0, 1.0));
     float hInt = (0.08 + 0.92 * dayF) * (glowTight * 0.46 + glowWide * 0.115) + term * glowWide * 0.085;
     col += haloCol * hInt * 0.85 * U.params3.x;
@@ -395,7 +408,7 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
     constexpr sampler texSampler(coord::normalized, filter::linear, mip_filter::none, address::repeat);
     float3 n = normalize(in.normal);
     float3 V = normalize(U.camPos.xyz - in.worldPos);
-    float3 sunW = normalize(U.sunDir.xyz);
+    float3 sunW = lightOn(n, U);
     float lat = asin(clamp(n.y, -1.0, 1.0));
     float lon = atan2(n.x, n.z);
     float cosLat = max(cos(lat), 0.08);
@@ -629,13 +642,13 @@ fragment float4 globeFragment(PlanetOut in [[stage_in]],
     float3 H = normalize(sunW + V);
     float nh = max(dot(nb, H), 0.0);
     float oceanSpec = smoothstep(0.38, 0.86, water) * (1.0 - overlayAmount);
-    float spec = (pow(nh, 220.0) * 0.42 + pow(nh, 26.0) * 0.022) * oceanSpec * dayF * (1.0 - cloudShadow * 0.85);
+    float spec = (pow(nh, 220.0) * 0.42 + pow(nh, 26.0) * 0.022) * oceanSpec * dayF * (1.0 - cloudShadow * 0.85) * (1.0 - U.lapse.x);
     float3 specCol = sunTint * spec;
 
     // Soft glow of air on the sunlit limb.
     float fres = pow(1.0 - max(dot(n, V), 0.0), 3.0);
     float sunSide = smoothstep(-0.35, 0.45, ndlGeo);
-    float term = exp(-pow((ndlGeo - 0.02) / 0.18, 2.0));
+    float term = exp(-pow((ndlGeo - 0.02) / 0.18, 2.0)) * (1.0 - U.lapse.x);
     float3 rimCol = mix(float3(0.07, 0.24, 0.80), float3(1.0, 0.46, 0.22), clamp(term * 0.9, 0.0, 1.0));
     float3 rim = rimCol * fres * (0.10 + 0.95 * sunSide) * 0.95;
 
@@ -718,6 +731,7 @@ fragment float4 cloudFragment(PlanetOut in [[stage_in]],
     float density = cover * (-0.05 + 1.05 * clamp(detail, 0.0, 1.45));
     density += 0.12 * smoothstep(0.08, 0.40, d1 + 0.35 * d3) * smoothstep(0.12, 0.50, cover);
 
+    float spinT = U.lapse.y, flashT = U.lapse.z;
     // Procedural cyclones.
     float lightning = 0.0;
     float stormPresence = 0.0;
@@ -734,11 +748,11 @@ fragment float4 cloudFragment(PlanetOut in [[stage_in]],
         float theta = atan2(q.y, q.x);
 
         // Differential rotation twists billowy noise into a cyclonic vortex.
-        float spin = time * (0.45 + 0.40 * inten) * rot;
+        float spin = spinT * (0.45 + 0.40 * inten) * rot;
         float twist = theta + spin * (0.35 + 0.65 / (r + 0.50)) + rot * 0.75 * log(r + 0.25);
         float2 p = float2(cos(twist), sin(twist)) * (r * 3.0) + float2(st.x * 0.07, st.y * 0.11);
-        float n1 = mix(0.5, fbm2(p * 1.6 + float2(0.0, time * 0.025)), detailAA);
-        float n2 = mix(0.5, fbm2(p * 4.2 - float2(time * 0.04, 0.0)), detailAA);
+        float n1 = mix(0.5, fbm2(p * 1.6 + float2(0.0, spinT * 0.025)), detailAA);
+        float n2 = mix(0.5, fbm2(p * 4.2 - float2(spinT * 0.04, 0.0)), detailAA);
 
         float eye = smoothstep(0.075, 0.205, r);
         float env = 1.0 - smoothstep(0.95, 2.15, r);
@@ -746,7 +760,7 @@ fragment float4 cloudFragment(PlanetOut in [[stage_in]],
         float core = exp(-r * r / 0.34);
 
         // Broad spiral rainbands wrapped around the central dense overcast.
-        float bandPhase = 2.0 * theta - rot * (3.3 * log(r + 0.28) + time * 0.95) + st.x * 0.05;
+        float bandPhase = 2.0 * theta - rot * (3.3 * log(r + 0.28) + spinT * 0.95) + st.x * 0.05;
         float band = 0.5 + 0.5 * sin(bandPhase + (n1 - 0.5) * 4.5);
         band = smoothstep(0.25, 0.80, band);
         float outer = exp(-pow((r - 0.95) / 0.62, 2.0));
@@ -760,7 +774,7 @@ fragment float4 cloudFragment(PlanetOut in [[stage_in]],
 
         // Localised lightning flashes: a bright core and soft blue glow inside a
         // rainband, rather than scattered pixels across the whole shield.
-        float tq = floor(time * 5.0 + float(s) * 3.7);
+        float tq = floor(flashT * 5.0 + float(s) * 3.7);
         float flashSeed = hash11(tq * 1.731 + float(s) * 19.3 + 4.2);
         float flash = step(0.72, flashSeed);
         float a1 = hash11(tq * 3.17 + float(s) * 7.1 + 1.3) * 6.2831853;
@@ -769,7 +783,7 @@ fragment float4 cloudFragment(PlanetOut in [[stage_in]],
         float2 dq = q - strike;
         float d2 = dot(dq, dq);
         float glow = exp(-d2 / 0.005) + 0.36 * exp(-d2 / 0.045);
-        float flicker = 0.55 + 0.45 * sin(time * 43.0 + float(s) * 2.0);
+        float flicker = 0.55 + 0.45 * sin(flashT * 43.0 + float(s) * 2.0);
         lightning += flash * flicker * glow * inten * 1.5;
     }
 
@@ -782,7 +796,7 @@ fragment float4 cloudFragment(PlanetOut in [[stage_in]],
     alpha = clamp(alpha, 0.0, 0.97);
 
     // Lighting.
-    float3 sunW = normalize(U.sunDir.xyz);
+    float3 sunW = lightOn(n, U);
     float ndl = dot(n, sunW);
     float day = smoothstep(-0.13, 0.22, ndl);
     float3 sunTint = mix(float3(1.0, 0.50, 0.26), float3(1.0, 0.985, 0.94), smoothstep(-0.02, 0.34, ndl));
@@ -791,7 +805,7 @@ fragment float4 cloudFragment(PlanetOut in [[stage_in]],
     float cloudLight = 0.44 + 0.56 * smoothstep(-0.10, 0.55, ndl);
     float3 nightCol = float3(0.028, 0.048, 0.092) * (0.65 + 0.55 * detail);
     float3 col = mix(nightCol, dayCol * cloudLight, day);
-    col += float3(1.0, 0.42, 0.20) * exp(-pow(ndl / 0.15, 2.0)) * 0.34 * (0.35 + 0.65 * alpha);
+    col += float3(1.0, 0.42, 0.20) * exp(-pow(ndl / 0.15, 2.0)) * (1.0 - U.lapse.x) * 0.34 * (0.35 + 0.65 * alpha);
 
     // Cloud top self-shadowing: slightly darker in thick cores, bright rims.
     col *= 1.0 - 0.09 * smoothstep(0.55, 1.0, density) * (1.0 - 0.5 * d1);

@@ -863,6 +863,9 @@ struct NationDetailsDialog: View {
                                     if b.infrastructure.docks > 0 {
                                         budgetLine("Docks & harbour upkeep", value: b.infrastructure.docks, expense: true)
                                     }
+                                    if b.infrastructure.venues > 0 {
+                                        budgetLine("Graveyards, halls, arenas & sights upkeep", value: b.infrastructure.venues, expense: true)
+                                    }
                                     budgetLine("Army pay & upkeep (\(formatCompactNumber(n.standingArmy ?? 0)) standing)\(spendingShareSuffix(n.spendingPolicy?.military))", value: b.militaryMaintenance, expense: true)
                                     if b.militaryPurchases > 0.0005 { budgetLine("New weapons, armour & recruits", value: b.militaryPurchases, expense: true) }
                                     budgetLine("Administration & courts\(spendingShareSuffix(n.spendingPolicy?.administration))", value: b.administration, expense: true)
@@ -1794,6 +1797,7 @@ struct CityDetailsDialog: View {
                                 if infra.banks > 0 { budgetLine("Banks", value: infra.banks, expense: true) }
                                 if infra.civic > 0 { budgetLine("Civic buildings", value: infra.civic, expense: true) }
                                 if infra.docks > 0 { budgetLine("Docks", value: infra.docks, expense: true) }
+                                if infra.venues > 0 { budgetLine("Places that draw people", value: infra.venues, expense: true) }
                                 Divider().overlay(Color.white.opacity(0.08))
                                 let cityNet = cityTax - cityMaint - infra.total
                                 HStack(spacing: 6) {

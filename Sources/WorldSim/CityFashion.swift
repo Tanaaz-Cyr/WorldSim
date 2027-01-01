@@ -5,7 +5,7 @@ import simd
 enum CityFashion {
     typealias C = SIMD3<Float>
     /// Colours are linear; w names the material (0 plain weave, 1 stripes, 2 checks, 3 fur, 5 straw, 6 felt, 7 technical, 8 glowing; 4 stretched umbrella cloth, 10 polished wood or metal).
-    struct Look { var wear: CityWear; var main: SIMD4<Float>, second: SIMD4<Float>, trim: SIMD4<Float>, top: SIMD4<Float>; var sleeve: C, legs: C, split: Float?; var tight = false, bareLegs = false, bareArms = false }
+    struct Look { var wear: CityWear; var main: SIMD4<Float>, second: SIMD4<Float>, trim: SIMD4<Float>, top: SIMD4<Float>; var sleeve: C, legs: C, split: Float?; var tight = false, bareLegs = false, bareArms = false, bare = C(0.3, 0.2, 0.15) }
 
     private static let linen = [C(0.50, 0.45, 0.35), C(0.42, 0.36, 0.26), C(0.58, 0.54, 0.46)], wool = [C(0.24, 0.17, 0.10), C(0.33, 0.27, 0.19), C(0.15, 0.10, 0.065), C(0.20, 0.18, 0.15)]
     private static let hide = [C(0.24, 0.145, 0.08), C(0.32, 0.21, 0.12), C(0.155, 0.095, 0.055), C(0.36, 0.28, 0.19), C(0.11, 0.075, 0.05)], straw = C(0.50, 0.38, 0.18), leather = C(0.085, 0.045, 0.024), white = C(0.62, 0.60, 0.55), black = C(0.022, 0.021, 0.022)
@@ -24,16 +24,14 @@ enum CityFashion {
         var w = CityWear(), main = v(one(wool)), second = v(one(linen)), trim = v(leather), top = v(one(wool)), sleeve = one(linen), legs = one(wool), split: Float?, tight = false, bareLegs = false, bareArms = false
         func body(_ s: CityWear.Shell) { w.shells.append(s) }
 
-        // Warm Stone Age: both men and women go topless in a simple hide/plant
-        // wrap round the waist. The scan body is rendered as bare skin and the
-        // garment carries only the lower wrap.
+        // Warm Stone Age: a hide round the hips, and for women another wound round the chest.
         let warmStone = era == 0 && !kid && (c.biome == .rainforest || c.biome == .savanna
             || (c.biome == .desert && c.temperature >= 15) || abs(c.latitude) < 24 || c.temperature >= 21)
         if warmStone {
             w.wrapOnly = true
             // Short Stone Age wrap around the hips/upper thighs (slot 1 material);
-            // slot 0 is the bare torso skin, slot 2 the darker areolae.
-            body(.init(hem: f ? 0.34 : 0.32, slot: 1, ease: 0.024, flare: 0.08, folds: 1.8, trim: false, belt: true, waist: 0.98))
+            // slot 0 is the skin, slot 2 the belt.
+            body(.init(hem: f ? 0.34 : 0.32, slot: 1, ease: 0.018, flare: 0.05, folds: 1.5, trim: false, belt: true, waist: 0.98))
             w.sleeve = nil
             w.cloak = 0
             w.drape = false
@@ -42,7 +40,7 @@ enum CityFashion {
             w.collar = false
             w.hat = .none
             main = v(one(hide), 3)
-            second = v(one(hide + plant), 3)
+            second = v(one(hide), 3)
             trim = v(leather)
             top = v(one(hide), 3)
             sleeve = one(hide)

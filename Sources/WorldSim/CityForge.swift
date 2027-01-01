@@ -35,6 +35,8 @@ struct CityForge {
     mutating func place(x: Float, y: Float, z: Float, yaw: Float, growing: Bool = false) {
         origin = SIMD3(x, y, z); c = cosf(yaw); s = sinf(yaw); w = growing ? 1000 + y : 1
     }
+    /// Height of the level everything is built from.
+    var base: Float { origin.y }
     @inline(__always) func world(_ p: SIMD3<Float>) -> SIMD3<Float> {
         SIMD3((p.x * c + p.z * s) * cityMetre, p.y * cityMetre, (-p.x * s + p.z * c) * cityMetre) + origin
     }
@@ -292,9 +294,15 @@ struct CityTreeBuilder {
 
 // MARK: - Vehicles and street furniture (instanced; colour alpha −2 takes the instance's paint)
 
-enum CityProp: Int, CaseIterable { case sedan, hatch, suv, van, bus, oldCar, cart, lampModern, lampOld, lampTorch, bench, bin, signal, bollard, stall, crate, barrel, planter, stallOld, trawler, yacht, sailOld, canoe, railExpress, railCoach, railSteam, railWagon, jet, basket, firewood,
+enum CityProp: Int, CaseIterable { case saloon, hatch, suv, van, bus, oldCar, cart, lampModern, lampOld, lampTorch, bench, bin, signal, bollard, stall, crate, barrel, planter, stallOld, trawler, yacht, sailOld, canoe, railExpress, railCoach, railSteam, railWagon, basket, firewood,
     rowboat, workBoat, longship, merchantman, cog, cogSail, carrack, carrackSail, barque, barqueSail, steamer, tug, boxShip, liner, barge,
-    craneTop, craneHook, craneRope, digger }
+    craneTop, craneHook, craneRope, digger,
+    // the rest of the range on wheels and wings: see `CityFleet`
+    compact, limousine, sports, coupe, city, estate, crossover, offroad, minivan, supercar, electric, pod, taxi, police, pickup, panelvan, ambulance, minibus,
+    finned, cruiser, beetle, bubble, mini, sixties, eighties, roadster, wagon50, oldLimo, oldCoupe, firstCar, tourer, oldLorry, oldVan, oldBus,
+    bendybus, doubledecker, coach, boxlorry, tipper, mixer, dustcart, tanker, fireengine, artic, container,
+    narrowbody, narrowlong, narrowshort, widebody, widelong, quadjet, jumbo, superjumbo, freighter, regional, executive, firstjet, trijet, supersonic, turboprop, propliner, twinprop, trimotor, biplane, lightplane, blendedwing,
+    idolElephant, idolFortune, idolWarrior, idolDancer, idolFlute, idolHero, idolKeeper, idolBull, farElephant, farFortune, farWarrior, farDancer, farFlute, farHero, farKeeper, farBull }
 
 enum CityPropBuilder {
     static let rubber = rgb(0.018, 0.018, 0.019), chrome = rgb(0.62, 0.62, 0.62), dark = rgb(0.02, 0.021, 0.023)
@@ -302,13 +310,9 @@ enum CityPropBuilder {
     static func make(_ kind: CityProp) -> [CityVertex] {
         var f = CityForge(); f.place(x: 0, y: 0, z: 0, yaw: 0)
         switch kind {
+        case .idolElephant, .idolFortune, .idolWarrior, .idolDancer, .idolFlute, .idolHero, .idolKeeper, .idolBull: return CityIdol.meshes[(kind.rawValue - CityProp.idolElephant.rawValue) * 2]
+        case .farElephant, .farFortune, .farWarrior, .farDancer, .farFlute, .farHero, .farKeeper, .farBull: return CityIdol.meshes[(kind.rawValue - CityProp.farElephant.rawValue) * 2 + 1]
         case .craneTop, .craneHook, .craneRope, .digger: CityMachines.make(kind, &f)
-        case .sedan: car(&f, L: 4.6, W: 1.82, H: 1.45, belt: 0.92, hood: 1.25, trunk: 0.85, rake: 0.75, rear: 0.62, wheel: 0.33)
-        case .hatch: car(&f, L: 4.1, W: 1.78, H: 1.50, belt: 0.95, hood: 1.0, trunk: 0.12, rake: 0.72, rear: 0.38, wheel: 0.32)
-        case .suv: car(&f, L: 4.7, W: 1.92, H: 1.74, belt: 1.10, hood: 1.15, trunk: 0.10, rake: 0.55, rear: 0.30, wheel: 0.38)
-        case .van: car(&f, L: 5.4, W: 2.0, H: 2.30, belt: 1.25, hood: 0.75, trunk: 0.05, rake: 0.55, rear: 0.08, wheel: 0.35, panel: true)
-        case .bus: bus(&f)
-        case .oldCar: oldCar(&f)
         case .cart:
             f.box(-0.75, 0.75, 0.75, 0.85, -1.2, 1.2, Mat.planks, rgb(0.22, 0.14, 0.08), bottom: true)
             for x in [Float(-0.75), 0.70] { f.box(x, x + 0.05, 0.85, 1.25, -1.2, 1.2, Mat.weathered, rgb(0.24, 0.17, 0.10)) }
@@ -360,11 +364,12 @@ enum CityPropBuilder {
         case .barrel:
             let w = rgb(0.24, 0.15, 0.08); f.cylinder(0, 0, 0, 0.45, 0.26, 0.33, 14, Mat.timber, w, closed: false); f.cylinder(0, 0, 0.45, 0.9, 0.33, 0.26, 14, Mat.timber, w)
             for y in [Float(0.12), 0.70] { f.cylinder(0, 0, y, y + 0.05, 0.312, 0.312, 14, Mat.metal, rgb(0.12, 0.11, 0.10), closed: false) }
-        case .trawler, .yacht, .sailOld, .canoe, .railExpress, .railCoach, .railSteam, .railWagon, .jet: makeMover(kind, &f)
+        case .trawler, .yacht, .sailOld, .canoe, .railExpress, .railCoach, .railSteam, .railWagon: makeMover(kind, &f)
         case .rowboat, .workBoat, .longship, .merchantman, .cog, .cogSail, .carrack, .carrackSail, .barque, .barqueSail, .steamer, .tug, .boxShip, .liner, .barge: makeShip(kind, &f)
         case .basket: var a = CityArchitect(); a.rng = SplitMix64(seed: 5); a.basket(-0.28, 0); a.basket(0.30, 0.10); f = a.f
         case .firewood: var a = CityArchitect(); a.rng = SplitMix64(seed: 9); a.firewood(0, 0); f = a.f
         case .planter: f.box(-0.8, 0.8, 0, 0.5, -0.35, 0.35, Mat.concreteWorn, rgb(0.36, 0.35, 0.33), top: Mat.soil, topCol: rgb(0.08, 0.05, 0.03))
+        default: break      // kept in `vehicles.bin`
         }
         if kind == .bench { for i in f.out.indices { f.out[i].uv.z = 2 } }; return f.out
     }
@@ -389,89 +394,5 @@ enum CityPropBuilder {
             f.beam(SIMD3(x, y + sinf(a) * r, z + cosf(a) * r), SIMD3(x, y + sinf(b) * r, z + cosf(b) * r), 0.075, mat, wood)
             if i % 2 == 0 { f.beam(SIMD3(x, y, z), SIMD3(x, y + sinf(a) * r, z + cosf(a) * r), 0.045, mat, wood) }
         }
-    }
-    /// Rounded cross-section of a car body between y0 and y1.
-    private static func section(_ w: Float, _ y0: Float, _ y1: Float, _ z: Float, tumble: Float, round: Float) -> [SIMD3<Float>] {
-        let h = y1 - y0, r = min(round, h * 0.45), W = w / 2, T = W - tumble
-        var p: [SIMD3<Float>] = [SIMD3(-W + 0.10, y0, z), SIMD3(W - 0.10, y0, z), SIMD3(W, y0 + min(0.12, h * 0.3), z), SIMD3(W + 0.005, y0 + h * 0.5, z)]
-        for k in 0...4 { let a = Float(k) / 4 * .pi / 2; p.append(SIMD3(T - r + cosf(a) * r, y1 - r * 0.62 + sinf(a) * r * 0.62, z)) }
-        for k in 0...4 { let a = Float.pi / 2 + Float(k) / 4 * .pi / 2; p.append(SIMD3(-T + r + cosf(a) * r, y1 - r * 0.62 + sinf(a) * r * 0.62, z)) }
-        p.append(SIMD3(-W - 0.005, y0 + h * 0.5, z)); p.append(SIMD3(-W, y0 + min(0.12, h * 0.3), z)); return p
-    }
-    private static func car(_ f: inout CityForge, L: Float, W: Float, H: Float, belt: Float, hood: Float, trunk: Float, rake: Float, rear: Float, wheel r: Float, panel: Bool = false) {
-        let z1 = L / 2, z0 = -L / 2, g: Float = 0.20
-        // Lower body: nose, bonnet, waist and tail.
-        let st: [(Float, Float, Float, Float)] = [(z0, W * 0.80, g + 0.18, belt - 0.16), (z0 + 0.05, W * 0.92, g + 0.08, belt - 0.05), (z0 + 0.22, W * 0.985, g + 0.02, belt), (z0 + 0.8, W, g, belt + 0.01), (0, W, g, belt),
-            (z1 - hood - 0.2, W, g, belt - 0.02), (z1 - hood * 0.55, W * 0.99, g, belt - 0.09), (z1 - 0.28, W * 0.96, g + 0.02, belt - 0.19), (z1 - 0.08, W * 0.88, g + 0.06, belt - 0.29), (z1, W * 0.74, g + 0.14, belt - 0.40)]
-        // Dense stations so the wheel arches can be cut in.
-        var zs: [Float] = []; for i in 0..<(st.count - 1) { let n = max(1, Int((st[i + 1].0 - st[i].0) / 0.09)); for k in 0..<n { zs.append(st[i].0 + (st[i + 1].0 - st[i].0) * Float(k) / Float(n)) } }; zs.append(z1)
-        let wf = z1 - 0.86, wr = z0 + 0.88; var rings: [[SIMD3<Float>]] = []
-        for z in zs {
-            var i = 0; while i < st.count - 2 && z > st[i + 1].0 { i += 1 }
-            let t = (z - st[i].0) / (st[i + 1].0 - st[i].0), a = st[i], b = st[i + 1]
-            var p = section(a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t, a.3 + (b.3 - a.3) * t, z, tumble: 0.05, round: 0.16)
-            for wz in [wf, wr] { let d = abs(z - wz), R = r + 0.07; if d < R { let y = r + sqrtf(R * R - d * d); for k in [2, 3, p.count - 2, p.count - 1] { p[k].y = max(p[k].y, k == 3 || k == p.count - 2 ? y + 0.03 : y) }; for k in [0, 1] { p[k].y = max(p[k].y, y * 0.92); p[k].x *= 0.92 } } }
-            rings.append(p)
-        }
-        let paint = SIMD4<Float>(0, 0, 0, -2)
-        var g0 = CityForge(); g0.place(x: 0, y: 0, z: 0, yaw: 0)
-        g0.loft(rings, { _, j in j == 0 ? (Mat.paint, dark) : (Mat.car, rgb(1, 1, 1)) })
-        for v in g0.out { var q = v; if Int(v.normal.w) == Mat.car { q.color = paint }; f.out.append(q) }
-        // Cabin: glass all round, painted roof and pillars.
-        let c0 = z0 + trunk, c1 = z1 - hood, w1 = W - 0.10, w2 = W - 0.42, yb = belt - 0.06
-        func cab(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> { SIMD3(x, y, z) }
-        let B = [cab(-w1 / 2, yb, c1), cab(w1 / 2, yb, c1), cab(w1 / 2, yb, c0), cab(-w1 / 2, yb, c0)], T = [cab(-w2 / 2, H - 0.05, c1 - rake), cab(w2 / 2, H - 0.05, c1 - rake), cab(w2 / 2, H - 0.05, c0 + rear), cab(-w2 / 2, H - 0.05, c0 + rear)]
-        let hints = [SIMD3<Float>(0, 0.3, 1), SIMD3<Float>(1, 0.2, 0), SIMD3<Float>(0, 0.3, -1), SIMD3<Float>(-1, 0.2, 0)]
-        func painted(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>, _ h: SIMD3<Float>) { let s = f.out.count; f.quad(a, b, c, d, Mat.car, rgb(1, 1, 1), hint: h); for i in s..<f.out.count { f.out[i].color = paint } }
-        for k in 0..<4 {
-            let a = B[k], b = B[(k + 1) % 4], c = T[(k + 1) % 4], d = T[k], h = hints[k], n = simd_normalize(simd_cross(b - a, d - a)) * 0.006 * (simd_dot(simd_cross(b - a, d - a), h) < 0 ? -1 : 1)
-            if panel && k != 0 && k % 2 == 1 {   // van side: window only by the driver
-                let front = k == 1 ? 0 : 1; painted(a, b, c, d, h)
-                let u0: Float = front == 0 ? 0.05 : 0.72, u1: Float = front == 0 ? 0.28 : 0.95
-                func P(_ u: Float, _ v: Float) -> SIMD3<Float> { let lo = a + (b - a) * u, hi = d + (c - d) * u; return lo + (hi - lo) * v + n }
-                f.quad(P(u0, 0.12), P(u1, 0.12), P(u1, 0.86), P(u0, 0.86), Mat.glass, rgb(0.06, 0.07, 0.08), hint: h); continue
-            }
-            f.quad(a, b, c, d, Mat.glass, rgb(0.055, 0.065, 0.075), hint: h)
-            func P(_ u: Float, _ v: Float) -> SIMD3<Float> { let lo = a + (b - a) * u, hi = d + (c - d) * u; return lo + (hi - lo) * v + n }
-            let e: Float = k % 2 == 1 ? 0.028 : 0.045
-            painted(P(0, 0), P(e, 0), P(e, 1), P(0, 1), h); painted(P(1 - e, 0), P(1, 0), P(1, 1), P(1 - e, 1), h); painted(P(0, 0.93), P(1, 0.93), P(1, 1), P(0, 1), h); painted(P(0, 0), P(1, 0), P(1, 0.07), P(0, 0.07), h)
-            if k % 2 == 1 { f.quad(P(0.50, 0.05), P(0.53, 0.05), P(0.53, 0.95), P(0.50, 0.95), Mat.paint, dark, hint: h) }
-        }
-        var roof: [[SIMD3<Float>]] = []; let rz0 = c0 + rear - 0.03, rz1 = c1 - rake + 0.03
-        for k in 0...8 { let t = Float(k) / 8, z = rz0 + (rz1 - rz0) * t, bow = sinf(.pi * t) * 0.05; var ring: [SIMD3<Float>] = []; for j in 0...10 { let u = Float(j) / 10 * 2 - 1; ring.append(SIMD3(u * (w2 / 2 + 0.01), H - 0.05 + (bow + 0.035) * (1 - powf(abs(u), 3)), z)) }; for j in (0...10).reversed() { let u = Float(j) / 10 * 2 - 1; ring.append(SIMD3(u * (w2 / 2), H - 0.07, z)) }; roof.append(ring) }
-        let s = f.out.count; f.loft(roof, { _, _ in (Mat.car, rgb(1, 1, 1)) }); for i in s..<f.out.count { f.out[i].color = paint; if f.out[i].normal.y < 0, f.out[i].pos.y > (H - 0.055) * cityMetre { f.out[i].normal = SIMD4(-f.out[i].normal.x, -f.out[i].normal.y, -f.out[i].normal.z, f.out[i].normal.w) } }
-        for x in [-W / 2 + 0.10, W / 2 - 0.10] { CityPropBuilder.wheel(&f, x, wf, r, 0.21); CityPropBuilder.wheel(&f, x, wr, r, 0.21) }
-        // Lamps, plates, grille, mirrors.
-        for sg in [Float(-1), 1] {
-            f.dome(sg * W * 0.35, belt - 0.33, z1 - 0.10, SIMD3(0.17, 0.075, 0.09), 0, .pi, 14, 7, Mat.emissive, rgb(1, 0.95, 0.85), e: 5)
-            f.box(sg * W * 0.40 - 0.13, sg * W * 0.40 + 0.13, belt - 0.24, belt - 0.12, z0 + 0.0, z0 + 0.10, Mat.emissive, rgb(0.60, 0.02, 0.015), e: 1.6)
-            f.dome(sg * (W / 2 + 0.09), belt + 0.08, c1 - 0.28, SIMD3(0.10, 0.07, 0.06), 0, .pi, 10, 5, Mat.paint, dark)
-        }
-        f.box(-W * 0.24, W * 0.24, g + 0.16, g + 0.34, z1 - 0.04, z1 + 0.012, Mat.paint, dark); f.box(-0.26, 0.26, g + 0.22, g + 0.33, z1, z1 + 0.02, Mat.paint, rgb(0.72, 0.72, 0.70)); f.box(-0.26, 0.26, belt - 0.36, belt - 0.25, z0 - 0.015, z0 + 0.03, Mat.paint, rgb(0.72, 0.72, 0.70))
-    }
-    private static func bus(_ f: inout CityForge) {
-        let L: Float = 11.5, W: Float = 2.5, H: Float = 3.05; let s = f.out.count
-        var rings: [[SIMD3<Float>]] = []
-        for (z, w, y) in [(-L / 2, W - 0.16, H - 0.10), (-L / 2 + 0.12, W, H), (0, W, H), (L / 2 - 0.15, W, H), (L / 2, W - 0.20, H - 0.14)] { rings.append(section(w, 0.32, y, z, tumble: 0.03, round: 0.22)) }
-        f.loft(rings, { _, j in j == 0 ? (Mat.paint, dark) : (Mat.car, rgb(1, 1, 1)) })
-        for i in s..<f.out.count where Int(f.out[i].normal.w) == Mat.car { f.out[i].color = SIMD4(0, 0, 0, -2) }
-        let gl = rgb(0.05, 0.06, 0.07)
-        for sg in [Float(-1), 1] { for k in 0..<7 { let z = -L / 2 + 0.6 + Float(k) * 1.5; f.box(sg * W / 2 - 0.02, sg * W / 2 + 0.02, 1.25, 2.55, z, z + 1.40, Mat.glass, gl, e: 0.6) }
-            wheel(&f, sg * (W / 2 - 0.16), L / 2 - 2.5, 0.48, 0.30); wheel(&f, sg * (W / 2 - 0.16), -L / 2 + 2.9, 0.48, 0.30)
-            f.box(sg * 0.95 - 0.16, sg * 0.95 + 0.16, 0.62, 0.80, L / 2 - 0.05, L / 2 + 0.02, Mat.emissive, rgb(1, 0.95, 0.85), e: 5); f.box(sg * 1.02 - 0.1, sg * 1.02 + 0.1, 0.8, 1.15, -L / 2 - 0.02, -L / 2 + 0.05, Mat.emissive, rgb(0.6, 0.02, 0.015), e: 1.6) }
-        f.box(-1.05, 1.05, 1.05, 2.45, L / 2 - 0.02, L / 2 + 0.03, Mat.glass, gl); f.box(-0.95, 0.95, 1.5, 2.45, -L / 2 - 0.03, -L / 2 + 0.02, Mat.glass, gl); f.box(-0.75, 0.75, 2.55, 2.82, L / 2 - 0.02, L / 2 + 0.03, Mat.emissive, rgb(1, 0.55, 0.1), e: 0.8)
-    }
-    private static func oldCar(_ f: inout CityForge) {
-        let s = f.out.count; var r1: [[SIMD3<Float>]] = [], r2: [[SIMD3<Float>]] = []
-        for (z, w, y) in [(Float(0.35), Float(1.05), Float(1.22)), (1.1, 0.86, 1.20), (1.62, 0.70, 1.16), (1.68, 0.62, 1.10)] { r1.append(section(w, 0.55, y, z, tumble: 0.02, round: 0.22)) }
-        for (z, w, y) in [(Float(-1.75), Float(1.25), Float(1.80)), (-1.55, 1.42, 1.92), (-0.5, 1.46, 1.95), (0.30, 1.42, 1.90), (0.38, 1.36, 1.84)] { r2.append(section(w, 0.50, y, z, tumble: 0.03, round: 0.16)) }
-        f.loft(r1, { _, _ in (Mat.car, rgb(1, 1, 1)) }); f.loft(r2, { _, _ in (Mat.car, rgb(1, 1, 1)) })
-        for sg in [Float(-1), 1] { for z in [Float(1.18), -1.15] { var fd: [[SIMD3<Float>]] = []; for k in 0...8 { let a = Float(k) / 8 * 2.6 + 0.2, y = 0.40 + sinf(a) * 0.52, zz = z + cosf(a) * 0.56; fd.append([SIMD3(sg * 0.56, y, zz), SIMD3(sg * 0.86, y - 0.03, zz), SIMD3(sg * 0.86, y - 0.07, zz), SIMD3(sg * 0.56, y - 0.05, zz)]) }; f.loft(fd, { _, _ in (Mat.car, rgb(1, 1, 1)) }) } }
-        for i in s..<f.out.count { f.out[i].color = SIMD4(0, 0, 0, -2) }
-        let gl = rgb(0.06, 0.065, 0.06)
-        for sg in [Float(-1), 1] { for z in [Float(-1.35), -0.45] { f.box(sg * 0.70 - 0.02, sg * 0.70 + 0.025, 1.25, 1.75, z, z + 0.68, Mat.glass, gl) }
-            wheel(&f, sg * 0.72, 1.18, 0.39, 0.13); wheel(&f, sg * 0.72, -1.15, 0.39, 0.13); f.box(sg * 0.74 - 0.10, sg * 0.74 + 0.10, 0.42, 0.46, -0.6, 0.65, Mat.paint, dark)
-            f.dome(sg * 0.46, 0.98, 1.70, SIMD3(0.12, 0.12, 0.12), 0, .pi, 12, 7, Mat.metal, chrome); f.dome(sg * 0.46, 0.98, 1.76, SIMD3(0.10, 0.10, 0.08), 0, .pi, 12, 7, Mat.emissive, rgb(1, 0.85, 0.6), e: 4) }
-        f.box(-0.52, 0.52, 1.27, 1.74, 0.36, 0.41, Mat.glass, gl); f.box(-0.27, 0.27, 0.62, 1.10, 1.66, 1.71, Mat.metal, chrome); f.box(-0.75, 0.75, 0.48, 0.55, 1.88, 1.93, Mat.metal, chrome); f.box(-0.75, 0.75, 0.48, 0.55, -1.98, -1.93, Mat.metal, chrome)
     }
 }

@@ -1,7 +1,9 @@
 """Builds WorldSim's soldiers and horses from Microsoft Rocketbox (MIT).
 
   python build_soldiers.py <rocketbox dir> <out dir> mesh   <Military_*|Horse_*> ...   -> .wsp + textures
-  python build_soldiers.py <rocketbox dir> <out dir> motion <avatar|horse> ...          -> .wsa combat motions
+  python build_soldiers.py <rocketbox dir> <out dir> motion:<cmu bvh dir> <avatar|horse> ...   -> .wsa combat motions
+
+Falling on the back is a recording of the CMU motion capture database (see mocap.py).
 
 Needs `bpy` (4.2), numpy and pillow. A .wsa holds "WSA1", u32 JSON length, JSON
 header, bone palettes (frames x bones x 3x4 floats) and item tracks (frames x 5 x
@@ -14,7 +16,7 @@ import bpy
 from mathutils import Matrix
 from PIL import Image
 
-SRC, OUT, MODE, NAMES = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+SRC, OUT, (MODE, _, FALLS), NAMES = sys.argv[1], sys.argv[2], sys.argv[3].partition(':'), sys.argv[4:]
 FPS = 15.0
 C3 = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], float)      # Blender (Z up, facing -Y) -> WorldSim
 
@@ -44,6 +46,14 @@ def key(u, *ks):
     for (a, x), (b, y) in zip(ks, ks[1:]):
         if u <= b: return np.array(x, float) + (np.array(y, float) - np.array(x, float)) * sm(a, b, u)
     return np.array(ks[-1][1], float)
+def ease(u, *ks):
+    """Interpolates (time, value[, how]) keys: softly by default, gathering speed with a power, 'on' without slowing down."""
+    if u <= ks[0][0]: v = np.array(ks[0][1], float)
+    else:
+        v = np.array(ks[-1][1], float)
+        for a, b in zip(ks, ks[1:]):
+            if u <= b[0]: x = (u - a[0]) / (b[0] - a[0]); h = b[2] if len(b) > 2 else None; x = x * x * (3 - 2 * x) if h is None else x if h == 'on' else x ** h; v = np.array(a[1], float) + (np.array(b[1], float) - np.array(a[1], float)) * x; break
+    return v if v.ndim else float(v)
 
 
 class Rig:
@@ -214,24 +224,29 @@ class Builder:
             s.add(name + tag, F, s.clips[how].seconds, d)
     def spine_breath(s, P, b): s.g.spine(P, pitch=0.02 + 0.012 * b, yaw=-0.06)
 
-    def stance(s, lean=0.0, low=0.05, fwd=0.0, yaw=0.0, l=(0.14, 0, 0.26), r=(-0.15, 0, -0.26), roll=0.0, lift=(0, 0)):
-        P = s.idle[0].copy(); o = P.at(B + 'Pelvis').copy(); P.move([-o[0], -low, fwd - o[2]]); s.g.feet(P, l, r, lift=lift); s.g.spine(P, pitch=lean, yaw=yaw, roll=roll); return P
-    def loop(s, name, seconds, fn, hit=0.0, once=False):
-        n = round(seconds * FPS); s.add(name, [fn(i / (n - 1) if once else i / n) for i in range(n)], seconds, 0.0, hit)
+    def stance(s, lean=0.0, low=0.05, fwd=0.0, yaw=0.0, hips=0.0, l=(0.14, 0, 0.26), r=(-0.15, 0, -0.26), roll=0.0, lift=(0, 0)):
+        P = s.idle[0].copy(); o = P.at(B + 'Pelvis').copy(); P.move([-o[0], -low, fwd - o[2]]); P.turn(B + 'Pelvis', rot([0, 1, 0], hips)) if hips else None; s.g.feet(P, l, r, lift=lift); s.g.spine(P, pitch=lean, yaw=yaw, roll=roll); return P
+    def loop(s, name, seconds, fn, hit=0.0, once=False, fps=FPS):
+        n = round(seconds * fps); s.add(name, [fn(i / (n - 1) if once else i / n) for i in range(n)], seconds, 0.0, hit)
 
     # ---- fighting ----
     def slash(s, u):
-        k = lambda *a: key(u, *a); yaw = float(k((0, 0.0), (0.28, -0.75), (0.50, 0.55), (0.72, 0.35), (1, 0.0))); fwd = float(k((0, 0), (0.28, -0.05), (0.5, 0.14), (1, 0)))
-        P = s.stance(lean=float(k((0, 0.08), (0.28, -0.05), (0.5, 0.30), (1, 0.08))), low=0.07 + fwd * 0.25, fwd=fwd, yaw=yaw, l=(0.14, 0, 0.26 + max(fwd, 0) * 0.9), r=(-0.15, 0, -0.26))
-        o = P.at(B + 'Neck').copy(); pos = o + k((0, (-0.30, -0.33, 0.26)), (0.28, (-0.36, 0.14, -0.10)), (0.42, (-0.20, 0.05, 0.42)), (0.54, (0.10, -0.40, 0.52)), (0.74, (0.02, -0.45, 0.40)), (1, (-0.30, -0.33, 0.26)))
-        y = k((0, (0.1, 0.85, 0.5)), (0.28, (0.15, 0.55, -0.85)), (0.42, (0.0, 0.75, 0.7)), (0.54, (0.55, -0.45, 0.75)), (0.74, (0.6, 0.1, 0.8)), (1, (0.1, 0.85, 0.5)))
+        """The hips lead, the trunk follows, the arm comes last; the blow carries on past the mark and is brought back to guard."""
+        k = lambda *a: ease(u, *a); yaw = k((0, 0.0), (0.30, -0.62), (0.50, 0.42, 1.7), (0.62, 0.55), (1, 0.0)); hips = k((0, 0), (0.24, -0.22), (0.44, 0.26, 1.5), (0.62, 0.28), (1, 0)); fwd = k((0, 0), (0.26, -0.06), (0.47, 0.17, 1.5), (0.64, 0.16), (1, 0)); step = math.sin(math.pi * sm(0.28, 0.46, u))
+        P = s.stance(lean=k((0, 0.08), (0.28, -0.07), (0.50, 0.30, 1.6), (0.62, 0.34), (1, 0.08)), low=0.06 + max(fwd, 0) * 0.30 + 0.02 * sm(0, 0.26, u) * (1 - sm(0.3, 0.45, u)), fwd=fwd, yaw=yaw, hips=hips, l=(0.14, 0.05 * step, 0.24 + max(fwd, 0) * 1.1), r=(-0.15, 0, -0.26), lift=(0.15 * step, 0.5 * sm(0.38, 0.52, u) * (1 - sm(0.7, 0.95, u))))
+        o = P.at(B + 'Neck').copy(); pos = o + k((0, (-0.30, -0.33, 0.26)), (0.18, (-0.38, -0.06, 0.10)), (0.32, (-0.33, 0.20, -0.10)), (0.44, (-0.20, 0.06, 0.40), 1.5), (0.52, (0.06, -0.34, 0.54), 'on'), (0.62, (0.16, -0.48, 0.34)), (0.78, (-0.06, -0.46, 0.34)), (1, (-0.30, -0.33, 0.26)))
+        y = k((0, (0.1, 0.85, 0.5)), (0.18, (0.05, 1.0, 0.1)), (0.32, (0.20, 0.45, -0.90)), (0.40, (0.05, 1.0, -0.20), 1.4), (0.46, (0.05, 0.55, 0.85), 'on'), (0.53, (0.45, -0.45, 0.80), 'on'), (0.64, (0.85, -0.50, 0.15)), (0.80, (0.50, 0.40, 0.70)), (1, (0.1, 0.85, 0.5)))
         W = (pos, frame(y, (0.3, -1, 0.5))); hold(s.g, P, W, rf=(0.4, -0.2, 1)); g = s.shield(P, (0.17 + 0.05 * abs(yaw), -0.25, 0.30)); return P, W, g
     def stab(s, u):
-        a = float(key(u, (0, 0), (0.35, -0.35), (0.55, 1), (0.68, 0.9), (1, 0))); P = s.stance(lean=0.10 + 0.16 * max(a, 0), low=0.08 + 0.05 * max(a, 0), fwd=0.14 * a, yaw=0.42 * a - 0.12, l=(0.14, 0, 0.28 + 0.12 * max(a, 0)))
-        o = P.at(B + 'Neck').copy(); W = (o + np.array([-0.28 + 0.10 * max(a, 0), -0.32 + 0.08 * max(a, 0), 0.14 + 0.42 * a]), frame((0.10, 0.12, 1), (0, -1, 0.1))); hold(s.g, P, W, rf=(0.5, -0.9, 0.4)); return P, W, s.shield(P, (0.15, -0.24, 0.32))
+        """From behind the shield: coiled, driven out from the back foot, snatched back."""
+        a = ease(u, (0, 0), (0.36, -0.40), (0.54, 1, 1.9), (0.60, 0.97), (0.78, 0.15), (1, 0)); b = ease(u, (0, 0), (0.30, -0.45), (0.50, 1, 1.6), (0.62, 1), (0.88, 0.05), (1, 0)); step = math.sin(math.pi * sm(0.30, 0.50, u)); m = max(b, 0)
+        P = s.stance(lean=0.10 + 0.18 * m, low=0.08 + 0.06 * m + 0.02 * max(-b, 0), fwd=0.17 * b, yaw=0.40 * a - 0.12, hips=0.24 * b, l=(0.14, 0.04 * step, 0.28 + 0.16 * m), lift=(0.12 * step, 0.6 * m)); o = P.at(B + 'Neck').copy(); c = max(a, 0)
+        W = (o + np.array([-0.28 + 0.12 * c, -0.32 + 0.08 * c, 0.14 + 0.44 * a]), frame((0.10, 0.12 + 0.05 * math.sin(6 * u) * (1 - c), 1), (0, -1, 0.1))); hold(s.g, P, W, rf=(0.5, -0.9, 0.4)); return P, W, s.shield(P, (0.15 + 0.06 * c, -0.24, 0.32 - 0.05 * c))
     def thrust(s, u):
-        a = float(key(u, (0, 0), (0.32, -0.45), (0.52, 1), (0.64, 0.9), (1, 0))); P = s.stance(lean=0.14 + 0.16 * max(a, 0), low=0.09 + 0.06 * max(a, 0), fwd=0.15 * a, yaw=-0.45 + 0.35 * a, l=(0.14, 0, 0.32 + 0.15 * max(a, 0)), r=(-0.17, 0, -0.32))
-        o = P.at(B + 'Neck').copy(); y = unit((0.14, 0.05 + 0.03 * a, 1)); W = (o + np.array([-0.27, -0.42, -0.06 + 0.36 * a]), frame(y, (0, -1, 0))); hold(s.g, P, W, (W[0] + y * 0.58, y, (-0.5, 0.7, 0.2)), rf=(0.7, -0.6, 0.1)); return P, W, None
+        """A spear or bayonet: drawn back, then legs, hips and arms go into the lunge one after the other."""
+        a = ease(u, (0, 0), (0.34, -0.50), (0.51, 1, 1.9), (0.58, 0.97), (0.76, 0.1), (1, 0)); b = ease(u, (0, 0), (0.28, -0.5), (0.47, 1, 1.6), (0.60, 1), (0.88, 0.05), (1, 0)); step = math.sin(math.pi * sm(0.28, 0.47, u)); m = max(b, 0)
+        P = s.stance(lean=0.14 + 0.17 * m, low=0.09 + 0.07 * m + 0.02 * max(-b, 0), fwd=0.18 * b, yaw=-0.45 + 0.30 * a, hips=0.10 + 0.16 * b, l=(0.14, 0.05 * step, 0.32 + 0.20 * m), r=(-0.17, 0, -0.32), lift=(0.15 * step, 0.55 * m))
+        o = P.at(B + 'Neck').copy(); y = unit((0.14, 0.05 + 0.03 * a + 0.04 * math.sin(2 * math.pi * u) * (1 - max(a, 0)), 1)); W = (o + np.array([-0.27, -0.42, -0.06 + 0.38 * a]), frame(y, (0, -1, 0))); hold(s.g, P, W, (W[0] + y * 0.58, y, (-0.5, 0.7, 0.2)), rf=(0.7, -0.6, 0.1)); return P, W, None
     def shootbow(s, u):
         d = float(key(u, (0, 0), (0.12, 0), (0.42, 1), (0.60, 1), (0.615, 0), (1, 0))); up = float(key(u, (0, 0.0), (0.42, 1), (0.66, 1), (0.9, 0), (1, 0)))
         P = s.stance(lean=0.02, low=0.03, yaw=-1.05 * up - 0.15, l=(0.10, 0, 0.24), r=(-0.16, 0, -0.22)); o = P.at(B + 'Neck').copy(); aim = unit((0.04, 0.42 * up - 0.30 * (1 - up), 1))
@@ -242,7 +257,7 @@ class Builder:
     def firing(s, P, kick, u=0, aim=(0.0, 0.0, 1.0)):
         o = P.at(B + 'R UpperArm').copy(); y = unit(aim); W = (o + np.array([0.075, 0.015, 0.23]) - y * 0.05 * kick + np.array([0, 0.012 * kick, 0]), frame(y + np.array([0, 0.05 * kick, 0]), (0, -1, 0)))
         hold(s.g, P, W, (W[0] + W[1][:, 1] * 0.36 + np.array([0, -0.02, 0]), W[1][:, 1], (-0.5, 0.75, 0.35)), rf=(0.55, 0.35, 0.75), rp=(-1, -0.35, -0.2), lp=(0.5, -1, 0)); P.turn(B + 'Head', rot([0, 0, 1], 0.16) @ rot([1, 0, 0], 0.08)); return P, W, None
-    def fire(s, u): k = math.exp(-((u - 0.5) % 1) * 9) if u >= 0.5 else 0; return s.firing(s.stance(lean=0.06 - 0.04 * k, low=0.03, yaw=-0.62, l=(0.12, 0, 0.24), r=(-0.17, 0, -0.20)), k)
+    def fire(s, u): k = math.exp(-((u - 0.5) % 1) * 9) if u >= 0.5 else 0; b = math.sin(2 * math.pi * u); return s.firing(s.stance(lean=0.08 - 0.09 * k + 0.008 * b, low=0.04 - 0.01 * k + 0.004 * b, fwd=-0.025 * k, hips=-0.10, yaw=-0.55 - 0.07 * k, l=(0.12, 0, 0.24), r=(-0.17, 0, -0.20)), k)
     def kneelpose(s, lean=0.08, yaw=-0.5):
         P = s.idle[0].copy(); o = P.at(B + 'Pelvis').copy(); P.move([-o[0], 0.50 * s.g.leg / 0.8 - o[1], -0.06 - o[2]]); s.g.feet(P, (0.13, 0, 0.32), (-0.14, 0.02, -0.40), lift=(0, 1.0)); s.g.spine(P, pitch=lean, yaw=yaw); return P
     def kneel(s, u): k = math.exp(-((u - 0.5) % 1) * 9) if u >= 0.5 else 0; return s.firing(s.kneelpose(0.10 - 0.04 * k), k)
@@ -251,8 +266,10 @@ class Builder:
         P = s.stance(lean=0.16, low=0.02, l=(0.16, 0, 0.12), r=(-0.14, 0, -0.04)); a = 0.5 - 0.5 * math.cos(u * 6 * math.pi); W = (np.array([0.10, 0.62, 0.36]), frame((-0.05, 1, 0.06), (0, 0, 1)))
         s.g.grip(P, 'L', W[0] + W[1][:, 1] * 0.38, W[1][:, 1], (-0.7, 0, 0.6), (1, -0.6, 0)); s.g.grip(P, 'R', W[0] + W[1][:, 1] * (0.80 + 0.16 * a), W[1][:, 1], (0.8, 0, 0.5), (-1, 0.1, 0.1)); return P, W, None
     def throw(s, u):
-        k = lambda *a: key(u, *a); yaw = float(k((0, -0.2), (0.40, -0.95), (0.58, 0.65), (1, -0.2))); P = s.stance(lean=float(k((0, 0.05), (0.4, -0.16), (0.58, 0.32), (1, 0.05))), low=0.06, fwd=float(k((0, 0), (0.4, -0.08), (0.6, 0.16), (1, 0))), yaw=yaw, l=(0.14, 0, 0.32))
-        o = P.at(B + 'Neck').copy(); pos = o + k((0, (-0.32, -0.02, 0.10)), (0.40, (-0.36, 0.16, -0.38)), (0.56, (-0.24, 0.26, 0.42)), (0.70, (0.05, -0.40, 0.45)), (1, (-0.32, -0.02, 0.10))); y = k((0, (0, 0.45, 1)), (0.40, (0.05, 0.40, 1)), (0.56, (0, 0.10, 1)), (0.7, (0.1, -0.5, 1)), (1, (0, 0.45, 1)))
+        """A javelin: weight back on the right foot, a step, and the arm whips over after the shoulder."""
+        k = lambda *a: ease(u, *a); yaw = k((0, -0.2), (0.40, -0.80), (0.55, 0.45, 1.6), (0.68, 0.60), (1, -0.2)); hips = k((0, 0), (0.36, -0.28), (0.50, 0.25, 1.5), (0.68, 0.30), (1, 0)); fwd = k((0, 0), (0.38, -0.10), (0.55, 0.17, 1.5), (0.72, 0.18), (1, 0)); step = math.sin(math.pi * sm(0.34, 0.50, u))
+        P = s.stance(lean=k((0, 0.05), (0.40, -0.18), (0.56, 0.26, 1.6), (0.68, 0.40), (1, 0.05)), low=0.06 + 0.25 * max(fwd, 0), fwd=fwd, yaw=yaw, hips=hips, l=(0.14, 0.07 * step, 0.28 + 0.8 * max(fwd, 0)), r=(-0.16, 0, -0.26), lift=(0.2 * step, 0.7 * sm(0.48, 0.60, u) * (1 - sm(0.78, 0.98, u))))
+        o = P.at(B + 'Neck').copy(); pos = o + k((0, (-0.32, -0.02, 0.10)), (0.40, (-0.36, 0.16, -0.38)), (0.49, (-0.34, 0.24, -0.06), 1.7), (0.56, (-0.24, 0.26, 0.42), 'on'), (0.70, (0.08, -0.42, 0.42)), (1, (-0.32, -0.02, 0.10))); y = k((0, (0, 0.45, 1)), (0.40, (0.05, 0.40, 1)), (0.56, (0, 0.10, 1)), (0.7, (0.1, -0.5, 1)), (1, (0, 0.45, 1)))
         W = (pos, frame(y, (0, 1, 0))); hold(s.g, P, W, rf=(0.3, 0.9, 0.2), rp=(-1, 0.1, -0.3)); O = s.shield(P, (0.22, -0.22, 0.30)); return P, (W if u < 0.56 or u > 0.86 else None), O
     def crew(s, u):
         """Serving a gun: bends, lifts a round and rams it home."""
@@ -260,7 +277,9 @@ class Builder:
         o = P.at(B + 'Neck').copy(); c = o + k((0, (0, -0.35, 0.34)), (0.3, (-0.10, -0.52, 0.34)), (0.55, (0, -0.30, 0.34)), (0.72, (0, -0.22, 0.52)), (1, (0, -0.35, 0.34)))
         s.g.grip(P, 'R', c + np.array([-0.12, 0, 0]), (0, 1, 0.3), (0.8, 0, 0.6), (-1, -0.7, -0.2), 0.4); s.g.grip(P, 'L', c + np.array([0.12, 0, 0]), (0, 1, 0.3), (-0.8, 0, 0.6), (1, -0.7, -0.2), 0.4); return P, None, None
     def cheer(s, u):
-        a = abs(math.sin(math.pi * u * 2)); P = s.stance(lean=-0.06, low=0.02 + 0.05 * (1 - a)); o = P.at(B + 'Neck').copy(); W = (o + np.array([-0.26, 0.24 + 0.20 * a, 0.12]), frame((-0.05, 1, 0.15 - 0.25 * a), (0, 0, 1))); hold(s.g, P, W, rf=(0.1, 0.3, 1), rp=(-1, 0.2, 0)); O = s.shield(P, (0.26, -0.18, 0.28)); return P, W, O
+        """The weapon pumped overhead, twice, off the toes, the free side thrown back."""
+        f = u * 2 % 1; a = ease(f, (0, 0), (0.30, 1, 0.7), (0.45, 1), (1, 0)); m = 1 if u < 0.5 else 0.8; P = s.stance(lean=-0.05 - 0.10 * a, low=0.05 - 0.045 * a * m, yaw=-0.16 * a, hips=-0.05 * a, l=(0.15, 0.03 * a, 0.10), r=(-0.15, 0.03 * a, -0.06), lift=(0.35 * a * m, 0.35 * a * m)); o = P.at(B + 'Neck').copy()
+        P.turn(B + 'Head', rot([1, 0, 0], -0.22 * a)); W = (o + np.array([-0.27, 0.08 + 0.38 * a * m, 0.14]), frame((-0.05, 1, 0.30 - 0.45 * a), (0, 0, 1))); hold(s.g, P, W, rf=(0.1, 0.3, 1), rp=(-1, 0.2, 0)); O = s.shield(P, (0.26, -0.18, 0.28)); return P, W, O
 
     # ---- mounted: the figure's origin is the saddle ----
     def seat(s, u, lean=0.05, yaw=0.0):
@@ -271,8 +290,8 @@ class Builder:
     def reins(s, P): s.g.grip(P, 'L', P.at(B + 'Neck') + np.array([0.06, -0.42, 0.34]), (0.2, 0.7, 0.5), (-0.4, -0.2, 1), (1, -0.8, 0), 1.0)
     def ride(s, u): P = s.seat(u); s.reins(P); o = P.at(B + 'Neck').copy(); W = (o + np.array([-0.30, -0.30, 0.20]), frame((-0.05, 1, 0.12), (0, 0, 1))); hold(s.g, P, W); return P, W, None
     def rideslash(s, u):
-        k = lambda *a: key(u, *a); P = s.seat(u, float(k((0, 0.1), (0.3, 0.0), (0.55, 0.32), (1, 0.1))), float(k((0, 0), (0.3, -0.6), (0.55, 0.4), (1, 0)))); s.reins(P); o = P.at(B + 'Neck').copy()
-        W = (o + k((0, (-0.34, -0.1, 0.2)), (0.3, (-0.40, 0.28, -0.12)), (0.55, (-0.42, -0.38, 0.36)), (0.75, (-0.44, -0.40, 0.0)), (1, (-0.34, -0.1, 0.2))), frame(k((0, (0, 1, 0.3)), (0.3, (0.1, 0.8, -0.8)), (0.55, (-0.3, -0.7, 0.8)), (0.75, (-0.3, -0.6, -0.6)), (1, (0, 1, 0.3))), (-0.4, -0.4, 1))); hold(s.g, P, W, rf=(-0.2, -0.1, 1)); return P, W, None
+        k = lambda *a: ease(u, *a); P = s.seat(u, k((0, 0.1), (0.3, -0.02), (0.54, 0.34, 1.6), (0.66, 0.34), (1, 0.1)), k((0, 0), (0.3, -0.6), (0.54, 0.34, 1.7), (0.66, 0.42), (1, 0))); s.reins(P); o = P.at(B + 'Neck').copy()
+        W = (o + k((0, (-0.34, -0.1, 0.2)), (0.32, (-0.40, 0.30, -0.14)), (0.44, (-0.42, 0.14, 0.34), 1.5), (0.54, (-0.42, -0.38, 0.38), 'on'), (0.70, (-0.44, -0.40, -0.04)), (1, (-0.34, -0.1, 0.2))), frame(k((0, (0, 1, 0.3)), (0.32, (0.1, 0.6, -0.9)), (0.42, (-0.1, 1, 0.3), 1.5), (0.54, (-0.3, -0.6, 0.9), 'on'), (0.70, (-0.3, -0.7, -0.6)), (0.84, (-0.5, 0.5, 0.3)), (1, (0, 1, 0.3))), (-0.4, -0.4, 1))); hold(s.g, P, W, rf=(-0.2, -0.1, 1)); return P, W, None
     def ridelance(s, u): P = s.seat(u, 0.24, 0.1); s.reins(P); o = P.at(B + 'R UpperArm').copy(); W = (o + np.array([-0.02, -0.34, 0.12]), frame((0.12, -0.03 + 0.02 * math.sin(2 * math.pi * u), 1), (0, -1, 0))); hold(s.g, P, W, rf=(0.7, -0.6, 0.1), rp=(-1, -0.4, -1)); return P, W, None
     def ridebow(s, u): P0 = s.seat(u, 0.05, -0.8); return s.bowupper(P0, u)
     def bowupper(s, P, u):
@@ -281,32 +300,44 @@ class Builder:
     def ridegun(s, u): k = math.exp(-((u - 0.5) % 1) * 9) if u >= 0.5 else 0; return s.firing(s.seat(u, 0.08, -0.5), k)
 
     # ---- falling ----
-    def die(s, u, sg):
-        """sg = -1: thrown on the back; +1: pitches forward."""
-        t = u ** 1.25; k = lambda *a: key(t, *a); P = s.stance(lean=0.0, low=0.0); g = s.g; H = P.at(B + 'Pelvis')[1]; a = float(k((0, 0), (0.30, 0.28), (0.80, 1.52), (0.88, 1.44), (1, 1.50))) * sg
-        y = float(k((0, H), (0.30, H * 0.80), (0.80, 0.13), (0.88, 0.16), (1, 0.125))); z = float(k((0, 0), (0.35, 0.10 * sg), (0.8, 0.42 * sg), (1, 0.46 * sg))); o = P.at(B + 'Pelvis').copy()
-        P.move([-o[0], y - o[1], z - o[2]]); P.turn(B + 'Pelvis', rot([0, 0, 1], 0.18 * t) @ rot([1, 0, 0], a)); b = P.at(B + 'Pelvis').copy(); m = sm(0.35, 0.85, t)
-        for S, x, bend in (('L', 1, 0.62), ('R', -1, 0.86)):
-            ln = g.leg * (0.99 - (1 - bend) * 0.55 * m); st = np.array([0.13 * x, g.ankle, 0.18 * x]); end = np.array([b[0] + (0.20 + 0.10 * (x > 0)) * x, 0.07 if sg > 0 else g.ankle * 0.9, b[2] - sg * ln]); f = st + (end - st) * m
-            P.limb(f'{B}{S} Thigh', f'{B}{S} Calf', f'{B}{S} Foot', f, (0.45 * x * m, 1 if sg < 0 else 0.1, 0.4)); P.orient(f'{B}{S} Foot', rot([1, 0, 0], a * 0.75 * m + (0.5 * m if sg > 0 else 0)) @ g.R0[g.ix[f'{B}{S} Foot']])
-        c = P.at(B + 'Neck').copy()
+    def drops(s, t, sg, at):
+        """Weapon and shield fall out of the hands on to the ground beside the body `at`."""
+        q = ease(t, (0, 0), (0.55, 1, 1.8), (1, 1)); x, z = at; mix = lambda a, b: np.array(a) * (1 - q) + np.array(b) * q
+        W = (mix((-0.35, 0.95, 0.30), (x - 0.62, 0.04, z + 0.20 * sg)), frame(unit(mix((0.1, 1, 0.3), (0.45, 0.0, 0.9))), (0.4, 0.0, -0.4) if q < 0.5 else (0, 1, 0))); return W, (mix((0.35, 0.95, 0.30), (x + 0.72, 0.05, z - 0.15 * sg)), frame(unit(mix((0, 1, 0), (0.3, 0.05, 1))), unit(mix((0, 0, 1), (0, 1, 0)))))
+    def dieback(s, u):
+        """Struck and thrown on the back: a recorded fall."""
+        T, R, hip = s.fall.at(s.fall.a + (s.fall.b - s.fall.a - 0.01) * (0.9 * u + 0.1 * u * u)); g = s.g; k = g.leg / 0.81; P = s.idle[0].copy(); start = s.fall.at(s.fall.a)[2]
+        for b, src in (('Pelvis', 'Hips'), ('Spine', 'LowerBack'), ('Spine1', 'Spine'), ('Spine2', 'Spine1'), ('Neck', 'Neck1'), ('Head', 'Head')):
+            if B + b in g.ix: P.turn(B + b, R[src] @ P.delta(B + b).T)
+        m = (P.at(B + 'L Thigh') + P.at(B + 'R Thigh')) / 2; at = (hip - [start[0], 0, start[2]]) * k; P.move([at[0], max(at[1] + g.ankle, 0.115), at[2]] - m); off = np.array([start[0], 0, start[2]]) * k
         for S, x in (('L', 1), ('R', -1)):
-            st = P.at(f'{B}{S} UpperArm') + np.array([0.18 * x, -0.42, 0.12]); air = P.at(f'{B}{S} UpperArm') + np.array([0.40 * x, 0.18, 0.18]); end = np.array([c[0] + (0.62 if x > 0 else 0.50) * x, 0.05, c[2] + (0.20 if x > 0 else -0.12) * sg])
-            f = st + (air - st) * sm(0, 0.35, t); f = f + (end - f) * sm(0.45, 0.85, t); P.limb(f'{B}{S} UpperArm', f'{B}{S} Forearm', f'{B}{S} Hand', f, (x, 0.3, -0.4 * sg)); g.fist(P, S, 0.3)
-        P.turn(B + 'Head', rot([0, 1, 0] if sg < 0 else [0, 1, 0], 0.5 * m) @ rot([1, 0, 0], -0.25 * sg * m))
-        hand = np.array([-0.55, 0.0, 0.0]); q = float(sm(0, 0.7, t)); W = (np.array([-0.35, 0.95, 0.30]) * (1 - q) + np.array([-0.62, 0.04, 0.35 * sg]) * q, frame(unit(np.array([0.1, 1, 0.3]) * (1 - q) + np.array([0.45, 0.0, 0.9]) * q), (0.4, 0.0, -0.4) if q < 0.5 else (0, 1, 0)))
-        O = (np.array([0.35, 0.95, 0.30]) * (1 - q) + np.array([0.72, 0.05, -0.15 * sg]) * q, frame(unit(np.array([0, 1, 0]) * (1 - q) + np.array([0.3, 0.05, 1]) * q), unit(np.array([0, 0, 1]) * (1 - q) + np.array([0, 1, 0]) * q))); return P, W, O
+            N = {'L': 'Left', 'R': 'Right'}[S]; f = T[N + 'Foot'] * k - off + [0, g.ankle, 0]; f[1] = max(f[1], g.ankle * 0.75); kn = T[N + 'Leg'] - (T[N + 'UpLeg'] + T[N + 'Foot']) / 2; P.limb(f'{B}{S} Thigh', f'{B}{S} Calf', f'{B}{S} Foot', f, unit(kn) + np.array([0.1 * x, 0.25, 0.1])); P.orient(f'{B}{S} Foot', R[N + 'Foot'] @ g.R0[g.ix[f'{B}{S} Foot']])
+            d1, d2 = unit(T[N + 'ForeArm'] - T[N + 'Arm']), unit(T[N + 'Hand'] - T[N + 'ForeArm']); o = P.at(f'{B}{S} UpperArm'); e = o + d1 * np.linalg.norm(P.at(f'{B}{S} Forearm') - o) + d2 * np.linalg.norm(P.at(f'{B}{S} Hand') - P.at(f'{B}{S} Forearm')); e[1] = max(e[1], 0.06); P.limb(f'{B}{S} UpperArm', f'{B}{S} Forearm', f'{B}{S} Hand', e, d1 - d2 + np.array([0.2 * x, 0.1, 0])); g.fist(P, S, 0.3)
+        c = P.at(B + 'Pelvis'); return (P, *s.drops(u, -1, (float(c[0]) * 0, -0.45)))
+    def diefront(s, u):
+        """Hit, the knees give way first; for a moment on them, and then over on the face."""
+        k = lambda *a: ease(u, *a); P = s.stance(); g = s.g; H = P.at(B + 'Pelvis')[1]; kn = 0.52 * g.leg / 0.81; o = P.at(B + 'Pelvis').copy(); a = k((0, 0), (0.12, -0.16), (0.42, 0.20), (0.52, 0.32), (0.82, 1.55, 1.9), (0.87, 1.48), (0.92, 1.52), (1, 1.50)); y = k((0, H), (0.12, H * 0.97), (0.42, kn, 1.7), (0.47, kn + 0.015), (0.55, kn), (0.82, 0.135, 1.8), (0.87, 0.155), (1, 0.13)); z = k((0, 0), (0.42, 0.10), (0.55, 0.16), (0.82, 0.48, 1.5), (1, 0.50)); side = k((0, 0), (0.5, 0.03), (1, 0.08))
+        P.move([side - o[0], y - o[1], z - o[2]]); P.turn(B + 'Pelvis', rot([0, 0, 1], k((0, 0), (0.4, 0.06), (0.8, 0.16), (1, 0.16))) @ rot([1, 0, 0], a)); g.spine(P, pitch=k((0, 0), (0.12, -0.18), (0.45, 0.45), (0.80, 0.08), (1, 0.02)), yaw=k((0, 0), (0.12, 0.25), (0.6, 0.1), (1, 0.05)), head=False); b = P.at(B + 'Pelvis').copy(); m = k((0, 0), (0.42, 1, 1.5), (1, 1)); q = k((0, 0), (0.52, 0), (0.84, 1, 1.5), (1, 1))
+        for S, x, bend in (('L', 1, 0.90), ('R', -1, 0.97)):
+            st = np.array([0.13 * x, g.ankle, 0.16 * x]); mid = np.array([0.16 * x + side, 0.10, b[2] - 0.40 - 0.04 * x]); end = np.array([b[0] + 0.17 * x, 0.085, b[2] - g.leg * bend]); f = st * (1 - m) + mid * m; f = f * (1 - q) + end * q; f[1] += 0.05 * math.sin(math.pi * m) * (1 - q)
+            P.limb(f'{B}{S} Thigh', f'{B}{S} Calf', f'{B}{S} Foot', f, (0.22 * x, -0.8 * m * (1 - q) - 0.5 * q, 1 - 0.6 * q)); P.orient(f'{B}{S} Foot', rot([1, 0, 0], 1.25 * m + 0.20 * q) @ g.R0[g.ix[f'{B}{S} Foot']])
+        for S, x in (('L', 1), ('R', -1)):
+            sh = P.at(f'{B}{S} UpperArm'); st = sh + np.array([0.18 * x, -0.42, 0.14]); air = sh + np.array([0.34 * x, -0.22, 0.30]); limp = sh + np.array([0.10 * x, -0.50, 0.10]); end = np.array([sh[0] + (0.34 if x > 0 else 0.20) * x, 0.05, sh[2] + (0.30 if x > 0 else -0.34)]); w1, w2, w3 = k((0, 0), (0.14, 1), (1, 1)), k((0, 0), (0.16, 0), (0.46, 1), (1, 1)), k((0, 0), (0.56, 0), (0.84, 1, 1.4), (1, 1)); f = st + (air - st) * w1; f = f + (limp - f) * w2; f = f + (end - f) * w3; f[1] = max(f[1], 0.05)
+            P.limb(f'{B}{S} UpperArm', f'{B}{S} Forearm', f'{B}{S} Hand', f, (x, 0.3, -0.5 if x > 0 else 0.4)); g.fist(P, S, 0.35)
+        P.turn(B + 'Head', rot([0, 1, 0], 0.55 * q) @ rot([1, 0, 0], k((0, 0), (0.12, -0.25), (0.45, 0.35), (0.84, -0.30), (1, -0.18)))); return (P, *s.drops(u, 1, (0.0, 0.45)))
 
 
 def people(names):
+    from mocap import Take
+    Builder.fall = Take(f'{FALLS}/90_18.bvh', 0.50, 2.05, fade=0.001)
     clips = {k: Clip(f) for k, f in (('idle', 'm_idle_neutral_01'), ('walk', 'm_walk_neutral_01'), ('run', 'm_run_neutral_01'))}
     for name in names:
         g = Person(load(f"{SRC}/{name}/{name}.fbx")); b = Builder(g, clips); old = not name.startswith(('Military', 'Business', 'Male_Adult_03'))
-        if old: b.moves(1, '1'); b.loop('Slash', 1.2, b.slash, 0.48); b.loop('Stab', 1.0, b.stab, 0.55); b.loop('Throw', 1.6, b.throw, 0.56); b.moves(3, 'B'); b.loop('Bow', 2.4, b.shootbow, 0.61); b.loop('RideLance', 1.0, b.ridelance, 0.5); b.loop('RideBow', 2.4, b.ridebow, 0.61)
-        b.moves(2, '2'); b.loop('Thrust', 1.2, b.thrust, 0.52); b.moves(4, 'G'); b.loop('Fire', 1.2, b.fire, 0.5); b.loop('Kneel', 1.2, b.kneel, 0.5)
+        if old: b.moves(1, '1'); b.loop('Slash', 1.2, b.slash, 0.48, fps=24); b.loop('Stab', 1.0, b.stab, 0.55, fps=24); b.loop('Throw', 1.6, b.throw, 0.56, fps=24); b.moves(3, 'B'); b.loop('Bow', 2.4, b.shootbow, 0.61); b.loop('RideLance', 1.0, b.ridelance, 0.5); b.loop('RideBow', 2.4, b.ridebow, 0.61)
+        b.moves(2, '2'); b.loop('Thrust', 1.2, b.thrust, 0.52, fps=24); b.moves(4, 'G'); b.loop('Fire', 1.2, b.fire, 0.5); b.loop('Kneel', 1.2, b.kneel, 0.5)
         if not name.startswith('Military'): b.loop('Ram', 3.0, b.ram)
-        b.loop('Crew', 3.0, b.crew); b.loop('Cheer', 1.4, b.cheer); b.loop('Ride', 1.0, b.ride); b.loop('RideSlash', 1.2, b.rideslash, 0.52); b.loop('RideGun', 1.4, b.ridegun, 0.5)
-        b.loop('DieBack', 1.4, lambda u: b.die(u, -1), once=True); b.loop('DieFront', 1.4, lambda u: b.die(u, 1), once=True)
+        b.loop('Crew', 3.0, b.crew); b.loop('Cheer', 1.4, b.cheer, fps=24); b.loop('Ride', 1.0, b.ride); b.loop('RideSlash', 1.2, b.rideslash, 0.52, fps=24); b.loop('RideGun', 1.4, b.ridegun, 0.5)
+        b.loop('DieBack', 1.4, b.dieback, once=True, fps=24); b.loop('DieFront', 1.7, b.diefront, once=True, fps=22)
         write(name, g, b.meta, np.array(b.pal), np.array(b.trk))
 
 def write(name, g, meta, pal, trk):

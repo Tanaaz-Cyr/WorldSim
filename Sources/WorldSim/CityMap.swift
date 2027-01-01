@@ -253,6 +253,12 @@ struct CityStreet {
 /// the layout stays the same on every visit while streets get paved and
 /// buildings restyle gradually.
 struct CityMapLayout {
+    /// What people here believe, and since when each faith has had a place of worship.
+    var worship: [CityWorship] = []
+    /// A saint who is preaching in the streets.
+    var preacher: CityPreacher? = nil
+    /// Graveyard, halls, arenas, theatres and the like.
+    var venues: [CityVenueSite] = []
     let seed: UInt64
     let sizeClass: Int
     let foundingEra: Int
@@ -771,8 +777,9 @@ struct CityMapLayout {
         // area and (where possible) not in the water. Only cities have an airfield.
         var airportBlocks: [Int] = []
         if size >= 3 && isCitySettlement {
-            let halfRunway: Float = 1.15 + 0.16 * Float(size)
-            let halfWidth: Float = 0.58
+            // True to size: a strip of over half a kilometre, its taxiway, and stands for airliners up to eighty metres across.
+            let halfRunway: Float = 5.6 + 0.25 * Float(size)
+            let halfWidth: Float = 3.625
             var dirA: SIMD2<Float>
             if wk > 0 {
                 let sign: Float = (rng.next() & 1) == 0 ? 1 : -1
@@ -784,11 +791,20 @@ struct CityMapLayout {
                 let a = rng.nextFloat() * 6.2832
                 dirA = SIMD2<Float>(cosf(a), sinf(a))
             }
-            var center = dirA * (layoutRadius + halfRunway + 0.55)
-            if let s = shore {      // the whole runway stays on dry land
-                for turn in 0..<10 where (0...4).contains(where: { s.distance(center + dirA * (Float($0) / 2 - 1) * halfRunway) > -halfWidth - 0.3 }) { let a: Float = -0.12 * (simd_dot(dirA, alongV) > 0 ? 1 : -1) * (simd_dot(SIMD2(-alongV.y, alongV.x), outward) > 0 ? 1 : -1); dirA = SIMD2(dirA.x * cosf(a) - dirA.y * sinf(a), dirA.x * sinf(a) + dirA.y * cosf(a)); center = dirA * (layoutRadius + halfRunway + 0.55); _ = turn }
+            var center = dirA * (layoutRadius + halfWidth + 0.7)
+            // The whole runway stays on dry land and clear of the railway: the nearest bearing that allows it.
+            let rail: (at: SIMD2<Float>, dir: SIMD2<Float>)? = stationBlock.map { let b = blocks[$0], z = b.halfD + 0.20; return (SIMD2(b.x + z * sinf(b.yaw), b.z + z * cosf(b.yaw)), SIMD2(cosf(b.yaw), -sinf(b.yaw))) }
+            func open(_ d: SIMD2<Float>, _ c: SIMD2<Float>) -> Bool {
+                let along = SIMD2(d.y, -d.x)
+                if let s = shore, (0...4).contains(where: { s.distance(c + along * (Float($0) / 2 - 1) * halfRunway) > -halfWidth - 0.3 || simd_dot(c + along * (Float($0) / 2 - 1) * halfRunway, outward) > shoreDist - 0.3 }) { return false }      // and on the town's side of a river
+                if let r = rail { var q = -layoutRadius - 6.2; while q <= layoutRadius + 6.2 { let p = r.at + r.dir * q - c; if abs(simd_dot(p, d)) < halfWidth + 0.45, abs(simd_dot(p, along)) < halfRunway + 0.45 { return false }; q += 0.25 } }
+                return true
             }
-            let yaw = atan2f(dirA.x, dirA.y)
+            search: for extra in [Float(0), 0.7, 1.5, 3] { for k in 0..<53 {
+                let a = Float((k + 1) / 2) * 0.12 * (k % 2 == 0 ? 1 : -1), d = SIMD2(dirA.x * cosf(a) - dirA.y * sinf(a), dirA.x * sinf(a) + dirA.y * cosf(a)), c = d * (layoutRadius + halfWidth + 0.7 + extra)
+                if open(d, c) { dirA = d; center = c; break search }
+            } }
+            let yaw = atan2f(dirA.y, -dirA.x)      // alongside the town, the terminal towards it
             airportBlocks = [blocks.count]
             blocks.append(CityBlock(x: center.x, z: center.y, yaw: yaw, halfW: halfWidth, halfD: halfRunway, kind: .dwellings,
                                     variant: 0.25 + 0.45 * rng.nextFloat(), tint: rng.nextFloat(), richness: 0.45, transport: 2))
@@ -831,11 +847,11 @@ struct CityMapLayout {
                 }
                 return false
             }
-            var airportCenter: SIMD2<Float>? = nil
-            var airportClear: Float = 0
-            if let ai = airportBlocks.first, ai < blocks.count {
-                airportCenter = SIMD2<Float>(blocks[ai].x, blocks[ai].z)
-                airportClear = max(blocks[ai].halfW, blocks[ai].halfD) + 0.55
+            let airfield = airportBlocks.first.flatMap { $0 < blocks.count ? blocks[$0] : nil }
+            func onAirfield(_ p: SIMD2<Float>, _ r: Float) -> Bool {
+                guard let a = airfield else { return false }
+                let d = p - SIMD2(a.x, a.z), c = cosf(a.yaw), s = sinf(a.yaw)
+                return abs(d.x * c - d.y * s) < a.halfW + r + 0.35 && abs(d.x * s + d.y * c) < a.halfD + r + 0.35
             }
             var farmRng = SplitMix64(seed: seed ^ 0x4641_524D_5331_3031)   // "FARMS101"
             func frnd() -> Float { farmRng.nextFloat() }
@@ -852,7 +868,7 @@ struct CityMapLayout {
                 let yaw = ang + 1.5708 + (frnd() - 0.5) * 0.55
                 if farmOverlapsFoot(p, yaw: yaw, hw: hw, hd: hd) { continue }
                 if wk > 0 && (simd_dot(p, outward) > shoreDist - 0.28 || shore!.distance(p) > -0.75) { continue }
-                if let ac = airportCenter, simd_distance(p, ac) < airportClear + rad { continue }
+                if onAirfield(p, rad) { continue }
                 if farms.contains(where: { simd_distance(p, SIMD2<Float>($0.x, $0.z)) < rad + max($0.halfW, $0.halfD) + 0.18 }) { continue }
                 // Each new field goes to the crop furthest behind its share of the land.
                 let crop = crops.indices.max { cropMix[$0].share / Float(sown[$0] * 2 + 1) < cropMix[$1].share / Float(sown[$1] * 2 + 1) }!

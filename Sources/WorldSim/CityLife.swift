@@ -6,6 +6,8 @@ import SwiftUI
 /// What the city knows about someone who has been clicked on.
 struct CitySomeone: Equatable {
     var key: UInt64, female: Bool, child: Bool, elder: Bool, era: Int
+    /// Days of civil history on which they were born and will die.
+    var born: Double, dies: Double
     /// Metres from head to foot, and how far along childhood a child is (0…1).
     var height: Float, growth: Float
     var trade: CityTrade?, title: String
@@ -18,7 +20,7 @@ struct CitySomeone: Equatable {
     var children: [Child] = []
     /// What others around here do for a living: a partner, both parents, an earlier job.
     var around: [CityTrade] = []
-    struct Child: Equatable { var key: UInt64, female: Bool, growth: Float }
+    struct Child: Equatable { var key: UInt64, female: Bool, growth: Float, born: Double }
 }
 
 /// What has happened in the city and its country, for the lives of its people.
@@ -80,7 +82,6 @@ struct CityLife {
     // MARK: Made from the person
 
     private static func roll(_ key: UInt64, _ salt: UInt64) -> SplitMix64 { var s = SplitMix64(seed: key ^ (salt &* 0xD1B5_4A32_D192_ED03)); return SplitMix64(seed: s.next()) }
-    private static func childAge(_ growth: Float, _ key: UInt64) -> Double { var r = roll(key, 7); return 5.2 + Double(growth) * 6.6 + Double(r.nextFloat()) * 0.8 }
     private static func given(_ female: Bool, _ era: Int, _ key: UInt64, _ family: String) -> String { var r = roll(key, 3); let first = CityLeadership.name(female: female, era: 0, taken: [], &r); return family.isEmpty ? first : first + " " + family }
     private static func family(_ era: Int, _ key: UInt64) -> String { guard era >= 4 else { return "" }; var r = roll(key, 5); return String(CityLeadership.name(female: true, era: era, taken: [], &r).split(separator: " ").last ?? "") }
     private static func lasts(_ era: Int, from age: Double, _ r: Double, _ p: CityPlace) -> Double { let m = max(CityLeadership.lifespan[era], (p.expectancy ?? 0) * 0.9), s = 9.0; return max(age + 0.3, m + s * log(-log(max(1e-6, 1 - r * 0.999)) + exp((age - m) / s))) }
@@ -91,9 +92,9 @@ struct CityLife {
     init(_ w: CitySomeone, _ place: CityPlace, day: Double) {
         who = w; let e = min(13, max(0, w.era)), b = Self.bucket(e), y = Self.year; var rng = Self.roll(w.key, 1); func r() -> Double { Double(rng.nextFloat()) }
         func pick(_ l: [String], _ n: Int) -> [String] { var l = l, o: [String] = []; for _ in 0..<min(n, l.count) { o.append(l.remove(at: min(l.count - 1, Int(r() * Double(l.count))))) }; return o }
-        let oldest = w.children.map { Self.childAge($0.growth, $0.key) }.max() ?? 0
-        let age = w.child ? Self.childAge(w.growth, w.key) : max(oldest + Self.marries[e] + 1 + 6 * r(), w.elder ? 51 + 13 * r() : 18.5 + 27 * pow(r(), 1.2)); let b0 = day - age * y; born = b0
-        let out = Self.lasts(e, from: age, r(), place); dies = b0 + out * y
+        let oldest = w.children.map { (day - $0.born) / y }.max() ?? 0
+        let b0 = w.born, age = (day - b0) / y; born = b0
+        let out = max((w.dies - b0) / y, age + 0.01); dies = b0 + out * y
         // A child out with a parent has that parent's name.
         let own = w.parent ?? w.key, line = Self.family(e, own); name = Self.given(w.female, e, w.key, line)
         func kin(_ f: Bool, _ key: UInt64, older: Double, trade: CityTrade?) -> Kin { let a = age + older; return Kin(name: Self.given(f, e, key, line), female: f, born: b0 - older * y, dies: b0 - older * y + Self.lasts(e, from: max(older + 0.8, 0), Double(SplitMix64.first(key)), place) * y, trade: trade ?? (a > 12 ? w.around.first : nil)) }
@@ -115,7 +116,7 @@ struct CityLife {
             let pf = !w.female, older = (pf ? -1.0 : 1) * r() * 5; var p = Kin(name: Self.given(pf, e, partnerKey, line), female: pf, born: b0 - older * y, dies: 0, trade: w.around.dropFirst(2).first); p.dies = p.born + Self.lasts(e, from: wed + max(older, 0) + 2, r(), place) * y; partner = p; married = on(wed)
             let maiden = e >= 4 ? Self.given(pf, e, partnerKey, Self.family(e, partnerKey)) : p.name
             add(on(wed), "Married \(maiden)" + (p.trade.map { ", \(Self.an($0.title(era: e)))" } ?? ""), "heart.fill")
-            var at = wed + 0.9 + r(), n = Int(Self.families[e] * (0.5 + r()) + 0.3); let fixed = w.children.map { (Self.childAge($0.growth, $0.key), $0) }; let end = min(out, (w.female ? 41 : 41 + older), (p.dies - b0) / y)
+            var at = wed + 0.9 + r(), n = Int(Self.families[e] * (0.5 + r()) + 0.3); let fixed = w.children.map { ((day - $0.born) / y, $0) }; let end = min(out, (w.female ? 41 : 41 + older), (p.dies - b0) / y)
             for (a, c) in fixed { children.append(Kin(name: Self.given(c.female, e, c.key, line), female: c.female, born: day - a * y, dies: day + 60 * y, trade: nil)) }
             while n > 0, at < end { n -= 1; let bd = on(at); if !children.contains(where: { abs($0.born - bd) < 1.3 * y }) { let k = w.key &+ UInt64(0x200 + n), girl = r() < 0.5, lost = r() < Self.early[e]; children.append(Kin(name: Self.given(girl, e, k, line), female: girl, born: bd, dies: bd + (lost ? 0.1 + 4 * r() * r() : Self.lasts(e, from: 6, r(), place)) * y, trade: nil)) }; at += 1.6 + 2.6 * r() }
             children.sort { $0.born < $1.born }
@@ -146,6 +147,7 @@ struct CityLife {
         if out > 20 { add(dies, "Died, aged \(Int(out))", "leaf.fill") } else { add(dies, "Died young, aged \(Int(out))", "leaf.fill") }
         settle(log)
     }
+    mutating func grow(_ height: Float) { who.height = height }
     private mutating func settle(_ l: [Event]) { events = l.filter { $0.day <= dies }.sorted { $0.day < $1.day }; for i in events.indices { events[i].id = i } }
 
     /// The same person in the city as it has become: grown up, or in other work.
@@ -168,7 +170,7 @@ final class CityFollowed: ObservableObject {
     private var known: [UInt64: CityLife] = [:], city: UUID?
 
     func begin(_ w: CitySomeone, _ n: Now) { letGo = false; grownUp = false; life = nil; now = n; who = w }
-    func update(_ n: Now) { if n != now { now = n } }
+    func update(_ n: Now, tall: Float?) { if let t = tall { life?.grow(t) }; if n != now { now = n } }
     func carry(on w: CitySomeone, _ n: Now) { grownUp = false; pending = w; now = n }
     private var pending: CitySomeone?
     func end() { letGo = false; grownUp = false; pending = nil; if who != nil { who = nil; life = nil } }
