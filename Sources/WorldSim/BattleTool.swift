@@ -58,6 +58,8 @@ enum BattleTool {
         let r = CitySceneRenderer(device: device, view: view), b = BattleScene(s); r.battle = b; b.showMarkers = d("marks", 1) > 0; r.update(layout: layout, snapshot: snap); r.synchronous = true; r.debugCamera(o); r.draw(in: view)
         weather(b.sim, snap, biome: layout.biome, wind: SIMD2(Float(d("wind", 2)), 0.6)); for _ in 0..<Int(d("run", 20) * 30) { b.sim.step(1 / 30) }; if let e = o["winner"].flatMap(Int.init) { b.sim.outcome = e; for _ in 0..<120 { b.sim.step(1 / 30) } }
         if let k = o["on"] { aim(k, b.sim, r, o) }
+        if o["engine"] != nil { r.draw(in: view); r.tryEngine(); return }
+        if let p = o["sound"] { r.draw(in: view); print(r.record(d("secs", 20), to: p)); return }
         for _ in 0..<2 { r.draw(in: view) }
         if let n = o["bench"].flatMap(Int.init) {
             r.synchronous = false; var cpu = 0.0, gpu = 0.0; for _ in 0..<n { let t0 = CACurrentMediaTime(); r.draw(in: view); cpu += CACurrentMediaTime() - t0; let c = r.queue.makeCommandBuffer()!; c.commit(); c.waitUntilCompleted(); gpu += r.lastGPUTime }

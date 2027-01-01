@@ -164,6 +164,12 @@ over territory, resources and ambition.
   and peas; river valleys in the desert: barley, wheat, dates and figs; cold uplands: rye, turnips
   and oats), and droughts, frost, storms and heat reduce yields. Nation and city sheets show the
   basket, the share of farming / herding / fishing and food security.
+- **Sound** — cities and battles are heard in 3D from where you look, or through the ears of the person
+  you follow: footsteps on the ground they walk on, tools in time with the work, animals, birds,
+  rivers and the sea, weather, traffic, and every blow and shot of a battle, delayed by distance. People talk, hawk
+  and teach in an invented language of their own city. Volume and mute are at the bottom right of the view
+- **Construction** — new homes, temples, halls and towers go up over the months: pegs, trenches,
+  walls behind scaffolding, rafters, roof and glazing, with a crew at work on each and the tools of the age
 - **Population-bound expansion and Civ V-style city spawning** — nations push their borders
   outward as fast as their people can hold and settle the land: the frontier advances whenever a
   region (≈150 km across) has about 42 residents living nearby and only land with food potential

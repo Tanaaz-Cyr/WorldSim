@@ -29,6 +29,8 @@ extension CityProp {
         case .carrack, .carrackSail, .steamer: return 0.90
         case .barque, .barqueSail: return 1.2
         case .boxShip, .liner: return 2.3
+        case .craneTop: return 0.8
+        case .digger: return 0.13
         default: return 0.07
         }
     }

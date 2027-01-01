@@ -6,7 +6,7 @@ import simd
 final class CityCrowd {
     private enum Role {
         /// At a post, along a line, or in a field; on a round from home; at work behind a door; at ease in the street; a child at play, or beside its parent.
-        case post(CityWorkplan.Post), row(CityWorkplan.Row), field(Int, Int), round(CityTrip), indoors(SIMD2<Float>), spot(CityWorld.Spot), play(center: SIMD2<Float>, along: SIMD2<Float>, size: SIMD2<Float>, phase: Float), beside(Int, Float)
+        case site(Int, Int), post(CityWorkplan.Post), row(CityWorkplan.Row), field(Int, Int), round(CityTrip), indoors(SIMD2<Float>), spot(CityWorld.Spot), play(center: SIMD2<Float>, along: SIMD2<Float>, size: SIMD2<Float>, phase: Float), beside(Int, Float)
     }
     private struct Person {
         var role: Role; var avatar: Int; var speed: Float; var scale: Float; var seed: Float; var skin: SIMD4<Float>; var hair: SIMD4<Float>; var cloth: SIMD4<Float>; var cloth2: SIMD4<Float>; var look: CityFashion.Look? = nil; var child = false; var cheer = false; var nerve: Float = 0; var umbrella: [SIMD4<Float>]? = nil
@@ -51,6 +51,7 @@ final class CityCrowd {
         else {
             // Every workplace is manned first, then the fields; the rest go about their trade on foot, and some take their ease.
             var stallsLeft = max(3, limit * 7 / 100), left = limit * 40 / 100
+            for (k, q) in w.works.enumerated() { let n = min(q.hands, max(2, left * 2 / 3)); for j in 0..<n where left > 0 { let h = j == n - 1 ? q.hands - 1 : j; take(.site(k, h), q.trade(h)); left -= 1 } }
             for p in w.plan.posts.shuffledStably(seed).enumerated().sorted(by: { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }).map(\.element) where left > 0 { if p.trade == .trader { if stallsLeft == 0 { continue }; stallsLeft -= 1 }; left -= 1; take(.post(p), p.trade) }; for q in w.plan.rows { take(.row(q), q.trade) }
             fields = zip(layout.farms, w.fieldShapes).map { CityFieldCrew(farm: $0, crop: layout.crops.isEmpty ? "Wheat" : layout.crops[$0.crop % layout.crops.count], era: era, shape: $1) }
             crews = layout.farms.map { min(CityFieldCrew.size($0, era: era), max(1, limit * 26 / 100 / max(1, layout.farms.count))) }
@@ -68,6 +69,8 @@ final class CityCrowd {
         var deck: [Int] = []
         for (n, (r, trade, winter)) in hands.enumerated() {
             if deck.isEmpty { deck = Array(grown.indices); for i in stride(from: deck.count - 1, to: 0, by: -1) { deck.swapAt(i, Int(rng.next() % UInt64(i + 1))) } }
+            // Building was nearly always men's work until lately.
+            if case .site = r, era < 12 || n % 6 != 0, let m = deck.lastIndex(where: { !cast[$0].contains("Female") }) { deck.swapAt(m, deck.count - 1) } else if case .site = r, era < 12, let m = grown.indices.filter({ !cast[$0].contains("Female") }).randomElement(using: &rng) { deck.append(m) }
             let a = deck.removeLast(), look = CityWardrobe.dress(cast[a], climate, &rng)
             var worn = CityWardrobe.fashion(cast[a], climate, east, skin: look.skin, &rng); CityJobs.dress(trade, era: era, &worn)
             let low = ["Sit", "Tap", "Craft", "Grind", "Drive"]; var sits = false; switch r { case .spot(let q): sits = q.kind == 2; case .post(let q): sits = low.contains(q.act.clip); case .field(_, let j): sits = j == 0 && era >= 10; default: break }
@@ -136,7 +139,7 @@ final class CityCrowd {
             let roll = r(), lane = r(); people[i].roll = roll; people[i].seed = max(people[i].seed, 0.01); people[i].pace = max(0.0275, people[i].child ? 0.030 : people[i].speed)
             var p = people[i], anchor: SIMD2<Float>
             switch p.role {
-            case .post(let q): anchor = q.pos; case .row(let q): anchor = q.a; case .field(let f, _): anchor = smith.gate(ofFarm: f); case .indoors(let q): anchor = q; case .spot(let q): anchor = q.pos; case .play(let c, _, _, _): anchor = c; case .round, .beside: continue
+            case .site(let k, let j): let q = site(k, j, 1); anchor = SIMD2(q.pos.x, q.pos.z); case .post(let q): anchor = q.pos; case .row(let q): anchor = q.a; case .field(let f, _): anchor = smith.gate(ofFarm: f); case .indoors(let q): anchor = q; case .spot(let q): anchor = q.pos; case .play(let c, _, _, _): anchor = c; case .round, .beside: continue
             }
             // The nearest of a few front doors from which there is a way there.
             let set = p.home != .zero ? [p.home] : company[i].map { [people[$0].home] } ?? [], doors = set + (0..<10).map { _ in smith.home(r).0 }.sorted { simd_distance($0, anchor) < simd_distance($1, anchor) }
@@ -257,7 +260,7 @@ final class CityCrowd {
         case .home: var o = ground(p.way.first ?? trip(p)?.path.first ?? p.goal, p.face, "Idle", time + p.seed, 0); o.inside = true; return o
         case .working: var o = role(p, time); o.yaw += p.twist; return o
         case .going, .leaving:
-            let act = commute(p, out: p.phase == .going); var o = ground(along(p, p.d), p.face, act.clip, time + p.seed, p.walked); o.act = act; var up: Float = 0; if case .spot(let s) = p.role { up = s.lift } else if case .post(let q) = p.role { up = q.lift }
+            let act = commute(p, out: p.phase == .going); var o = ground(along(p, p.d), p.face, act.clip, time + p.seed, p.walked); o.act = act; var up: Float = 0; if case .spot(let s) = p.role { up = s.lift } else if case .post(let q) = p.role { up = q.lift } else if case .site(let k, let j) = p.role { let q = site(k, j, p.clock + p.seed); up = q.pos.y - world.ground.height(SIMD2(q.pos.x, q.pos.z)) - 0.0002 }
             if up > 0 { let t = min(1, max(0, 1 - (p.total - p.d) / 0.09)); o.pos.y += up * t }; return o
         }
     }
@@ -275,6 +278,7 @@ final class CityCrowd {
             if a < 2 * h { q = d * (a - h) - n * r; v = d } else { let t = (a - 2 * h) / r; q = d * (h + sinf(t) * r) - n * cosf(t) * r; v = d * cosf(t) + n * sinf(t) }
             return ground(c + q * f, atan2f(v.x * f, v.y * f), "Run", 0, walked)
         case .spot(let s): var q = ground(s.pos, s.yaw, p.cheer ? "Cheer" : s.kind == 2 ? "Sit" : s.kind == 1 ? "Talk" : (p.seed > 30 ? "Look" : "Idle"), time + p.seed, 0); q.pos.y += s.lift; return q
+        case .site(let k, let j): var o = site(k, j, p.clock + p.seed); if !o.clip.hasPrefix("Walk") { o.time = time * (0.92 + 0.16 * p.seed / 60) + p.seed }; return o
         case .post(let q): var o = ground(q.pos, q.yaw, q.act.clip, time * (0.92 + 0.16 * p.seed / 60) + p.seed, 0); o.pos.y += q.lift; o.act = q.act; return o
         case .row(let q):
             // To and fro, turning on the spot at each end.
@@ -293,6 +297,12 @@ final class CityCrowd {
             var o = state(i, time); let n = SIMD2(cosf(o.yaw), -sinf(o.yaw)) * side * 0.62 * cityMetre, q = SIMD2(o.pos.x, o.pos.z) + n; let going = o.clip.hasPrefix("Walk"); o.pos = SIMD3(q.x, world.ground.height(q) + 0.0002, q.y); o.clip = going ? "Walk" : "Look"; o.act = nil; o.ox = nil; if !going { o.time = time + p.seed }; return o
         }
     }
+    /// One of a building crew, at whatever the work has come to today.
+    private func site(_ k: Int, _ j: Int, _ t: Float) -> State {
+        let q = world.works[k], h = q.hand(j, q.progress(today), t), g = q.at(h.x, h.z); return State(pos: SIMD3(g.x, q.y + h.up * cityMetre + 0.0002, g.y), yaw: q.yaw + h.yaw, clip: h.act.clip, time: t, travelled: h.walked, act: h.act)
+    }
+    /// How many are at work on a site.
+    func crew(onSite k: Int) -> Int { people.indices.reduce(0) { if case .site(k, _) = people[$1].role, people[$1].phase == .working { return $0 + 1 }; return $0 } }
     private func layoutGate(_ i: Int) -> SIMD2<Float> { let f = fields[i].farm; return SIMD2(f.x, f.z) }
     private func round(_ t: CityTrip, _ p: Person, _ time: Float) -> State { let n = t.now(p.clock); var o = ground(n.pos, n.yaw, n.act.clip, time + p.seed, n.walked); o.act = n.act; o.inside = n.inside; return o }
     /// Who this is and what they are doing, for the label over the city.
@@ -324,7 +334,7 @@ final class CityCrowd {
     /// In words: where someone is.
     func whereabouts(_ i: Int, time: Float) -> String {
         guard people.indices.contains(i) else { return "" }; let p = people[i], s = state(i, time); if p.phase == .home { return "at home" }; if p.phase == .going || p.phase == .leaving { return "on the way" }; if s.inside { return "indoors" }
-        if case .field = p.role, !p.onRound { return "in the fields" }; if case .row = p.role { return "at work" }; if case .post = p.role { return "at work" }; return "in the street"
+        if case .field = p.role, !p.onRound { return "in the fields" }; if case .row = p.role { return "at work" }; if case .post = p.role { return "at work" }; if case .site(let k, _) = p.role { return "at the building site of \(world.works[k].what)" }; return "in the street"
     }
     /// After the city was rebuilt: finds the place in this crowd that suits someone from the last one best, and puts them there as they were.
     func takeIn(_ old: CityCrowd, _ j: Int, at: SIMD3<Float>, time: Float, key: UInt64, grown: Bool = false) -> Int? {
@@ -365,6 +375,19 @@ final class CityCrowd {
         return best
     }
     func head(_ i: Int, time: Float) -> (SIMD3<Float>, Float)? { guard people.indices.contains(i) else { return nil }; let s = state(i, time), h: Float = (["Sit": 1.12, "Tap": 1.12, "Craft": 1.12, "Drive": 1.22, "Grind": 0.95, "Dig": 1.30, "Reap": 1.05, "Gather": 1.05, "Hoe": 1.45][s.clip] ?? 1.58) * (people[i].child ? 0.80 : 1); return (s.pos + SIMD3(0, h * people[i].scale * cityMetre, 0), s.yaw) }
+
+    /// Someone as the ear knows them: where they are, and how far through their step or stroke (`turn` counts whole rounds of the motion).
+    struct Heard { var id: Int, key: UInt64, pos: SIMD3<Float>, yaw: Float, clip: String, turn: Double, seconds: Float, act: CityAct?, trade: CityTrade?, child: Bool, female: Bool, elder: Bool, inside: Bool, home: Bool, cheer: Bool, pupils: Bool, ox: SIMD3<Float>?, tractor: Bool }
+    func heard(_ i: Int, time: Float) -> Heard? {
+        guard people.indices.contains(i) else { return nil }; let p = people[i], s = state(i, time), name = cast[p.avatar], a = CityAvatarStore.shared.ready(name), c = a?.clips[s.clip] ?? a?.clips["Idle"], walk = s.clip.hasPrefix("Walk") || s.clip == "Run"
+        let turn = c.map { walk ? Double(s.travelled) / Double(max($0.stride * p.scale * cityMetre, 0.001)) + Double(p.seed) : Double(s.time) / Double(max($0.seconds, 0.1)) } ?? 0
+        return Heard(id: i, key: UInt64(p.seed.bitPattern) &* 0x9E37_79B9_7F4A_7C15 ^ UInt64(p.avatar), pos: s.pos, yaw: s.yaw, clip: s.clip, turn: turn, seconds: c?.seconds ?? 1, act: s.act, trade: p.trade, child: p.child, female: name.contains("Female"), elder: CityAvatar.look[name]?.tags.contains("o") ?? false, inside: s.inside, home: p.phase == .home, cheer: p.cheer, pupils: p.trade == .teacher && !world.plan.pupils.isEmpty && world.plan.pupils.contains { simd_distance($0.0, SIMD2(s.pos.x, s.pos.z)) < 0.2 }, ox: s.ox?.0, tractor: s.tractor != nil)
+    }
+    func beats(_ h: Heard) -> [Float] { people.indices.contains(h.id) ? CityAvatarStore.shared.ready(cast[people[h.id].avatar])?.beats(h.clip) ?? [] : [] }
+    /// Everyone out of doors within `reach`, nearest first.
+    func around(_ p: SIMD3<Float>, _ reach: Float, time: Float) -> [Heard] {
+        var near: [(Float, Int)] = []; for i in people.indices where isOut(i) { let s = state(i, time); if s.inside { continue }; let d = simd_distance(s.pos, p); if d < reach { near.append((d, i)) } }; return near.sorted { $0.0 < $1.0 }.compactMap { heard($0.1, time: time) }
+    }
 
     /// Fills `out` with this frame's visible people, grouped by avatar and detail level.
     func collect(time: Float, eye: SIMD3<Float>, planes: [SIMD4<Float>], materials: CityMaterials, wait: Bool, sharpness: Float, keep: Int? = nil, focus: Int? = nil, into out: inout [CityPersonInstance], held: inout [BattleItemInstance]) -> [Draw] {
@@ -430,22 +453,33 @@ final class CityCrowd {
         put(b.neck, joint(b.neckAt, b.graze * graze + sinf(step * 2) * swing * 0.06), coat)
         for (q, t, f) in [(b.foreAt, b.fore, Float(0)), (b.hindAt, b.hind, 1.6)] { for s in [Float(1), -1] { put(t, joint(SIMD3(q.x * s, q.y, q.z), sinf(step + f + (s > 0 ? 0 : .pi)) * swing), coat) } }
     }
+    /// Where one of a herd is at this moment, which way it looks, how far it has stepped and how low it holds its head.
+    private func beast(_ hi: Int, _ h: CityWorkplan.Herd, _ i: Int, _ time: Float) -> (SIMD2<Float>, Float, Float, Float, Float) {
+        let b = h.beasts[i]
+        let still = b.2 > 50, id = Float(hi * 37 + i), k = b.0, hen = k == .hen; func hash(_ n: Float, _ s: Float) -> Float { CityGround.hash(n * 0.371 + id * 1.93, s + id * 0.77) }
+        var p = b.1, yaw = b.2 - (still ? 100 : 0), walked: Float = 0, head: Float = still ? (k == .dog ? 0 : 0.25) : 1
+        if !still {
+            let T: Float = hen ? 5 : 26 + 14 * hash(1, 5), q = time / T + hash(2, 9), n = floorf(q), f = q - n, roam: Float = (h.penned ? 0.55 : k == .sheep || k == .goat ? 0.9 : 1.5) * (hen ? 0.9 : 1) * cityMetre
+            func place(_ n: Float) -> SIMD2<Float> { let a = hash(n, 1) * 6.283; return b.1 + SIMD2(cosf(a), sinf(a)) * roam * sqrtf(hash(n, 2)) }
+            let u = place(n), v = place(n + 1), before = place(n - 1), d = v - u, L = simd_length(d), pace = k.build.pace * cityMetre * 0.6, go = min(0.6, L / pace / T), t = min(1, max(0, (f - (1 - go)) / max(go, 0.001)))
+            func way(_ d: SIMD2<Float>) -> Float { atan2f(d.x, d.y) }; let y0 = way(u - before); var dy = (way(d) - y0).truncatingRemainder(dividingBy: 2 * .pi); if dy > .pi { dy -= 2 * .pi }; if dy < -.pi { dy += 2 * .pi }
+            let lead: Float = min(0.14, 1 - go), turn = min(1, max(0, (f - (1 - go - lead)) / max(lead, 0.01))), e = turn * turn * (3 - 2 * turn); p = u + d * t; yaw = y0 + dy * e; walked = t > 0 && t < 1 ? max(0.0001, L * t) : 0
+            let up = hash(n, 7) < (k == .stag || k == .deer ? 0.55 : 0.25); func s(_ a: Float, _ b: Float) -> Float { let x = min(1, max(0, (f - a) / (b - a))); return x * x * (3 - 2 * x) }; head = s(0, 0.06) * (1 - s(1 - go - 0.10, 1 - go)) * (up ? 1 - s(0.25, 0.32) + s(0.55, 0.62) : 1); if hen { head = max(0, sinf(time * 5 + id)) * (hash(floorf(time * 0.8), 3) < 0.6 ? 1 : 0) * (walked > 0 ? 0 : 1) } else { head = head * (0.94 + 0.06 * sinf(time * 1.3 + id)) }
+        }
+        return (p, yaw, walked, head, 0.92 + 0.16 * hash(4, 4))
+    }
+    /// The animals within `reach`, nearest first.
+    func beasts(near q: SIMD3<Float>, _ reach: Float, time: Float) -> [(kind: CityBeast, pos: SIMD3<Float>, id: Int, penned: Bool)] {
+        var out: [(Float, CityBeast, SIMD3<Float>, Int, Bool)] = []; for (hi, h) in world.plan.herds.enumerated() where simd_distance(h.center, SIMD2(q.x, q.z)) < reach + h.radius { for (i, b) in h.beasts.enumerated() { let p = beast(hi, h, i, time).0, v = SIMD3(p.x, world.ground.height(p) + 0.02, p.y), d = simd_distance(v, q); if d < reach { out.append((d, b.0, v, hi * 37 + i, h.penned)) } } }
+        return out.sorted { $0.0 < $1.0 }.map { ($0.1, $0.2, $0.3, $0.4) }
+    }
     /// Livestock and deer: heads down most of the time, now and then a few steps to fresh grass.
     private func herds(_ time: Float, _ seen: (SIMD3<Float>, Float, Float) -> Bool, _ put: (CityTool, simd_float4x4, SIMD3<Float>) -> Void) {
         for (hi, h) in world.plan.herds.enumerated() {
             if !seen(SIMD3(h.center.x, world.ground.height(h.center), h.center.y), h.radius + 0.25, 16) { continue }
             for (i, b) in h.beasts.enumerated() {
-                let still = b.2 > 50, id = Float(hi * 37 + i), k = b.0, hen = k == .hen; func hash(_ n: Float, _ s: Float) -> Float { CityGround.hash(n * 0.371 + id * 1.93, s + id * 0.77) }
-                var p = b.1, yaw = b.2 - (still ? 100 : 0), walked: Float = 0, head: Float = still ? (k == .dog ? 0 : 0.25) : 1
-                if !still {
-                    let T: Float = hen ? 5 : 26 + 14 * hash(1, 5), q = time / T + hash(2, 9), n = floorf(q), f = q - n, roam: Float = (h.penned ? 0.55 : k == .sheep || k == .goat ? 0.9 : 1.5) * (hen ? 0.9 : 1) * cityMetre
-                    func place(_ n: Float) -> SIMD2<Float> { let a = hash(n, 1) * 6.283; return b.1 + SIMD2(cosf(a), sinf(a)) * roam * sqrtf(hash(n, 2)) }
-                    let u = place(n), v = place(n + 1), before = place(n - 1), d = v - u, L = simd_length(d), pace = k.build.pace * cityMetre * 0.6, go = min(0.6, L / pace / T), t = min(1, max(0, (f - (1 - go)) / max(go, 0.001)))
-                    func way(_ d: SIMD2<Float>) -> Float { atan2f(d.x, d.y) }; let y0 = way(u - before); var dy = (way(d) - y0).truncatingRemainder(dividingBy: 2 * .pi); if dy > .pi { dy -= 2 * .pi }; if dy < -.pi { dy += 2 * .pi }
-                    let lead: Float = min(0.14, 1 - go), turn = min(1, max(0, (f - (1 - go - lead)) / max(lead, 0.01))), e = turn * turn * (3 - 2 * turn); p = u + d * t; yaw = y0 + dy * e; walked = t > 0 && t < 1 ? max(0.0001, L * t) : 0
-                    let up = hash(n, 7) < (k == .stag || k == .deer ? 0.55 : 0.25); func s(_ a: Float, _ b: Float) -> Float { let x = min(1, max(0, (f - a) / (b - a))); return x * x * (3 - 2 * x) }; head = s(0, 0.06) * (1 - s(1 - go - 0.10, 1 - go)) * (up ? 1 - s(0.25, 0.32) + s(0.55, 0.62) : 1); if hen { head = max(0, sinf(time * 5 + id)) * (hash(floorf(time * 0.8), 3) < 0.6 ? 1 : 0) * (walked > 0 ? 0 : 1) } else { head = head * (0.94 + 0.06 * sinf(time * 1.3 + id)) }
-                }
-                let y = world.ground.height(p); if !seen(SIMD3(p.x, y + 0.02, p.y), 0.07, hen ? 3 : 11) { continue }; animal(k, at: SIMD3(p.x, y, p.y), yaw: yaw, coat: b.3, graze: head, walked: walked, scale: 0.92 + 0.16 * hash(4, 4), put)
+                let (p, yaw, walked, head, size) = beast(hi, h, i, time), k = b.0, hen = k == .hen
+                let y = world.ground.height(p); if !seen(SIMD3(p.x, y + 0.02, p.y), 0.07, hen ? 3 : 11) { continue }; animal(k, at: SIMD3(p.x, y, p.y), yaw: yaw, coat: b.3, graze: head, walked: walked, scale: size, put)
             }
         }
     }

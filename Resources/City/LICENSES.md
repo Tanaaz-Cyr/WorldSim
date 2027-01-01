@@ -6,6 +6,7 @@
 | `../Portraits/` | Portraits and full figures rendered by WorldSim from Microsoft Rocketbox avatars (reshaped faces, WorldSim's own clothes) | MIT, below |
 | `../Portraits/Photos/` | Photographic pictures of the same people, generated with Z-Image Turbo (Tongyi-MAI) | Model under Apache 2.0 |
 | `Surfaces/` | Poly Haven scanned materials (resized and packed) | CC0 1.0 |
+| `Sounds/` | USC Cinema sound effects collections (Red Library and SSE Library) on the Internet Archive, cut, levelled and looped; the file behind every sound is named in `Sounds/index.json` | CC0 1.0 |
 | `Leaves/` | ambientCG leaf scans (composed into foliage cards) | CC0 1.0 |
 
 `City.metal` and the combat motions (`People/*.wsa`, made by `scripts/assets/build_soldiers.py` from the

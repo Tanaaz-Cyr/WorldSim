@@ -203,7 +203,7 @@ float boxCov(float2 q, float2 a, float2 b, float2 px) {
 }
 Surf facadeSurf(VOut in, float3 N, float3 V, int style, int wall, constant U& u, constant LayerInfo* li,
                 texture2d_array<float> ta, texture2d_array<float> tn, sampler s) {
-    float2 m = in.uv.xy; float bay = max(in.uv.z, 0.4), fl = max(in.uv.w, 1.5);
+    float2 m = in.uv.xy; float bay = max(in.uv.z, 0.4), fl = max(abs(in.uv.w), 1.5); bool raw = in.uv.w < 0;      // raw: still being built, holes where windows will be
     float seed = in.color.a;
     float3 T = normalize(cross(float3(0, 1, 0), N)), B = float3(0, 1, 0);
     Tex wt = layerTex(wall, m, li, ta, tn, s);
@@ -221,6 +221,7 @@ Surf facadeSurf(VOut in, float3 N, float3 V, int style, int wall, constant U& u,
     float3 r3 = float3(h21(cell + seed * 91.7), h21(cell * 1.7 + seed * 53.1 + 5.0), h21(cell * 2.3 + seed * 17.9 + 9.0));
     float2 lo = float2(-w.hw, w.y0), hi = float2(w.hw, w.y1);
     float open = boxCov(f, lo, hi, px * 0.7);
+    if (raw) { float3 vr = float3(dot(V, T), dot(V, B), max(dot(V, N), 0.06)); float2 qi = f - vr.xy / vr.z * 0.32; float hole = boxCov(qi, lo, hi, px * 0.7); o.alb = mix(o.alb, mix(wallC * 0.55, wallC * 0.10, hole), open); o.ao = mix(1.0, mix(0.6, 0.25, hole), open); return o; }
     float3 trimC = mix(tint, float3(0.62, 0.59, 0.53), 0.75) * mix(0.85, 1.05, grime);
     if (w.trim > 0) {
         float tr = boxCov(f, lo - float2(w.trim, w.trim), hi + float2(w.trim, w.trim * 1.4), px * 0.7);

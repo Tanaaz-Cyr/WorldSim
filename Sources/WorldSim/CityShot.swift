@@ -33,6 +33,8 @@ enum CityShot {
         let layout = CityMapLayout.make(seed: UInt64(d("seed", 77)), sizeClass: Int(d("size", 6)), foundingEra: Int(d("found", 0)),
                                         waterKind: Int(d("water", 0)), waterSide: Int(d("side", 0)), biome: biome, population: pop,
                                         terrainElevation: f("elev", 0.3), terrainRuggedness: f("rug", 0.12), farming: d("farming", 1) > 0, crops: grow, markets: d("market", dev >= 1 ? 1 : 0) > 0, modern: dev >= 10)
+        if let p = o["voices"] { print(CityTongue.shared.sample(UInt64(d("seed", 7)), to: p)); return }
+        CityWorks.pinned = o["pin"].flatMap(Double.init)      // pin=0.4: every building site is that far along
         if o["census"] != nil { for j in CityJobs.summary(layout: layout, era: min(13, Int(dev)), population: pop) { print(j.count, j.name) }; return }
         var snap = CityMapSnapshot.sample(population: pop, development: dev)
         snap.latitude = d("lat", 42)
@@ -88,6 +90,12 @@ enum CityShot {
             for k in 1...20 { let e = event(right ? .rightMouseDragged : .leftMouseDragged, x + m[0] * Double(k) / 20, y + m[1] * Double(k) / 20); right ? v.rightMouseDragged(with: e) : v.mouseDragged(with: e) }
             r.draw(in: view)
         }
+        if let n = o["years"].flatMap(Double.init) {      // years=3: lives on for a while and tells what was built
+            let day = snap.calendarDay; var was = ""; var t = 0.0, slow = 0.0; while t < n * 365 { snap.calendarDay = day + Int(t); r.update(layout: layout, snapshot: snap); let a = CACurrentMediaTime(); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001)); r.forget(); r.draw(in: view); slow = max(slow, CACurrentMediaTime() - a); let w = r.progress; if w != was { print(Int(t), w); was = w }; t += 20 }
+            print("slowest", slow); return
+        }
+        if o["engine"] != nil { r.tryEngine(); return }
+        if let p = o["sound"] { print(r.record(Double(o["secs"] ?? "20") ?? 20, to: p)); return }      // sound=x.wav secs=20: what is heard there, without playing it
         if o["click"] != nil { MainActor.assumeIsolated { clicks(r, view, layout, &snap, device, o) } }
         guard let tex = view.currentDrawable?.texture else { print("no drawable"); return }
         r.draw(in: view)

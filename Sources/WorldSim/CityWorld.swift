@@ -127,6 +127,7 @@ final class CityWorld {
         let bucketNow = CitySceneBuilder.bucket(for: Int(floor(dev)))
         let airport = !l.airportBlocks.isEmpty && l.airportBlocks.allSatisfy { $0 < l.blocks.count && CityMapLayout.styleEra(for: l.blocks[$0], development: dev, foundingEra: l.foundingEra) >= 10 }
         if let si = l.stationBlock, l.blocks.indices.contains(si), CityMapLayout.styleEra(for: l.blocks[si], development: dev, foundingEra: l.foundingEra) >= 9 { buildRailway(l.blocks[si], modern: bucketNow >= 4) }
+        book.look(input.growDay); hall = nextHall()
         for (i, b) in l.blocks.enumerated() {
             let se = CityMapLayout.styleEra(for: b, development: dev, foundingEra: l.foundingEra)
             let grow = input.previousDevelopment.map { CitySceneBuilder.bucket(for: CityMapLayout.styleEra(for: b, development: $0, foundingEra: l.foundingEra)) != CitySceneBuilder.bucket(for: se) } ?? false
@@ -151,7 +152,7 @@ final class CityWorld {
         }
         for (c, half, yaw) in harbour?.plots ?? [] { add(Plot(c: c, h: half, cs: cosf(yaw), sn: sinf(yaw)), paved: false) }
         worksites()
-        housing()
+        housing(); book.keep(Set(works.map(\.job.key)), standing); book.open()
         streetFurniture(streetLevel: streetLevel, paved: paved, rng: &rng)
 
         waterfront(rng: &rng)
@@ -189,6 +190,12 @@ final class CityWorld {
             let a = w(i), b = w(j), o = UInt32(terrain.count); for q in [a, b] { var v = terrain[Int(q)]; v.pos.x *= 6; v.pos.z *= 6; terrain.append(v) }; terrainIndex += [a, b, o, b, o + 1, o] } }
     }
 
+    private var standing: Set<UInt64> = []
+    /// The one great building a town has in hand: a temple, a hall or a landmark.
+    private func nextHall() -> UInt64? {
+        let l = input.layout; guard input.population >= 120 else { return nil }; let keys = l.blocks.enumerated().filter { [.civic, .temple, .landmark].contains($0.element.kind) && !inWater(SIMD2($0.element.x, $0.element.z), margin: 0) }.map { ($0.offset, hash($0.offset, 7, 1)) }
+        if let k = keys.first(where: { book.job($0.1) != nil }) { return k.1 }; guard book.wantsHall(input.growDay), !keys.isEmpty else { return nil }; return keys[(book.version + Int(l.seed % 97)) % keys.count].1
+    }
     private func arch(era: Int, _ seed: UInt64) -> CityArchitect {
         var a = CityArchitect(); a.trad = .of(input.layout.biome); a.era = era; a.rng = SplitMix64(seed: seed); return a
     }
@@ -218,6 +225,20 @@ final class CityWorld {
     /// Whether a point is in a building or a working yard, where nobody walks through.
     func solid(_ q: SIMD2<Float>) -> Bool { for i in plotGrid[cell(q)] ?? [] where tops[i] != nil || yards.contains(i) { let o = plots[i], (ax, az) = axes(o), v = q - o.c; if abs(simd_dot(v, ax)) < o.h.x + 0.004, abs(simd_dot(v, az)) < o.h.y + 0.004 { return true } }; return false }
     private var yards: Set<Int> = []
+    /// What is being built at the moment.
+    private(set) var works: [CityWorks.Site] = []
+    private lazy var book = CityWorks.book(input.layout.seed)
+    private var hall: UInt64?
+    /// Fences off a building that is going up on `p`, where houses or halls would have been finished.
+    private func raise(_ job: CityWorks.Job, _ a: CityArchitect, on p: Plot, yaw: Float, kind: CityWorks.Kind, what: String) {
+        let era = min(13, max(input.layout.foundingEra, Int(input.development)))      // old styles, but the tools of the day
+        var X: Float = 1, Z: Float = 1, top: Float = 0; for v in a.f.out where v.pos.y > 0.5 * cityMetre { X = max(X, abs(v.pos.x) / cityMetre); Z = max(Z, abs(v.pos.z) / cityMetre); top = max(top, v.pos.y) }
+        let (ax, az) = axes(p), W = p.h.x / cityMetre, D = p.h.y / cityMetre, y = level(p); X = min(X, W); Z = min(Z, D); let big = max(W, D) > 15
+        /// Free ground beyond the walls, up to the road or the next house.
+        func clear(_ dir: SIMD2<Float>, _ from: Float, _ most: Float) -> Float { var g: Float = 0.3; while g < most { let q = p.c + dir * (from + g + 0.25) * cityMetre; if roadDistance(q) < 0.004 || (from + g > (simd_dot(dir, az) > 0.5 ? D : W) + 0.1 && insidePlot(q, margin: 0)) || inWater(q, margin: 0) { break }; g += 0.25 }; return g }
+        let front = clear(az, Z, kind == .pyramid ? 18 : big ? 9 : 5.5), side = min(clear(ax, X, 3), clear(-ax, X, 3)); let s = CityWorks.Site(id: works.count, job: job, mesh: a.f.out, pos: p.c, y: y, yaw: yaw, w: X * 2, d: Z * 2, era: era, kind: kind, front: front, side: side, what: what, ground: ground); works.append(s)
+        if let i = plotGrid[cell(p.c)]?.last(where: { plots[$0].c == p.c }) { yards.insert(i) }; if kind != .stones { add(Plot(c: p.c, h: SIMD2(X, Z) * cityMetre, cs: p.cs, sn: p.sn), paved: false); tops[plots.count - 1] = y + top }; let deep = min(front, 6) * 0.5 * cityMetre, c = p.c + az * (Z * cityMetre + deep); add(Plot(c: c, h: SIMD2(X * cityMetre, deep), cs: p.cs, sn: p.sn), paved: false); yards.insert(plots.count - 1)
+    }
     /// Lowest ground under a plot, so walls always reach the soil.
     private func level(_ p: Plot) -> Float {
         let (ax, az) = axes(p); var h = ground.height(p.c)
@@ -242,7 +263,7 @@ final class CityWorld {
     }
 
     /// The kinds of home, and how many people live in one.
-    private enum Home { case hut, roundHut, farmhouse, medieval, villa, townhouse, factory, apartment, tower }
+    private enum Home: Int { case hut, roundHut, farmhouse, medieval, villa, townhouse, factory, apartment, tower }
     /// Homes built so far, and the people they hold.
     private(set) var homes = 0, beds = 0
     /// Household sizes: up to ten people under the roof of a hut or small farmhouse; in towns by floor space, from nine square metres a head
@@ -272,10 +293,10 @@ final class CityWorld {
         default: if small { return w > 8 && a.chance(0.7) ? (.villa, false, n) : (.townhouse, shop, n) }; return n >= 10 && w > 17 ? (.tower, false, n) : (.apartment, shop, min(n, 9))
         }
     }
-    private func building(_ a: inout CityArchitect, w: Float, d: Float, floors n: Int, bucket b: Int, center c: Float) {
+    @discardableResult private func building(_ a: inout CityArchitect, w: Float, d: Float, floors n: Int, bucket b: Int, center c: Float, site: Bool = false) -> Home {
         let q = choose(&a, w: w, d: d, floors: n, bucket: b, center: c), live = Self.people(q.home, w: w, d: d, floors: q.floors, shop: q.shop, bucket: b); if live > 0 { homes += 1; beds += live }
         switch q.home {
-        case .hut: a.stoneAgeHome(w, d, fine: input.population < 1500 && homes <= 45)
+        case .hut: a.stoneAgeHome(w, d, fine: site || input.population < 1500 && homes <= 45, yard: !site)
         case .roundHut: a.roundHut(min(w, d) * 0.36)
         case .farmhouse: a.farmhouse(w, min(d, 8), floors: q.floors)
         case .medieval: a.medieval(w, d, floors: q.floors, shop: q.shop)
@@ -285,12 +306,19 @@ final class CityWorld {
         case .apartment: a.apartment(w, d, floors: q.floors, shop: q.shop)
         case .tower: a.tower(w, d, floors: q.floors)
         }
+        return q.home
     }
 
     private func parcel(_ b: CityBlock, se: Int, grow: Bool, index: Int, rng: inout SplitMix64) {
         let bk = CitySceneBuilder.bucket(for: se), W = b.halfW * 80, D = b.halfD * 80, P = plot(b.x, b.z, b.halfW, b.halfD, b.yaw), p = SIMD2(b.x, b.z), c = max(0, 1 - simd_length(p) / input.layout.radius)
         let h0 = hash(index, 7, 1), roll = Float(h0 % 1000) / 1000, big = input.population >= 3000
-        func one(_ body: (inout CityArchitect) -> Void) { var a = arch(era: se, h0); a.f.place(x: b.x, y: level(P), z: b.z, yaw: b.yaw, growing: grow); body(&a); commit(a, at: p, grow: grow) }
+        func one(_ body: (inout CityArchitect) -> Void) {
+            if h0 == hall {
+                var a = arch(era: se, h0); a.f.place(x: 0, y: 0, z: 0, yaw: 0); body(&a); let old = b.kind != .civic && (se <= 1 || se <= 3 && b.kind == .temple || bk == 0), dry = a.trad == .arid || a.trad == .tropical, kind: CityWorks.Kind = old && se <= 1 ? .stones : old && dry ? .pyramid : b.kind == .civic && se == 0 ? .hut : bk >= 4 && big && b.kind == .landmark ? .frame : .house
+                let what = kind == .stones ? "the stone circle" : b.kind == .civic ? "the town hall" : b.kind == .landmark ? (kind == .pyramid ? "the great pyramid" : bk == 1 ? "the keep" : bk >= 4 && big ? "the tower" : bk >= 3 ? "the clock tower" : "the great hall") : old ? "the temple" : a.trad == .arid || a.trad == .savanna ? "the mosque" : a.trad == .tropical ? "the pagoda" : "the church"
+                let job = book.job(h0) ?? book.begin(h0, day: input.growDay, length: kind == .hut ? 60 : se < 9 ? 1500 : 800, hall: true); raise(job, a, on: P, yaw: b.yaw, kind: kind, what: what); return
+            }
+            var a = arch(era: se, h0); a.f.place(x: b.x, y: level(P), z: b.z, yaw: b.yaw, growing: grow); body(&a); commit(a, at: p, grow: grow) }
         func local(_ x: Float, _ z: Float) -> SIMD2<Float> { SIMD2(b.x + (x * P.cs + z * P.sn) * cityMetre, b.z + (-x * P.sn + z * P.cs) * cityMetre) }
         if [.civic, .temple, .landmark].contains(b.kind) { plan.halls.append((local(0, D * 0.5 + 0.8), b.yaw)) }; if b.kind == .park { plan.parks.append((p, min(b.halfW, b.halfD), b.yaw)) }
         func spot(_ x: Float, _ z: Float, _ y: Float, _ k: Int) { spots.append(Spot(pos: local(x, z), yaw: b.yaw + y, kind: k)) }
@@ -338,7 +366,7 @@ final class CityWorld {
         }
     }
 
-    private struct Lot { var plot: Plot, yaw: Float, w: Float, d: Float, floors: Int, bucket: Int, era: Int, center: Float, key: UInt64, grow: Bool }
+    private struct Lot { var plot: Plot, yaw: Float, w: Float, d: Float, floors: Int, bucket: Int, era: Int, center: Float, key: UInt64, grow: Bool, front = false }
     /// Homes until everyone who lives here has a bed: street fronts first, then the yards and lanes behind them, from the centre outwards.
     /// Where the land runs out, storeys are added. The order never changes, so a growing town adds houses at its edge.
     private func housing() {
@@ -346,7 +374,9 @@ final class CityWorld {
         let need = Int(pop.rounded(.up)); struct Slot { var s: Int, side: Float, row: Int, pass: Int, k: Int, mid: Float, w: Float, d: Float, gap: Float, score: Float, bucket: Int, era: Int, grow: Bool, key: UInt64, set: Float }
         var lots: [Lot] = [], held = beds
         func natural(_ q: Lot, _ n: Int) -> Int { var a = arch(era: q.era, q.key); _ = a.r(); let h = choose(&a, w: q.w, d: q.d, floors: n, bucket: q.bucket, center: q.center); return Self.people(h.home, w: q.w, d: q.d, floors: h.floors, shop: h.shop, bucket: q.bucket) }
-        for pass in 0..<4 where held < need {
+        // The next homes in the row are going up already, beyond what today's people need; in a town some old ones are pulled down and built anew.
+        let want = CityWorks.want(pop), fresh = pop < 3000 ? want : want / 2, most0 = 2 + need / 120; var sites: Set<UInt64> = [], spare = book.keys, extras = 0
+        for pass in 0..<4 where held < need || (pass == 0 || !spare.isEmpty || sites.count < fresh) {
             var slots: [Slot] = []
             for (si, s) in l.streets.enumerated() where s.length > 0.2 { let h = s.width * roadScale * 0.5; for side in [Float(1), -1] { for row in 0..<(big ? 2 : 4) {
                 var t: Float = 0.05 + 0.11 * Float(pass), k = 0
@@ -367,7 +397,7 @@ final class CityWorld {
                     slots.append(Slot(s: si, side: side, row: row, pass: pass, k: k, mid: t + w * 0.5 * cityMetre, w: w, d: d, gap: gap, score: simd_length(q0) + Float(row) * (big ? 0.55 : 0.16) + r.nextFloat() * (village ? 0.45 : 0.25), bucket: b, era: se, grow: grow, key: key, set: set)); t += (w + gap) * cityMetre
                 } } } }
             slots.sort { $0.score < $1.score }
-            for q in slots { if held >= need { break }; let s = l.streets[q.s]
+            for q in slots { spare.remove(q.key); if held >= need { guard sites.count < fresh || book.done(q.key) || book.job(q.key) != nil else { if sites.count >= fresh, spare.isEmpty { break }; continue } }; let s = l.streets[q.s], full = held >= need
                 for shrink in [Float(1), 0.72, 0.5] {
                     let w = max(5.5, q.w * (shrink == 1 ? 1 : shrink + 0.1)), d = max(6.5, q.d * shrink), (p, tan) = s.sample(q.mid / s.length), n = SIMD2(-tan.y, tan.x) * q.side, at = p + n * (q.set + d * 0.5 * cityMetre)
                     if simd_length(at) > l.radius * 1.04 || inWater(at, margin: 0.22) || l.waterKind > 0 && simd_dot(at, ground.outward) > l.shoreDistance - 0.10 { break }
@@ -375,8 +405,8 @@ final class CityWorld {
                     // Yards keep a way through between neighbours.
                     if !free(big && q.row == 0 ? P : plot(at.x, at.y, P.h.x + 0.018, P.h.y + 0.018, yaw)) { continue }
                     var ok = true; for (u, v) in [(Float(-1), Float(1)), (0, 1), (1, 1), (-1, -1), (0, -1), (1, -1), (1, 0), (-1, 0)] where roadDistance(at + ax * P.h.x * u + az * P.h.y * v) < sidewalk * 0.72 { ok = false; break }; if !ok { continue }
-                    add(P); let c = max(0, 1 - simd_length(at) / l.radius); var a = arch(era: q.era, q.key); let lot = Lot(plot: P, yaw: yaw, w: w, d: d, floors: floors(at, bucket: q.bucket, roll: a.r()), bucket: q.bucket, era: q.era, center: c, key: q.key, grow: q.grow)
-                    lots.append(lot); held += natural(lot, lot.floors); break
+                    add(P); let c = max(0, 1 - simd_length(at) / l.radius); var a = arch(era: q.era, q.key); let lot = Lot(plot: P, yaw: yaw, w: w, d: d, floors: floors(at, bucket: q.bucket, roll: a.r()), bucket: q.bucket, era: q.era, center: c, key: q.key, grow: q.grow, front: q.row == 0)
+                    lots.append(lot); if book.job(q.key) != nil || full && (!book.done(q.key) || extras >= most0 && sites.count < fresh) { sites.insert(q.key) } else if full { extras += 1 } else { held += natural(lot, lot.floors) }; break
                 }
             }
         }
@@ -385,7 +415,14 @@ final class CityWorld {
             let most = [3, 5, 7, 10, 34, 42]; func raised(_ q: Lot, _ f: Float) -> Int { max(q.floors, min(most[q.bucket], Int(Float(q.floors) * (1 + (f - 1) * (0.55 + 0.6 * q.center)) + 0.5))) }
             var lo: Float = 1, hi: Float = 16; for _ in 0..<9 { let m = (lo + hi) / 2, sum = beds + lots.reduce(0) { $0 + natural($1, raised($1, m)) }; if sum < need { lo = m } else { hi = m } }; for i in lots.indices { lots[i].floors = raised(lots[i], hi) }
         }
+        if sites.count < want, pop >= 400 { for q in lots.filter({ !sites.contains($0.key) && !book.done($0.key) && $0.front && $0.center < 0.9 }).sorted(by: { $0.key &* 0x9E37_79B9_7F4A_7C15 < $1.key &* 0x9E37_79B9_7F4A_7C15 }).prefix(want - sites.count) { sites.insert(q.key) } }
+        standing = Set(lots.map(\.key))
         for (i, q) in lots.enumerated() {
+            if sites.contains(q.key) {      // not a house yet
+                var a = arch(era: q.era, q.key); a.f.place(x: 0, y: 0, z: 0, yaw: 0); _ = a.r(); let was = (homes, beds), h = building(&a, w: q.w, d: q.d, floors: q.floors, bucket: q.bucket, center: q.center, site: true); (homes, beds) = was
+                let tall = h == .tower || (h == .apartment && q.era >= 9 && q.floors > 3), kind: CityWorks.Kind = h == .hut || h == .roundHut ? .hut : tall ? .frame : .house, name = ["a hut", "a roundhouse", "a farmhouse", "a town house", "a house", "a house", "a factory", "a block of flats", "a tower"][h.rawValue]
+                let job = book.job(q.key) ?? book.begin(q.key, day: input.growDay, length: kind == .hut ? 24 : kind == .frame ? 420 + Double(q.floors) * 14 : 130 + Double(q.key % 90), hall: false); raise(job, a, on: q.plot, yaw: q.yaw, kind: kind, what: name); continue
+            }
             var a = arch(era: q.era, q.key); a.f.place(x: q.plot.c.x, y: level(q.plot), z: q.plot.c.y, yaw: q.yaw, growing: q.grow); _ = a.r(); a.plain = i > 500
             building(&a, w: q.w, d: q.d, floors: q.floors, bucket: q.bucket, center: q.center); commit(a, at: q.plot.c, grow: q.grow); plan.doors.append((door(q.plot), q.yaw))
             if village, i % 3 == 0 { let (ax, az) = axes(q.plot), p = q.plot.c + az * (q.plot.h.y + 0.035) + ax * 0.03; if !insidePlot(p) { spots.append(Spot(pos: p, yaw: q.yaw, kind: 0)) } }

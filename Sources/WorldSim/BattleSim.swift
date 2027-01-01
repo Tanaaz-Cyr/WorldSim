@@ -334,7 +334,7 @@ final class BattleSim {
                 if ranged, !(near && t.body == .foot) { fighters[i] = f; loose(i, t); f = fighters[i]; if t.shot == .burst || t.shot == .flak { f.burst = t.shot == .flak ? 1 : 2; f.burstT = 0.10 } }
                 else if f.target >= 0, near || t.body != .foot {
                     let odds = t.accuracy * powf(max(strength[f.side], 0.05), 0.22); if t.body == .rider { f.pass = r(1.0, 1.9) }; f.reload = ranged ? 1.4 : cyc
-                    let j = f.target; fighters[i] = f; if r() < odds { hurt(j, ranged ? 40 : t.damage * r(0.75, 1.3), from: f.pos, blow: true) }; return
+                    let j = f.target; fighters[i] = f; let hit = r() < odds, iron = t.grip != .throwing && setup.sides[f.side].era > 0; sound(hit && Float.random(in: 0...1) < 0.5 ? "stab" : iron && ranged == false ? "sword" : "swordwood", at(f.pos, 1.3), 0.62, 6); if Float.random(in: 0...1) < 0.16 { sound("grunt", at(f.pos, 1.6), 0.35, 4) }; if hit { hurt(j, ranged ? 40 : t.damage * r(0.75, 1.3), from: f.pos, blow: true) }; return
                 }
             }
             if f.attack >= 1 { f.attack = -1 }
@@ -346,6 +346,7 @@ final class BattleSim {
     /// Takes a fighter off the field; the fallen stay behind.
     private func drop(_ i: Int, fallen: Bool, from: SIMD2<Float>? = nil) {
         let f = fighters[i], t = armies[f.side][f.troop]; fighters[i].alive = false; free.append(i); if !fallen { return }
+        let spot = at(f.pos, 1), luck = Float.random(in: 0...1); switch t.body { case .foot: sound("bodyfall", spot, 0.38, 5); if luck < 0.34 { sound(luck < 0.17 ? "scream" : "grunt", spot, 0.42, 9) }; case .rider: sound("neigh", spot, 0.55, 15); sound("bodyfall", spot, 0.5, 6, rate: 0.8); case .chariot: sound("neigh", spot, 0.55, 15); sound("crash", spot, 0.5, 15); default: sound("crash", spot, 0.6, 22) }
         func body(_ p: SIMD2<Float>, horse: Bool = false, _ y: Float = 0) { let front = from.map { simd_dot($0 - f.pos, dirOf(f.yaw)) < 0 } ?? false; corpses.append(BattleCorpse(side: f.side, troop: f.troop, look: f.look, horse: horse, clip: horse ? .Die : front ? .DieFront : .DieBack, pos: p, yaw: f.yaw + r(-0.3, 0.3), y: y, seed: f.seed)) }
         count[f.side].fallen += t.body == .foot || t.body == .rider ? 1 : t.body == .chariot ? 2 : max(2, t.crew)
         let left = SIMD2(cosf(f.yaw), -sinf(f.yaw)), ahead = dirOf(f.yaw)
@@ -379,15 +380,17 @@ final class BattleSim {
             shots.append(BattleShot(kind: k, mesh: m, side: f.side, pos: from, vel: vel, gravity: 9.8, life: T, damage: t.damage, splash: t.splash, accuracy: t.accuracy * edge, trail: false))
         }
         switch t.shot {
-        case .arrow: lob(.arrow, .arrow, 44, miss: 1.0 + far * 0.022, high: t.grip == .gun ? 0 : far * 0.006)
-        case .javelin: lob(.javelin, .bolt, 24, miss: 0.8)
-        case .stone where t.body == .foot: lob(.arrow, .ball, 34, miss: 1.2)
-        case .stone: lob(.stone, .stone, 38, miss: 3.0, high: 1.2); fighters[i].kick = 1
-        case .bolt: lob(.stone, .bolt, 75, miss: 1.6)
-        case .ball: lob(.ball, .ball, 130, miss: 2.2); smokeOut(from, ahead, 1.7 * t.smoky); flash(from, 1.8)
-        case .shell: lob(.shell, .shell, t.range > 200 ? 95 : 170, miss: t.range > 200 ? 6 : 1.6, high: t.range > 200 ? 0.9 : 0); smokeOut(from, ahead, t.body == .vehicle ? 1.0 : 1.3 * max(0.6, t.smoky)); flash(from, t.body == .vehicle ? 2.2 : 2.0); dust(f.pos + ahead * 2, 1.6)
-        case .rocket: for k in 0..<4 { from = local(f.pos, yaw, muzzle + SIMD3((Float(k) - 1.5) * 0.4, 0, 0)); lob(.rocket, .missile, 85, miss: 11, high: 1.2 + Float(k) * 0.3); shots[shots.count - 1].trail = true }; smokeOut(from, -ahead, 2.4); flash(from, 2)
+        case .arrow: sound("bow", from, 0.34, 5); if Float.random(in: 0...1) < 0.3 { sound("arrowby", to + SIMD3(0, 2, 0), 0.24, 6) }; lob(.arrow, .arrow, 44, miss: 1.0 + far * 0.022, high: t.grip == .gun ? 0 : far * 0.006)
+        case .javelin: sound("arrowby", from, 0.30, 5, rate: 0.8); lob(.javelin, .bolt, 24, miss: 0.8)
+        case .stone where t.body == .foot: sound("arrowby", from, 0.28, 5); lob(.arrow, .ball, 34, miss: 1.2)
+        case .stone: sound("catapult", from, 0.7, 20); lob(.stone, .stone, 38, miss: 3.0, high: 1.2); fighters[i].kick = 1
+        case .bolt: sound("catapult", from, 0.5, 15, rate: 1.3); lob(.stone, .bolt, 75, miss: 1.6)
+        case .ball: sound("cannon", from, 0.70, 45); lob(.ball, .ball, 130, miss: 2.2); smokeOut(from, ahead, 1.7 * t.smoky); flash(from, 1.8)
+        case .shell: sound(t.range > 200 ? "howitzer" : "cannon", from, 0.70, 48, rate: t.body == .vehicle ? 1.15 : 1); if t.range > 200 { sound("shellby", to + SIMD3(0, 14, 0), 0.4, 18) }; lob(.shell, .shell, t.range > 200 ? 95 : 170, miss: t.range > 200 ? 6 : 1.6, high: t.range > 200 ? 0.9 : 0); smokeOut(from, ahead, t.body == .vehicle ? 1.0 : 1.3 * max(0.6, t.smoky)); flash(from, t.body == .vehicle ? 2.2 : 2.0); dust(f.pos + ahead * 2, 1.6)
+        case .rocket: sound("rocket", from, 0.8, 40); for k in 0..<4 { from = local(f.pos, yaw, muzzle + SIMD3((Float(k) - 1.5) * 0.4, 0, 0)); lob(.rocket, .missile, 85, miss: 11, high: 1.2 + Float(k) * 0.3); shots[shots.count - 1].trail = true }; smokeOut(from, -ahead, 2.4); flash(from, 2)
         case .bullet, .burst, .beam:
+            let old = t.smoky > 0.3, roll = Float.random(in: 0...1); if t.shot == .beam { sound("laser", from, 0.5, 20) } else if t.shot == .burst { if roll < 0.34 { sound("mg", from, 0.45, 26) } } else { sound(old ? "musket" : era >= 10 && roll < 0.3 ? "auto" : "rifle", from, 0.40, 24) }
+            if t.shot != .beam, Float.random(in: 0...1) < 0.10 { sound(Float.random(in: 0...1) < 0.5 ? "bulletby" : "ricochet", to + SIMD3(0, 0.5, 0), 0.30, 6) }
             let hit = r() < t.accuracy * edge * min(1.5, 0.75 + 12 / max(far, 6)), end = hit ? to : to + SIMD3(r(-2, 2), r(-0.9, 1.3), r(-2, 2)), d = end - from
             if t.shot == .beam { puffs.append(BattlePuff(kind: .streak, pos: (from + end) * 0.5, size: t.body == .vehicle ? 0.20 : 0.07, life: 0.14, color: SIMD4(setup.sides[f.side].color * 3 + SIMD3(0.4, 0.9, 1.6), 1), axis: d)); flash(from, t.body == .vehicle ? 1.3 : 0.35); if t.splash > 0 { blast(end, 2.6); splashDamage(SIMD2(end.x, end.z), t.splash, t.damage, side: f.side) } }
             else { if era >= 9 || r() < 0.3 { let L = min(9, simd_length(d)); puffs.append(BattlePuff(kind: .streak, pos: from + simd_normalize(d) * r(4, max(5, far * 0.7)), vel: simd_normalize(d) * 260, size: 0.035, life: min(0.12, far / 260), color: SIMD4(2.6, 1.7, 0.7, 0.8), axis: simd_normalize(d) * L)) }
@@ -402,9 +405,9 @@ final class BattleSim {
         let f = fighters[i]; var best = t.range, pick = -1; for (k, p) in planes.enumerated() where p.side != f.side && !p.falling { let d = simd_distance(p.pos, from); if d < best { best = d; pick = k } }; guard pick >= 0 else { return }
         let p = planes[pick], lead = p.pos + p.dir * p.speed * (best / 260), d = lead - from; fighters[i].yaw = turn(f.yaw, facing(SIMD2(d.x, d.z)), 0.5)
         switch t.shot {
-        case .sam: shots.append(BattleShot(kind: .sam, mesh: .missile, side: f.side, pos: from, vel: simd_normalize(SIMD3(d.x, abs(d.y) + 40, d.z)) * 70, gravity: 0, life: 7, damage: t.damage, splash: 0, accuracy: t.accuracy, plane: pick, trail: true)); smokeOut(from, -dirOf(f.yaw), 1.8); flash(from, 1.5)
-        case .laser: puffs.append(BattlePuff(kind: .streak, pos: (from + p.pos) * 0.5, size: 0.22, life: 0.35, color: SIMD4(5, 0.9, 0.5, 1), axis: p.pos - from)); spark(p.pos, 6); strike(pick, t.damage)
-        default: flash(from, 1.0); puffs.append(BattlePuff(kind: .streak, pos: from + simd_normalize(d) * 20, vel: simd_normalize(d) * 260, size: 0.05, life: 0.3, color: SIMD4(3, 1.8, 0.7, 1), axis: simd_normalize(d) * 9)); let q = lead + SIMD3(r(-1, 1), r(-1, 1), r(-1, 1)) * 9; puffs.append(BattlePuff(kind: .smoke, pos: q, vel: SIMD3(wind.x, 0, wind.y), size: 2.2, grow: 1.2, life: 3.2, color: SIMD4(0.035, 0.035, 0.038, 0.85), rot: r(0, 6), seed: r())); flash(q, 1.4); if r() < t.accuracy { strike(pick, t.damage) }
+        case .sam: sound("rocket", from, 0.7, 40); shots.append(BattleShot(kind: .sam, mesh: .missile, side: f.side, pos: from, vel: simd_normalize(SIMD3(d.x, abs(d.y) + 40, d.z)) * 70, gravity: 0, life: 7, damage: t.damage, splash: 0, accuracy: t.accuracy, plane: pick, trail: true)); smokeOut(from, -dirOf(f.yaw), 1.8); flash(from, 1.5)
+        case .laser: sound("laser", from, 0.6, 30); puffs.append(BattlePuff(kind: .streak, pos: (from + p.pos) * 0.5, size: 0.22, life: 0.35, color: SIMD4(5, 0.9, 0.5, 1), axis: p.pos - from)); spark(p.pos, 6); strike(pick, t.damage)
+        default: sound("cannon", from, 0.55, 40, rate: 1.45); sound("blastfar", p.pos, 0.35, 45, rate: 1.4); flash(from, 1.0); puffs.append(BattlePuff(kind: .streak, pos: from + simd_normalize(d) * 20, vel: simd_normalize(d) * 260, size: 0.05, life: 0.3, color: SIMD4(3, 1.8, 0.7, 1), axis: simd_normalize(d) * 9)); let q = lead + SIMD3(r(-1, 1), r(-1, 1), r(-1, 1)) * 9; puffs.append(BattlePuff(kind: .smoke, pos: q, vel: SIMD3(wind.x, 0, wind.y), size: 2.2, grow: 1.2, life: 3.2, color: SIMD4(0.035, 0.035, 0.038, 0.85), rot: r(0, 6), seed: r())); flash(q, 1.4); if r() < t.accuracy { strike(pick, t.damage) }
         }
     }
     private func splashDamage(_ p: SIMD2<Float>, _ rad: Float, _ dmg: Float, side: Int) {
@@ -431,9 +434,10 @@ final class BattleSim {
         if sea { splash(SIMD3(p.x, 0, p.y), s.kind == .arrow ? 0.4 : 2); return }
         switch s.kind {
         case .arrow, .javelin:
+            if Float.random(in: 0...1) < 0.5 { sound("arrowhit", SIMD3(p.x, floor + 0.3, p.y), 0.26, 4) }
             var best: Float = 1.1, pick = -1; around(p, 2.6) { j in let g = fighters[j]; if g.side != s.side { let d = simd_distance(g.pos, p) - (armies[g.side][g.troop].size - 0.42); if d < best { best = d; pick = j } } }
             if pick >= 0, r() < s.accuracy { hurt(pick, s.damage * r(0.8, 1.25), from: p - SIMD2(s.vel.x, s.vel.z) * 0.1) } else if s.mesh != .ball { stuck.append((SIMD3(p.x, floor + 0.12, p.y), simd_normalize(s.vel))); if stuck.count > 420 { stuck.removeFirst(60) } }
-        case .stone, .ball: splashDamage(p, s.splash, s.damage, side: s.side); for _ in 0..<5 { dust(p + SIMD2(r(-1, 1), r(-1, 1)), 1.5) }; scorch(p, s.kind == .stone ? 1.3 : 0.9); spray(SIMD3(p.x, floor, p.y), 6)
+        case .stone, .ball: sound("rubble", SIMD3(p.x, floor, p.y), 0.55, 14, rate: 0.85); splashDamage(p, s.splash, s.damage, side: s.side); for _ in 0..<5 { dust(p + SIMD2(r(-1, 1), r(-1, 1)), 1.5) }; scorch(p, s.kind == .stone ? 1.3 : 0.9); spray(SIMD3(p.x, floor, p.y), 6)
         default: splashDamage(p, s.splash, s.damage, side: s.side); blast(SIMD3(p.x, floor, p.y), max(2.4, s.splash)); scorch(p, s.splash * 0.75)
         }
     }
@@ -450,17 +454,20 @@ final class BattleSim {
     private func spark(_ p: SIMD3<Float>, _ n: Int) { for _ in 0..<n { let v = SIMD3(r(-1, 1), r(0, 1.3), r(-1, 1)) * r(4, 11); add(BattlePuff(kind: .spark, pos: p, vel: v, size: 0.05, life: r(0.2, 0.6), color: SIMD4(6, 3, 1, 1), axis: v * 0.05)) } }
     private func spray(_ p: SIMD3<Float>, _ n: Int) { let c = snow > 0.5 ? SIMD3<Float>(0.6, 0.64, 0.7) : dustColor * 0.45; for _ in 0..<n { add(BattlePuff(kind: .dust, pos: p + SIMD3(0, 0.3, 0), vel: SIMD3(r(-3, 3), r(4, 9), r(-3, 3)), size: 0.5, grow: 0.9, life: r(0.8, 1.6), color: SIMD4(c, 0.8), rot: r(0, 6), seed: r())) } }
     private func scorch(_ p: SIMD2<Float>, _ s: Float) { let n = puffs.lazy.filter { $0.kind == .scorch }.count; if n > 160, let k = puffs.firstIndex(where: { $0.kind == .scorch }) { puffs.remove(at: k) }; puffs.append(BattlePuff(kind: .scorch, pos: at(p, 0.05), size: s, life: 150, color: SIMD4(0.05, 0.04, 0.032, 0.85), rot: r(0, 6), seed: r())) }
-    private func burst(_ p: SIMD3<Float>, _ s: Float) { flash(p, s * 1.6); for _ in 0..<4 { add(BattlePuff(kind: .fire, pos: p + SIMD3(r(-1, 1), r(-1, 1), r(-1, 1)) * s * 0.3, vel: SIMD3(r(-2, 2), r(-1, 2), r(-2, 2)), size: s * 0.6, grow: s, life: r(0.3, 0.6), color: SIMD4(6, 2.6, 0.7, 1), rot: r(0, 6), seed: r())) }; for _ in 0..<4 { add(BattlePuff(kind: .smoke, pos: p, vel: SIMD3(r(-2, 2) + wind.x, r(-0.5, 1.5), r(-2, 2) + wind.y), size: s * 0.7, grow: s * 0.6, life: r(2, 4), color: SIMD4(0.07, 0.068, 0.066, 0.75), rot: r(0, 6), seed: r())) } }
+    private func burst(_ p: SIMD3<Float>, _ s: Float) { sound("blastfar", p, 0.7, 50, rate: 1.2); flash(p, s * 1.6); for _ in 0..<4 { add(BattlePuff(kind: .fire, pos: p + SIMD3(r(-1, 1), r(-1, 1), r(-1, 1)) * s * 0.3, vel: SIMD3(r(-2, 2), r(-1, 2), r(-2, 2)), size: s * 0.6, grow: s, life: r(0.3, 0.6), color: SIMD4(6, 2.6, 0.7, 1), rot: r(0, 6), seed: r())) }; for _ in 0..<4 { add(BattlePuff(kind: .smoke, pos: p, vel: SIMD3(r(-2, 2) + wind.x, r(-0.5, 1.5), r(-2, 2) + wind.y), size: s * 0.7, grow: s * 0.6, life: r(2, 4), color: SIMD4(0.07, 0.068, 0.066, 0.75), rot: r(0, 6), seed: r())) } }
     private func blast(_ p: SIMD3<Float>, _ s: Float, ground g: Bool = true) {
-        flash(p + SIMD3(0, s * 0.3, 0), s * 1.7)
+        sound("blast", p, min(0.85, 0.42 + s * 0.08), 18 + s * 7, rate: s > 4.5 ? 0.9 : 1.08); if g { sound("debris", p, 0.35, 12) }; flash(p + SIMD3(0, s * 0.3, 0), s * 1.7)
         for _ in 0..<6 { add(BattlePuff(kind: .fire, pos: p + SIMD3(r(-1, 1), r(0.2, 1), r(-1, 1)) * s * 0.32, vel: SIMD3(r(-1, 1) * s, r(1, 2.2) * s * 0.8, r(-1, 1) * s), size: s * 0.42, grow: s * 0.9, life: r(0.3, 0.7), color: SIMD4(6, 2.6, 0.7, 1), rot: r(0, 6), seed: r())) }
         for _ in 0..<7 { add(BattlePuff(kind: .smoke, pos: p + SIMD3(r(-1, 1), r(0.3, 1.4), r(-1, 1)) * s * 0.35, vel: SIMD3(r(-1, 1) * s * 0.35 + wind.x * 0.5, r(0.8, 2.4), r(-1, 1) * s * 0.35 + wind.y * 0.5), size: s * 0.55, grow: s * 0.32, life: r(2.5, 6), color: SIMD4(SIMD3(repeating: r(0.05, 0.14)), 0.72), rot: r(0, 6), seed: r())) }
         if g { spray(p, 8) }; spark(p + SIMD3(0, 0.5, 0), 6)
     }
-    private func splash(_ p: SIMD3<Float>, _ s: Float) { for _ in 0..<7 { add(BattlePuff(kind: .foam, pos: p, vel: SIMD3(r(-1, 1) * s * 0.7, r(2.2, 5.0) * s, r(-1, 1) * s * 0.7), size: s * 0.45, grow: s * 0.7, life: r(0.7, 1.5), color: SIMD4(0.80, 0.86, 0.90, 0.75), rot: r(0, 6), seed: r())) } }
+    private func splash(_ p: SIMD3<Float>, _ s: Float) { if s > 1.2 { sound("splash", p, min(0.8, 0.25 * s), 12, rate: 0.75) }; for _ in 0..<7 { add(BattlePuff(kind: .foam, pos: p, vel: SIMD3(r(-1, 1) * s * 0.7, r(2.2, 5.0) * s, r(-1, 1) * s * 0.7), size: s * 0.45, grow: s * 0.7, life: r(0.7, 1.5), color: SIMD4(0.80, 0.86, 0.90, 0.75), rot: r(0, 6), seed: r())) } }
     private func fire(_ p: SIMD3<Float>, _ k: Float, _ dt: Float) {
         if r() < dt * 14 * k { add(BattlePuff(kind: .fire, pos: p + SIMD3(r(-0.8, 0.8), 0.3, r(-0.8, 0.8)) * k, vel: SIMD3(wind.x * 0.3, r(1.2, 2.6), wind.y * 0.3), size: 0.7 * k, grow: 0.3, life: r(0.4, 0.8), color: SIMD4(5, 2.0, 0.5, 1), rot: r(0, 6), seed: r())) }
         if r() < dt * 7 * k { add(BattlePuff(kind: .smoke, pos: p + SIMD3(0, 1.4 * k, 0), vel: SIMD3(wind.x * 0.8 + r(-0.3, 0.3), r(1.6, 2.8), wind.y * 0.8 + r(-0.3, 0.3)), size: 0.9 * k, grow: 0.9, life: r(5, 9), color: SIMD4(0.045, 0.043, 0.042, 0.62), rot: r(0, 6), seed: r())) } }
+    /// What could be heard since someone last listened.
+    var noises: [BattleNoise] = []
+    private func sound(_ s: String, _ p: SIMD3<Float>, _ g: Float, _ near: Float, rate: Float = 1) { if noises.count < 500 { noises.append(BattleNoise(sound: s, at: p, gain: g, near: near, rate: rate)) } }
     /// Fires that burn all the time: camps behind the lines.
     var campfires: [SIMD2<Float>] = []
 
@@ -523,6 +530,7 @@ final class BattleSim {
         let dmg: Float = [0, 5, 7, 24, 85, 130, 90, 260, 150][min(s.level, 8)] * powf(max(strength[s.side], 0.05), 0.22), dir = simd_normalize(end - s.pos)
         if s.level == 8 { let e3 = SIMD3(end.x, height + 1.5, end.y); puffs.append(BattlePuff(kind: .streak, pos: (from + e3) * 0.5, size: 0.35, life: 0.25, color: SIMD4(0.8, 2.6, 5, 1), axis: e3 - from)) }
         shots.append(BattleShot(kind: shore ? .shell : s.level < 3 ? .arrow : s.level == 7 ? .rocket : .ball, mesh: s.level < 3 ? .arrow : s.level == 7 ? .missile : s.level == 3 ? .ball : .shell, side: s.side, pos: from, vel: vel, gravity: 9.8, life: T, damage: shore ? 260 : dmg, splash: shore ? 5 : s.level >= 4 ? 4 : 1.5, accuracy: 1, trail: s.level == 7, sea: !shore))
+        sound(s.level < 3 ? "bow" : s.level == 7 ? "rocket" : s.level == 8 ? "laser" : s.level >= 5 ? "howitzer" : "cannon", from, s.level < 3 ? 0.4 : 0.95, s.level < 3 ? 6 : 65, rate: s.level == 3 ? 1.05 : 0.95)
         if s.level >= 3, s.level != 8 { flash(from, s.level == 3 ? 1.6 : 3.4); smokeOut(from, dir, s.level == 3 ? 1.25 : 2.0) }
     }
 
@@ -578,7 +586,7 @@ final class BattleSim {
         if !gone.isEmpty { let map = Dictionary(uniqueKeysWithValues: planes.indices.filter { !gone.contains($0) }.enumerated().map { ($1, $0) }); for i in shots.indices where shots[i].plane >= 0 { shots[i].plane = map[shots[i].plane] ?? -1 }; for i in planes.indices { planes[i].target = map[planes[i].target] ?? -1 }; planes = planes.indices.filter { map[$0] != nil }.map { planes[$0] } }
         for side in 0..<2 where outcome == nil && setup.sides[side].air > 0 && planesLeft[side] > 0 && planes.filter({ $0.side == side }).count < 5 { planeT[side] -= dt; if planeT[side] <= 0 { planeT[side] = 9; sortie(side, Int(r(0, 5.9))) } }
     }
-    private func tracer(_ p: BattlePlane, _ far: Float) { for sg in [Float(-1), 1] { let l = simd_normalize(simd_cross(SIMD3(0, 1, 0), p.dir)), from = p.pos + l * sg * (p.level <= 1 ? 0.3 : 1.8) + p.dir * 3; add(BattlePuff(kind: .streak, pos: from + p.dir * r(6, 20), vel: p.dir * 320, size: 0.06, life: min(0.3, far / 320), color: p.level >= 5 ? SIMD4(0.6, 2.4, 5, 1) : SIMD4(3.4, 2.0, 0.7, 1), axis: p.dir * 9)); if r() < 0.4 { flash(from, 0.6) } } }
+    private func tracer(_ p: BattlePlane, _ far: Float) { if Float.random(in: 0...1) < 0.16 { sound(p.level >= 5 ? "laser" : "mg", p.pos, 0.6, 35, rate: 1.1) }; for sg in [Float(-1), 1] { let l = simd_normalize(simd_cross(SIMD3(0, 1, 0), p.dir)), from = p.pos + l * sg * (p.level <= 1 ? 0.3 : 1.8) + p.dir * 3; add(BattlePuff(kind: .streak, pos: from + p.dir * r(6, 20), vel: p.dir * 320, size: 0.06, life: min(0.3, far / 320), color: p.level >= 5 ? SIMD4(0.6, 2.4, 5, 1) : SIMD4(3.4, 2.0, 0.7, 1), axis: p.dir * 9)); if r() < 0.4 { flash(from, 0.6) } } }
 
     // MARK: For the camera
 

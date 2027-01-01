@@ -283,6 +283,7 @@ struct CityMapWindowView: View {
                                         CityPersonCard(place: CityPlace(city: c, nation: nation, layout: layout, wars: app.civWarHistory, era: snap.era, wealth: snap.wealthPerCapita), day: app.civilDays, clock: formatLocalClock(snap.localSeconds))
                                             .padding(.horizontal, 10).padding(.top, 34).padding(.bottom, 40)
                                     }
+                                    .overlay(alignment: .bottomTrailing) { SoundControl().padding(10) }
                                     .overlay(alignment: .bottomLeading) {
                                         HStack(spacing: 10) {
                                             legend(ownerColor, "buildings")

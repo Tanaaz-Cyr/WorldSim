@@ -293,7 +293,8 @@ struct CityTreeBuilder {
 // MARK: - Vehicles and street furniture (instanced; colour alpha −2 takes the instance's paint)
 
 enum CityProp: Int, CaseIterable { case sedan, hatch, suv, van, bus, oldCar, cart, lampModern, lampOld, lampTorch, bench, bin, signal, bollard, stall, crate, barrel, planter, stallOld, trawler, yacht, sailOld, canoe, railExpress, railCoach, railSteam, railWagon, jet, basket, firewood,
-    rowboat, workBoat, longship, merchantman, cog, cogSail, carrack, carrackSail, barque, barqueSail, steamer, tug, boxShip, liner, barge }
+    rowboat, workBoat, longship, merchantman, cog, cogSail, carrack, carrackSail, barque, barqueSail, steamer, tug, boxShip, liner, barge,
+    craneTop, craneHook, craneRope, digger }
 
 enum CityPropBuilder {
     static let rubber = rgb(0.018, 0.018, 0.019), chrome = rgb(0.62, 0.62, 0.62), dark = rgb(0.02, 0.021, 0.023)
@@ -301,6 +302,7 @@ enum CityPropBuilder {
     static func make(_ kind: CityProp) -> [CityVertex] {
         var f = CityForge(); f.place(x: 0, y: 0, z: 0, yaw: 0)
         switch kind {
+        case .craneTop, .craneHook, .craneRope, .digger: CityMachines.make(kind, &f)
         case .sedan: car(&f, L: 4.6, W: 1.82, H: 1.45, belt: 0.92, hood: 1.25, trunk: 0.85, rake: 0.75, rear: 0.62, wheel: 0.33)
         case .hatch: car(&f, L: 4.1, W: 1.78, H: 1.50, belt: 0.95, hood: 1.0, trunk: 0.12, rake: 0.72, rear: 0.38, wheel: 0.32)
         case .suv: car(&f, L: 4.7, W: 1.92, H: 1.74, belt: 1.10, hood: 1.15, trunk: 0.10, rake: 0.55, rear: 0.30, wheel: 0.38)

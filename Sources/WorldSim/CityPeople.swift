@@ -35,7 +35,7 @@ final class CityAvatar {
     private(set) var tracks: [SIMD4<Float>] = [], trackStart = 0
     /// Working motions follow the everyday ones from `workStart` on, with where the tool (first) and the load (second) are in every frame.
     private(set) var workStart = Int.max
-    private var held: [SIMD4<Float>] = [], headRest = SIMD3<Float>.zero
+    private var held: [SIMD4<Float>] = [], headRest = SIMD3<Float>.zero, joints: [SIMD3<Float>] = [], struck: [String: [Float]] = [:]
     private let device: MTLDevice, wearLock = NSLock()
     private var wears: [CityWear: CityGarment?] = [:], asked: Set<CityWear> = []
     private var hold: CityUmbrellaHold??, holdAsked = false
@@ -88,12 +88,29 @@ final class CityAvatar {
                 for s in 0..<2 { let i = 12 + bones * 8 + s * 28; held[f * 4 + s * 2] = SIMD4(x(i), x(i + 4), x(i + 8), 1); held[f * 4 + s * 2 + 1] = SIMD4(x(i + 12), x(i + 16), x(i + 20), x(i + 24)) }
             }
         }
-        palette = p; workStart = base; headRest = rest[5]; for var c in w.clips { c.start += base; clips[c.name] = c }
+        palette = p; workStart = base; headRest = rest[5]; joints = rest; for var c in w.clips { c.start += base; clips[c.name] = c }
     }
     /// Where the hands hold something in a working motion, between two frames: slot 0 the tool, slot 1 the load.
     func hold(_ slot: Int, _ a: Int, _ b: Int, _ t: Float) -> simd_float4x4? {
         guard a >= workStart, b >= workStart else { return nil }; let i = (a - workStart) * 4 + slot * 2, j = (b - workStart) * 4 + slot * 2; guard j + 1 < held.count, i + 1 < held.count, simd_length_squared(held[i + 1]) > 0.5, simd_length_squared(held[j + 1]) > 0.5 else { return nil }
         let q = simd_slerp(simd_quatf(vector: held[i + 1]), simd_quatf(vector: held[j + 1]), t), p = held[i] + (held[j] - held[i]) * t; var m = simd_float4x4(q); m.columns.3 = SIMD4(p.x, p.y, p.z, 1); return m
+    }
+    /// The moments of a motion (0…1) that make a sound: a foot coming down, or a tool striking home.
+    func beats(_ name: String) -> [Float] {
+        if let b = struck[name] { return b }; guard let c = clips[name], c.frames > 3, !joints.isEmpty else { return [] }; var out: [Float] = []
+        func lows(_ y: [Float], deep: Float) -> [Int] {      // where the curve comes down to its lowest after having been well up
+            guard let lo = y.min(), let hi = y.max(), hi - lo > deep else { return [] }; let n = y.count, k = hi - lo, top = y.firstIndex(of: hi)!; var hit: [Int] = [], up = true
+            for i in 1...n { let j = (top + i) % n; if y[j] > lo + k * 0.5 { up = true } else if up, y[j] < lo + k * 0.22, y[(j + 1) % n] >= y[j] - k * 0.03 { hit.append(j); up = false } }; return hit
+        }
+        if name.hasPrefix("Walk") || name == "Run" {
+            let r = palette.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+            for side in [Float(-1), 1] { guard let b = joints.indices.filter({ joints[$0].x * side > 0.02 }).min(by: { joints[$0].y < joints[$1].y }) else { continue }
+                out += lows((0..<c.frames).map { simd_dot(r[((c.start + $0) * bones + b) * 3 + 1], SIMD4(joints[b], 1)) }, deep: 0.02).map { Float($0) / Float(c.frames) } }
+        } else if let _ = hold(0, c.start, c.start, 0) {
+            let tip = (0..<c.frames).map { f -> SIMD3<Float> in let m = hold(0, c.start + f, c.start + f, 0) ?? matrix_identity_float4x4, p = m * SIMD4(0, 0.45, 0, 1); return SIMD3(p.x, p.y, p.z) }
+            out = lows(tip.map(\.y), deep: 0.10).map { Float($0) / Float(c.frames) }; if out.isEmpty { out = lows(tip.map { -$0.z }, deep: 0.05).map { Float($0) / Float(c.frames) } }      // a stroke away from the body
+        }
+        struck[name] = out.sorted(); return struck[name]!
     }
     /// The head of a frame of any motion, for what is worn on it.
     func headFrame(_ a: Int, _ b: Int, _ t: Float) -> simd_float4x4? {

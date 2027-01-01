@@ -49,7 +49,7 @@ struct BattleSceneView: NSViewRepresentable {
         let v = CityMTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         v.colorPixelFormat = .bgra8Unorm; v.clearColor = MTLClearColorMake(0.02, 0.04, 0.09, 1); v.preferredFramesPerSecond = 60; v.framebufferOnly = true
         v.wantsLayer = true; v.layer?.cornerRadius = 12; v.layer?.masksToBounds = true
-        if let d = v.device { let r = CitySceneRenderer(device: d, view: v); r.battle = battle; r.update(layout: layout, snapshot: snapshot); v.renderer = r; v.delegate = r }
+        if let d = v.device { let r = CitySceneRenderer(device: d, view: v); r.battle = battle; r.audible = true; r.update(layout: layout, snapshot: snapshot); v.renderer = r; v.delegate = r }
         return v
     }
     func updateNSView(_ v: CityMTKView, context: Context) {
@@ -94,6 +94,7 @@ struct BattleWindowView: View {
                         .overlay(alignment: .topTrailing) {
                             label("DRAG TO PAN · RIGHT-DRAG TO ROTATE · SCROLL TO ZOOM · CLICK A SOLDIER TO FOLLOW · DOUBLE-CLICK TO RESET", Color.white.opacity(0.72)).padding(.horizontal, 8).padding(.vertical, 5).background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.black.opacity(0.42))).padding(10)
                         }
+                        .overlay(alignment: .bottomTrailing) { SoundControl().padding(10) }
                         .overlay(alignment: .bottomLeading) {
                             Button(action: { markers.toggle() }) { HStack(spacing: 5) { Image(systemName: markers ? "circle.circle.fill" : "circle.circle").font(.system(size: 10, weight: .bold)); label("SIDE MARKERS", Color.white.opacity(0.85)) }.foregroundColor(.white.opacity(0.85)).padding(.horizontal, 8).padding(.vertical, 5).background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.black.opacity(0.42))) }.buttonStyle(.plain).padding(10).help("Coloured rings under every unit")
                         }
