@@ -52,7 +52,7 @@ final class CityCrowd {
             // Every workplace is manned first, then the fields; the rest go about their trade on foot, and some take their ease.
             var stallsLeft = max(3, limit * 7 / 100), left = limit * 40 / 100
             for p in w.plan.posts.shuffledStably(seed).enumerated().sorted(by: { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }).map(\.element) where left > 0 { if p.trade == .trader { if stallsLeft == 0 { continue }; stallsLeft -= 1 }; left -= 1; take(.post(p), p.trade) }; for q in w.plan.rows { take(.row(q), q.trade) }
-            fields = layout.farms.map { CityFieldCrew(farm: $0, crop: layout.crops.isEmpty ? "Wheat" : layout.crops[$0.crop % layout.crops.count], era: era) }
+            fields = zip(layout.farms, w.fieldShapes).map { CityFieldCrew(farm: $0, crop: layout.crops.isEmpty ? "Wheat" : layout.crops[$0.crop % layout.crops.count], era: era, shape: $1) }
             crews = layout.farms.map { min(CityFieldCrew.size($0, era: era), max(1, limit * 26 / 100 / max(1, layout.farms.count))) }
             for (i, n) in crews.enumerated() { for j in 0..<n { take(.field(i, j), .farmer, j == 0 ? nil : smith.trip(for: r01() < 0.5 ? .woodcutter : .farmer, home: smith.home(r01), farm: i, speed: pace(), r01)) } }
             var spots = w.spots; for i in stride(from: spots.count - 1, to: 0, by: -1) { spots.swapAt(i, Int(rng.next() % UInt64(i + 1))) }; spots = spots.filter { $0.lift > 0 } + spots.filter { $0.lift <= 0 }     // someone is always waiting for the train
@@ -136,7 +136,7 @@ final class CityCrowd {
             let roll = r(), lane = r(); people[i].roll = roll; people[i].seed = max(people[i].seed, 0.01); people[i].pace = max(0.0275, people[i].child ? 0.030 : people[i].speed)
             var p = people[i], anchor: SIMD2<Float>
             switch p.role {
-            case .post(let q): anchor = q.pos; case .row(let q): anchor = q.a; case .field(let f, _): anchor = smith.gate(ofFarm: fields[f].farm); case .indoors(let q): anchor = q; case .spot(let q): anchor = q.pos; case .play(let c, _, _, _): anchor = c; case .round, .beside: continue
+            case .post(let q): anchor = q.pos; case .row(let q): anchor = q.a; case .field(let f, _): anchor = smith.gate(ofFarm: f); case .indoors(let q): anchor = q; case .spot(let q): anchor = q.pos; case .play(let c, _, _, _): anchor = c; case .round, .beside: continue
             }
             // The nearest of a few front doors from which there is a way there.
             let set = p.home != .zero ? [p.home] : company[i].map { [people[$0].home] } ?? [], doors = set + (0..<10).map { _ in smith.home(r).0 }.sorted { simd_distance($0, anchor) < simd_distance($1, anchor) }

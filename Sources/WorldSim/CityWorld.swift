@@ -571,6 +571,8 @@ final class CityWorld {
 
     // MARK: Fields
 
+    /// The outline of every farm plot, in the order of the layout.
+    private(set) lazy var fieldShapes: [CityFieldShape] = { let l = input.layout, era = min(13, max(l.foundingEra, Int(input.development))); return l.farms.map { CityFieldShape($0, era: era, seasons: input.seasonStrength) } }()
     private var cropFields: [CityCropField] = [], grownDay = -Double.infinity
     /// Ages the crops to a day of the year. Cheap enough to follow the calendar at any speed.
     func grow(day: Double) {
@@ -585,41 +587,65 @@ final class CityWorld {
             let P = plot(f.x, f.z, f.halfW, f.halfD, f.yaw), (ax, az) = axes(P), W = f.halfW * m, D = f.halfD * m, look = CityCropLook.of(l.crops.isEmpty ? "Wheat" : l.crops[f.crop % l.crops.count]); var r = SplitMix64(seed: hash(fi, 77, 3))
             func at(_ x: Float, _ z: Float) -> SIMD2<Float> { P.c + ax * (x * cityMetre) + az * (z * cityMetre) }
             var a = arch(era: 5, hash(fi, 9, 9)); let y0 = ground.height(P.c); a.f.place(x: f.x, y: y0, z: f.z, yaw: f.yaw); func h(_ x: Float, _ z: Float) -> Float { (ground.height(at(x, z)) - y0) * m }
-            let roll = r.nextFloat()
+            let roll = r.nextFloat(), sh = fieldShapes[fi], rough = sh.uneven > 0
+            /// Height of the land at a place in furrow space, and that place on the ground.
+            func hb(_ x: Float, _ z: Float) -> Float { let q = sh.bent(x, z); return h(q.x, q.y) }
+            func on(_ x: Float, _ z: Float, _ up: Float) -> SIMD3<Float> { let q = sh.bent(x, z); return SIMD3(q.x, h(q.x, q.y) + up, q.y) }
             // Soil, following the land, with a trodden edge.
-            let soil = rgb(0.105, 0.070, 0.042), nx = max(2, Int(W * 2 / 3)), nz = max(2, Int(D * 2 / 3))
-            for i in 0..<nx { for j in 0..<nz { let x0 = -W + 2 * W * Float(i) / Float(nx), x1 = -W + 2 * W * Float(i + 1) / Float(nx), z0 = -D + 2 * D * Float(j) / Float(nz), z1 = -D + 2 * D * Float(j + 1) / Float(nz)
-                func p(_ x: Float, _ z: Float) -> SIMD3<Float> { SIMD3(x, h(x, z) + 0.10, z) }; a.f.tri(p(x0, z0), p(x0, z1), p(x1, z0), Mat.soil, soil, hint: SIMD3(0, 1, 0)); a.f.tri(p(x1, z0), p(x0, z1), p(x1, z1), Mat.soil, soil, hint: SIMD3(0, 1, 0)) } }
+            let soil = rgb(0.105, 0.070, 0.042), wide = sh.right - sh.left, nx = max(2, Int(wide / (rough ? 1.5 : 3))), nz = max(2, Int(D * 2 / 3))
+            for i in 0..<nx { let x0 = sh.left + wide * Float(i) / Float(nx), x1 = sh.left + wide * Float(i + 1) / Float(nx), l0 = sh.low(x0), l1 = sh.low(x1), h0 = sh.high(x0), h1 = sh.high(x1)
+                for j in 0..<nz { let t0 = Float(j) / Float(nz), t1 = Float(j + 1) / Float(nz), a0 = on(x0, l0 + (h0 - l0) * t0, 0.10), b0 = on(x0, l0 + (h0 - l0) * t1, 0.10), a1 = on(x1, l1 + (h1 - l1) * t0, 0.10), b1 = on(x1, l1 + (h1 - l1) * t1, 0.10)
+                    a.f.tri(a0, b0, a1, Mat.soil, soil, hint: SIMD3(0, 1, 0)); a.f.tri(a1, b0, b1, Mat.soil, soil, hint: SIMD3(0, 1, 0)) } }
             // Ridges between the furrows.
-            let ridge: Float = 0.67; var rx = -W + 0.6; while look.ridged && rx < W - 0.5 { for j in 0..<nz { let z0 = -D + 2 * D * Float(j) / Float(nz), z1 = -D + 2 * D * Float(j + 1) / Float(nz), a0 = h(rx, z0) + 0.09, a1 = h(rx, z1) + 0.09
-                for sg in [Float(-1), 1] { a.f.quad(SIMD3(rx + sg * 0.22, a0, z0), SIMD3(rx + sg * 0.22, a1, z1), SIMD3(rx, a1 + 0.13, z1), SIMD3(rx, a0 + 0.13, z0), Mat.soil, soil * 1.12, hint: SIMD3(sg, 1.2, 0)) } }; rx += ridge * 1.0 }
-            // Flooded paddies: level basins of shallow water held by low earth banks.
-            if look.paddy { let bank = rgb(0.13, 0.105, 0.055), cx = max(1, Int((2 * W / 11).rounded())), cz = max(1, Int((2 * D / 9).rounded()))
-                func ridge(_ p: SIMD2<Float>, _ q: SIMD2<Float>) { let d = simd_normalize(q - p), n = SIMD2(-d.y, d.x), L = simd_distance(p, q), s = max(1, Int(L / 2)); for i in 0..<s { let a0 = p + d * L * Float(i) / Float(s), a1 = p + d * L * Float(i + 1) / Float(s), y0 = h(a0.x, a0.y), y1 = h(a1.x, a1.y)
+            let ridge: Float = 0.67; var rx = sh.left + 0.6; while look.ridged && rx < sh.right - 0.5 { defer { rx += ridge }
+                let lo = max(sh.low(rx), rough ? max(sh.low(rx - 0.3), sh.low(rx + 0.3)) + 0.25 : -D), hi = min(sh.high(rx), rough ? min(sh.high(rx - 0.3), sh.high(rx + 0.3)) - 0.25 : D); if hi - lo < 1 { continue }; let n = rough ? max(1, Int((hi - lo) / 1.4)) : nz
+                for j in 0..<n { let z0 = lo + (hi - lo) * Float(j) / Float(n), z1 = lo + (hi - lo) * Float(j + 1) / Float(n)
+                    for sg in [Float(-1), 1] { a.f.quad(on(rx + sg * 0.22, z0, 0.09), on(rx + sg * 0.22, z1, 0.09), on(rx, z1, 0.22), on(rx, z0, 0.22), Mat.soil, soil * 1.12, hint: SIMD3(sg, 1.2, 0)) } } }
+            // Flooded paddies: level basins of shallow water held by low earth banks, which wander where the field does.
+            if look.paddy { let bank = rgb(0.13, 0.105, 0.055), cx = max(1, Int((wide / 11).rounded())), cz = max(1, Int((2 * D / 9).rounded())), fx = Float(cx), fz = Float(cz), sway = 0.30 * sh.uneven, ph = f.variant * 40
+                func node(_ u: Float, _ v: Float) -> SIMD2<Float> { sh.share((u + (u > 0 && u < fx ? sway * sinf(v * 1.9 + u * 2.4 + ph) : 0)) / fx, (v + (v > 0 && v < fz ? sway * sinf(u * 2.3 + v * 1.7 + ph) : 0)) / fz) }
+                func ridge(_ p: SIMD2<Float>, _ q: SIMD2<Float>) { let L = simd_distance(p, q); if L < 0.02 { return }; let d = (q - p) / L, n = SIMD2(-d.y, d.x), s = max(1, Int(L / 2)); for i in 0..<s { let a0 = p + d * L * Float(i) / Float(s), a1 = p + d * L * Float(i + 1) / Float(s), y0 = h(a0.x, a0.y), y1 = h(a1.x, a1.y)
                     func v(_ a: SIMD2<Float>, _ y: Float, _ o: Float, _ up: Float) -> SIMD3<Float> { SIMD3(a.x + n.x * o, y + up, a.y + n.y * o) }
                     a.f.quad(v(a0, y0, -0.17, 0.42), v(a1, y1, -0.17, 0.42), v(a1, y1, 0.17, 0.42), v(a0, y0, 0.17, 0.42), Mat.forest, bank * 1.5, hint: SIMD3(0, 1, 0)); for sg in [Float(-1), 1] { a.f.quad(v(a0, y0, sg * 0.17, 0.42), v(a1, y1, sg * 0.17, 0.42), v(a1, y1, sg * 0.45, 0), v(a0, y0, sg * 0.45, 0), Mat.soil, bank, hint: SIMD3(n.x * sg, 0.5, n.y * sg)) } } }
-                for i in 0...cx { let x = -W + 2 * W * Float(i) / Float(cx); ridge(SIMD2(x, -D), SIMD2(x, D)) }; for j in 0...cz { let z = -D + 2 * D * Float(j) / Float(cz); ridge(SIMD2(-W, z), SIMD2(W, z)) }
-                for i in 0..<cx { for j in 0..<cz { let x0 = -W + 2 * W * Float(i) / Float(cx), x1 = x0 + 2 * W / Float(cx), z0 = -D + 2 * D * Float(j) / Float(cz), z1 = z0 + 2 * D / Float(cz), y = max(max(h(x0, z0), h(x1, z0)), max(h(x0, z1), h(x1, z1))) + 0.17
-                    a.f.quad(SIMD3(x0, y, z0), SIMD3(x0, y, z1), SIMD3(x1, y, z1), SIMD3(x1, y, z0), Mat.paddy, rgb(0.055, 0.045, 0.026), hint: SIMD3(0, 1, 0)) } } }
+                let fine = rough ? 6 : 1, g = Float(fine)
+                func corner(_ i: Int, _ j: Int) -> SIMD2<Float> { node(Float(i), Float(j)) }
+                func side(_ i: Int, _ j: Int, alongX: Bool, _ t: Float) -> SIMD2<Float> {
+                    let p = corner(i, j), q = alongX ? corner(i + 1, j) : corner(i, j + 1)
+                    if rough, alongX ? (j == 0 || j == cz) : (i == 0 || i == cx) { let (u0, u1) = alongX ? (i, i + 1) : (j, j + 1), n = alongX ? cx : cz, ends = [u0, u1].map { k -> Float in let o = Float(alongX ? j : i); return Float(k) + (k > 0 && k < n ? sway * (alongX ? sinf(o * 1.9 + Float(k) * 2.4 + ph) : sinf(o * 2.3 + Float(k) * 1.7 + ph)) : 0) }, w = (ends[0] + (ends[1] - ends[0]) * t) / Float(n)
+                        return alongX ? sh.share(w, j == 0 ? 0 : 1) : sh.share(i == 0 ? 0 : 1, w) }
+                    return p + (q - p) * t }
+                for i in 0...cx { for j in 0..<cz { for k in 0..<fine { ridge(side(i, j, alongX: false, Float(k) / g), side(i, j, alongX: false, Float(k + 1) / g)) } } }
+                for j in 0...cz { for i in 0..<cx { for k in 0..<fine { ridge(side(i, j, alongX: true, Float(k) / g), side(i, j, alongX: true, Float(k + 1) / g)) } } }
+                for i in 0..<cx { for j in 0..<cz { let cs = [corner(i, j), corner(i + 1, j), corner(i, j + 1), corner(i + 1, j + 1)], y = cs.map { h($0.x, $0.y) }.max()! + 0.17
+                    func inside(_ s: Int, _ t: Int) -> SIMD3<Float> { let s = Float(s) / g, t = Float(t) / g, e = side(i, j, alongX: true, s) * (1 - t) + side(i, j + 1, alongX: true, s) * t + side(i, j, alongX: false, t) * (1 - s) + side(i + 1, j, alongX: false, t) * s, c = (cs[0] * (1 - s) + cs[1] * s) * (1 - t) + (cs[2] * (1 - s) + cs[3] * s) * t, q = e - c; return SIMD3(q.x, y, q.y) }
+                    for s in 0..<fine { for t in 0..<fine { a.f.quad(inside(s, t), inside(s, t + 1), inside(s + 1, t + 1), inside(s + 1, t), Mat.paddy, rgb(0.055, 0.045, 0.026), hint: SIMD3(0, 1, 0)) } } } } }
             let shed = f.variant > 0.60 && W > 5 && D > 5
             if f.fence || shed { let wood = rgb(0.21, 0.155, 0.10), e: Float = 0.7
                 func line(_ x0: Float, _ z0: Float, _ x1: Float, _ z1: Float) { let L = hypotf(x1 - x0, z1 - z0), n = max(1, Int(L / 2.6)); var q = SIMD3<Float>.zero
                     for i in 0...n { let t = Float(i) / Float(n), x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t, y = h(x, z); a.f.box(x - 0.07, x + 0.07, y - 0.3, y + 1.15 + 0.08 * a.r(), z - 0.07, z + 0.07, Mat.weathered, wood); let c = SIMD3(x, y, z); if i > 0 { for dy in [Float(0.45), 0.95] { a.f.beam(q + SIMD3(0, dy, 0), c + SIMD3(0, dy + 0.05 * (a.r() - 0.5), 0), 0.08, Mat.weathered, wood) } }; q = c } }
-                if f.fence { line(-W - e, -D - e, W + e, -D - e); line(W + e, -D - e, W + e, D + e); line(-W - e, D + e, -1.6, D + e); line(1.6, D + e, W + e, D + e); line(-W - e, -D - e, -W - e, D + e) } }
+                if f.fence, rough {      // posts and rails round the bounds, broken by the gateway and the shed
+                    let p = sh.rim(e, gap: 1.6); var last: SIMD2<Float>?, run: Float = 0, prev: SIMD2<Float>?
+                    for (i, q) in p.enumerated() { if shed, q.x > W - 6, q.y < -D + 5 { last = nil; prev = nil; continue }; if let v = prev { run += simd_distance(v, q) }; prev = q
+                        guard let u = last else { last = q; run = 0; continue }; if run > 2.5 || i == p.count - 1 { if simd_distance(u, q) < 4 { line(u.x, u.y, q.x, q.y) }; last = q; run = 0 } } }
+                else if f.fence { line(-W - e, -D - e, W + e, -D - e); line(W + e, -D - e, W + e, D + e); line(-W - e, D + e, -1.6, D + e); line(1.6, D + e, W + e, D + e); line(-W - e, -D - e, -W - e, D + e) } }
             if shed, input.development < 1 { let q = at(W - 3, -D + 2.6); var g = arch(era: 0, hash(fi, 5, 1)); g.f.place(x: q.x, y: ground.height(q), z: q.y, yaw: f.yaw); g.stoneAgeHome(5, 5, fine: input.population < 1500, yard: false); commit(g, at: q, grow: false) }
             else if shed { let sx = W - 3, sz = -D + 2.6, y = max(h(sx - 2, sz), h(sx + 2, sz)); a.f.box(sx - 2.4, sx + 2.4, y - 1, y + 2.5, sz - 1.7, sz + 1.7, Mat.weathered, rgb(0.23, 0.16, 0.10)); a.f.gable(4.8, 3.4, y + 2.5, 1.5, over: 0.4, alongX: true, input.development >= 9 ? Mat.iron : Mat.thatch, input.development >= 9 ? rgb(0.20, 0.17, 0.15) : rgb(0.36, 0.27, 0.12), wall: Mat.weathered, wallCol: rgb(0.23, 0.16, 0.10), seed: 0.3, cx: sx, cz: sz); a.f.box(sx - 0.7, sx + 0.7, y - 0.2, y + 2, sz + 1.68, sz + 1.76, Mat.planks, rgb(0.10, 0.065, 0.04)) }
             commit(a, at: P.c, grow: false)
-            func clear(_ x: Float, _ z: Float, _ e: Float) -> Bool { abs(x) < W - e && abs(z) < D - e && !(shed && x > W - 6.2 && z < -D + 5.4) }
+            func clear(_ x: Float, _ z: Float, _ e: Float) -> Bool { let q = sh.bent(x, z); return sh.holds(x, z, e) && !(shed && q.x > W - 6.2 && q.y < -D + 5.4) }
             // Every plant of the crop is set out once; `grow` then ages them with the calendar.
-            let gap = look.step, nx2 = max(1, Int(2 * W / gap.x)), nz2 = max(1, Int(2 * D / gap.y)), k0 = look.kind.rawValue, first = trees[k0].count; var vary: [SIMD2<Float>] = []
-            for i in 0..<nx2 { for j in 0..<nz2 {      // whole rows, centred on the plot
-                var x = (Float(i) + 0.5 - Float(nx2) / 2) * gap.x, z = (Float(j) + 0.5 - Float(nz2) / 2) * gap.y; if look.single { x += (r.nextFloat() - 0.5) * 0.5; z += (r.nextFloat() - 0.5) * 0.5 }
+            let gap = look.step, nx2 = max(1, Int((rough ? wide : 2 * W) / gap.x)), nz2 = max(1, Int(2 * D / gap.y)), k0 = look.kind.rawValue, first = trees[k0].count; var vary: [SIMD2<Float>] = []
+            for i in 0..<nx2 { let row = (Float(i) + 0.5 - Float(nx2) / 2) * gap.x + (rough ? (sh.left + sh.right) / 2 : 0), e = gap.x * 0.42, lo = max(sh.low(row - e), sh.low(row), sh.low(row + e)), hi = min(sh.high(row - e), sh.high(row), sh.high(row + e)), fit = rough ? Int((hi - lo) / gap.y) : nz2
+                for j in 0..<max(0, fit) {      // whole rows, centred on the plot; in an uneven field each fills its own length
+                var x = row, z = (Float(j) + 0.5 - Float(fit) / 2) * gap.y + (rough ? (lo + hi) / 2 : 0); if look.single { x += (r.nextFloat() - 0.5) * 0.5; z += (r.nextFloat() - 0.5) * 0.5 }
                 if !clear(x, z, look.single ? 1.2 : gap.x * 0.42) { continue }
-                let q = at(x, z), patch = CityGround.noise(q * 5 + 31), turn: Float = r.nextFloat() < 0.5 ? 1 : -1, spin = r.nextFloat() * 6.2832
+                let g = sh.bent(x, z), q = at(g.x, g.y), yaw = f.yaw + sh.turn(z), patch = CityGround.noise(q * 5 + 31), turn: Float = r.nextFloat() < 0.5 ? 1 : -1, spin = r.nextFloat() * 6.2832
                 vary.append(SIMD2((patch - 0.5) * 12 + (r.nextFloat() - 0.5) * 4, 0.80 + 0.4 * (CityGround.noise(q * 9) * 0.6 + r.nextFloat() * 0.4)))
                 trees[k0].append(CityTreeInstance(posScale: SIMD4(q.x, ground.height(q) + 0.10 * cityMetre, q.y, (look.kind == .vine ? 1 : 0.93 + 0.14 * r.nextFloat()) * cityMetre),
-                                                  rot: SIMD4(look.single ? cosf(spin) : P.cs * turn, look.single ? sinf(spin) : P.sn * turn, 2, 0.98 * r.nextFloat()))) } }
+                                                  rot: SIMD4(look.single ? cosf(spin) : cosf(yaw) * turn, look.single ? sinf(spin) : sinf(yaw) * turn, 2, 0.98 * r.nextFloat()))) } }
             cropFields.append(CityCropField(look: look, first: first, count: trees[k0].count - first, roll: roll, vary: vary))
+            // Rough grass and a few bushes along the bounds of an uneven field.
+            if rough, ![Biome.desert, .iceCap, .seaIce].contains(l.biome) { var v = SplitMix64(seed: hash(fi, 41, 7)); for q in sh.rim(0, gap: 2) { if v.nextFloat() > 0.55 { continue }; let g = q + simd_normalize(q + 0.001) * (0.25 + 1.7 * v.nextFloat()); if shed, g.x > W - 6, g.y < -D + 5 { continue }
+                let w = at(g.x, g.y); if roadDistance(w) < 0.03 || inWater(w, margin: 0.02) { continue }; if !f.fence, v.nextFloat() < 0.05 { plant(.bush, w, 0.4 + 0.5 * v.nextFloat(), &v) } else { plant(.grass, w, 0.5 + 0.7 * v.nextFloat(), &v) } } }
         }
     }
 

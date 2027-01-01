@@ -97,7 +97,7 @@ struct CityRoundsmith {
     init(_ w: CityWorld) { world = w; routes = CityRoutes(w); plan = w.plan; layout = w.input.layout; era = min(13, max(layout.foundingEra, Int(w.input.development))) }
 
     private typealias Goal = (SIMD2<Float>, Float)      // a place and which way one faces there
-    func gate(ofFarm f: CityFarm) -> SIMD2<Float> { SIMD2(f.x, f.z) + SIMD2(sinf(f.yaw), cosf(f.yaw)) * (f.halfD + 0.035) }
+    func gate(ofFarm i: Int) -> SIMD2<Float> { let f = layout.farms[i], q = world.fieldShapes[i].gate(0.035 / cityMetre) * cityMetre, c = cosf(f.yaw), s = sinf(f.yaw); return SIMD2(f.x + q.x * c + q.y * s, f.z - q.x * s + q.y * c) }
     func home(_ r: () -> Float) -> (SIMD2<Float>, Float) { if !plan.doors.isEmpty { return plan.doors[min(plan.doors.count - 1, Int(r() * Float(plan.doors.count)))] }; let s = layout.streets.randomStreet(r); return (s.0, s.1) }
 
     /// Where people of an indoor trade spend their working day.
@@ -143,7 +143,7 @@ struct CityRoundsmith {
         case .woodcutter:
             guard let g = plan.forest else { return nil }; to(jitter((g, r() * 6), 3), tool(old && era == 0 ? .axeStone : .axe, "going to the wood", "WalkShoulder"), look, 8); last = load(.firewood, "carrying firewood home")
         case .farmer:
-            guard let i = farm, layout.farms.indices.contains(i) else { return nil }; let f = layout.farms[i], g = toward(gate(ofFarm: f), SIMD2(f.x, f.z))
+            guard let i = farm, layout.farms.indices.contains(i) else { return nil }; let f = layout.farms[i], g = toward(gate(ofFarm: i), SIMD2(f.x, f.z))
             to(jitter(g, 0.8), tool(era == 0 ? .hoeStone : .hoe, "going to the fields", "WalkShoulder"), tool(era == 0 ? .hoeStone : .hoe, "looking over the crop", "Staff"), 12); last = era >= 2 && r() < 0.4 ? load(.barrow, "wheeling a load from the fields", "WalkPush", CityTool.straw * 0.7) : load(r() < 0.5 ? .grainBasket : .sack, "carrying food from the fields")
         case .herder:
             guard let g = any(plan.pastures) else { return nil }; to(jitter((g, r() * 6), 2), tool(.crook, "going to the herd"), tool(.crook, "minding the herd", "Staff"), 24); last = load(.bucket, "carrying milk home", "WalkCarry", SIMD3(0.62, 0.60, 0.54))
@@ -191,7 +191,7 @@ extension [CityStreet] {
 
 /// The hands of one field: who does what, from ploughing to harvest, worked out from the state of the crop.
 struct CityFieldCrew {
-    let farm: CityFarm, crop: String, era: Int
+    let farm: CityFarm, crop: String, era: Int, shape: CityFieldShape
     struct Now { var x: Float, z: Float, yaw: Float, act: CityAct, walked: Float, time: Float, ox: (x: Float, z: Float, yaw: Float)?, tractor: Bool }
     private static let grain: Set<String> = ["Wheat", "Rye", "Barley", "Oats", "Millet", "Sorghum", "Rice", "Flax", "Maize", "Sugarcane"]
 
@@ -201,19 +201,32 @@ struct CityFieldCrew {
     func now(_ j: Int, of n: Int, _ time: Float, look: CityCropLook, work: CityCropLook.Work, seed: Float) -> Now? {
         let W = farm.halfW / cityMetre - 0.9, D = farm.halfD / cityMetre - 0.9; guard W > 1, D > 1 else { return nil }; let stone = era == 0, modern = era >= 10, grain = Self.grain.contains(crop), orchard = look.single || look.kind == .vine, name = crop.lowercased()
         let hoe: CityTool = stone ? .hoeStone : .hoe
-        /// Round and round a long loop, as with a plough.
+        /// Round and round a long loop, as with a plough, in the straight-sided heart of the field.
         func loop(_ act: CityAct, r: Float, pace: Float, ahead: Float = 0, tractor: Bool = false) -> Now {
-            let R = min(r, W * 0.9), h = max(0.2, D - R), L = 4 * h + 2 * .pi * R, laps = max(1, Int((W - R) / max(R * 0.8, 1))), walked = time * pace + seed * 7
+            let W = max(1, shape.heart.h.x - 0.9), D = max(1, shape.heart.h.y - 0.9); func lay(_ p: (Float, Float, Float)) -> (Float, Float, Float) { let z = p.1 + shape.heart.c.y, q = shape.bent(p.0 + shape.heart.c.x, z); return (q.x, q.y, p.2 + shape.turn(z) * abs(cosf(p.2))) }
+            let R = min(r, W * 0.9, max(0.8, D * 0.6)), h = max(0.2, D - R), L = 4 * h + 2 * .pi * R, laps = max(1, Int((W - R) / max(R * 0.8, 1))), walked = time * pace + seed * 7
             func at(_ q: Float) -> (Float, Float, Float) { var a = q.truncatingRemainder(dividingBy: L); if a < 0 { a += L }; let lap = Int(floorf(q / L)); func c(_ k: Int) -> Float { let m = 2 * laps, i = ((k % m) + m) % m; return (Float(i < laps ? i : m - i) / Float(laps) * 2 - 1) * max(0, W - R) }
                 let x0 = c(lap) + (c(lap + 1) - c(lap)) * min(1, max(0, (a - (L - 2 * h)) / (2 * h))), y: Float
                 if a < 2 * h { return (x0 - R, a - h, 0) }; if a < 2 * h + .pi * R { let t = (a - 2 * h) / R; y = t; return (x0 - cosf(t) * R, h + sinf(t) * R, y) }; if a < 4 * h + .pi * R { return (x0 + R, h - (a - 2 * h - .pi * R), .pi) }; let t = (a - 4 * h - .pi * R) / R; return (x0 + cosf(t) * R, -h - sinf(t) * R, .pi + t) }
-            let p = at(walked); var o = Now(x: p.0, z: p.1, yaw: p.2, act: act, walked: walked * cityMetre, time: time, ox: nil, tractor: tractor); if ahead > 0 { let q = at(walked + ahead); o.ox = (q.0, q.1, q.2) }; return o
+            let p = lay(at(walked)); var o = Now(x: p.0, z: p.1, yaw: p.2, act: act, walked: walked * cityMetre, time: time, ox: nil, tractor: tractor); if ahead > 0 { let q = lay(at(walked + ahead)); o.ox = (q.0, q.1, q.2) }; return o
+        }
+        /// A place in the plot brought inside the bounds. Among trees it moves by whole gaps, to stay beside one.
+        func lay(_ x0: Float, _ z0: Float, _ yaw: Float) -> (Float, Float, Float) {
+            if shape.uneven == 0 { return (x0, z0, yaw) }; var x = x0, z = z0; let a = max(shape.left + 2.5, shape.span.0), b = min(shape.right - 2.5, shape.span.1); guard b > a else { let q = shape.bent(shape.heart.c.x, shape.heart.c.y); return (q.x, q.y, yaw) }
+            func ends(_ x: Float, _ e: Float) -> (Float, Float) { (max(shape.low(x - e), shape.low(x), shape.low(x + e)), min(shape.high(x - e), shape.high(x), shape.high(x + e))) }
+            if orchard, work != .rest {      // the trees stand as `CityWorld.farms` sets them out
+                let g = look.step, n = max(1, Int((shape.right - shape.left) / g.x)), off = x0 - ((x0 / g.x - 0.5 * Float(Int(2 * (W + 0.9) / g.x) % 2 == 0 ? 1 : 0)).rounded() + 0.5 * Float(Int(2 * (W + 0.9) / g.x) % 2 == 0 ? 1 : 0)) * g.x
+                let i = min(n - 1, max(0, Int((x0 + W) / (2 * W) * Float(n)))), row = (Float(i) + 0.5 - Float(n) / 2) * g.x + (shape.left + shape.right) / 2, (lo, hi) = ends(row, g.x * 0.42), fit = max(1, Int((hi - lo) / g.y))
+                let k = min(fit - 1, max(0, Int((z0 + D) / (2 * D) * Float(fit)))); x = min(shape.right - 0.5, max(shape.left + 0.5, row + off)); z = (Float(k) + 0.5 - Float(fit) / 2) * g.y + (lo + hi) / 2
+            } else { x = a + (b - a) * (x + W) / (2 * W); let (l, h) = ends(x, 0.8), lo = l + 0.9, hi = max(lo, h - 0.9); z = lo + (hi - lo) * (z + D) / (2 * D) }
+            let q = shape.bent(x, z); return (q.x, q.y, yaw + shape.turn(z))
         }
         /// Along the rows, stopping to work every few steps.
         func rows(_ act: CityAct, _ carry: CityAct, dwell: Float, gap: SIMD2<Float>, beside: Float = 0) -> Now {
             let nz = max(1, Int(2 * D / gap.y)), nx = max(1, Int(2 * W / gap.x / Float(n))), lane = -W + 2 * W * (Float(j) + 0.5) / Float(n), step: Float = 0.75, one = dwell + gap.y / step
-            let k0 = (time + seed * 40) / one, k = Int(k0), f = (k0 - Float(k)) * one, total = nz * nx * 2; func spot(_ k: Int) -> (Float, Float, Float) { var i = k % total; if i >= nz * nx { i = total - 1 - i }; let row = i / nz, m = i % nz, up = row % 2 == 0; let fx = (Float(row) + 0.5 - Float(nx) / 2) * gap.x, fz = (Float(m) + 0.5 - Float(nz) / 2) * gap.y; let snap = orchard ? (floorf((lane + fx) / gap.x) + 0.5 * Float(Int(2 * (W + 0.9) / gap.x) % 2 == 0 ? 1 : 0)) * gap.x : lane + fx; return (min(W, max(-W, snap + beside)), up ? fz : -fz, up ? 0 : .pi) }
-            let a = spot(k), b = spot(k + 1); if f < dwell { return Now(x: a.0, z: a.1, yaw: beside != 0 ? -.pi / 2 : a.2, act: act, walked: 0, time: f, ox: nil, tractor: false) }
+            let k0 = (time + seed * 40) / one, k = Int(k0), f = (k0 - Float(k)) * one, total = nz * nx * 2; func spot(_ k: Int) -> (Float, Float, Float) { var i = k % total; if i >= nz * nx { i = total - 1 - i }; let row = i / nz, m = i % nz, up = row % 2 == 0; let fx = (Float(row) + 0.5 - Float(nx) / 2) * gap.x, fz = (Float(m) + 0.5 - Float(nz) / 2) * gap.y; let snap = orchard ? (floorf((lane + fx) / gap.x) + 0.5 * Float(Int(2 * (W + 0.9) / gap.x) % 2 == 0 ? 1 : 0)) * gap.x : lane + fx; return lay(min(W, max(-W, snap + beside)), up ? fz : -fz, up ? 0 : .pi) }
+            let a = spot(k), b = spot(k + 1), go = min(one * 0.9, max(one - dwell, simd_distance(SIMD2(a.0, a.1), SIMD2(b.0, b.1)) / 1.3)), dwell = one - go; if f < dwell {      // a longer way to the next row takes longer
+                return Now(x: a.0, z: a.1, yaw: beside != 0 ? -.pi / 2 : a.2, act: act, walked: 0, time: f, ox: nil, tractor: false) }
             let t = (f - dwell) / (one - dwell), d = SIMD2(b.0 - a.0, b.1 - a.1), L = simd_length(d); return Now(x: a.0 + d.x * t, z: a.1 + d.y * t, yaw: L > 0.01 ? atan2f(d.x, d.y) : a.2, act: carry, walked: L * t * cityMetre, time: f, ox: nil, tractor: false)
         }
         func with(_ t: CityTool, _ s: String) -> CityAct { CityAct(clip: "WalkStaff", tool: t, doing: s) }
@@ -222,7 +235,7 @@ struct CityFieldCrew {
         switch work {
         case .plough:
             if modern { if j == 0 { var a = drive; a.doing = "ploughing with a tractor"; return loop(a, r: 4.2, pace: 1.7, tractor: true) }; return nil }
-            if era >= 1, j == 0, D > 4 { return loop(CityAct(clip: "WalkPush", load: .plough, doing: "ploughing with an ox"), r: 2.4, pace: 0.72, ahead: 4.0) }
+            if era >= 1, j == 0, D > 4, shape.heart.h.y > 5 { return loop(CityAct(clip: "WalkPush", load: .plough, doing: "ploughing with an ox"), r: 2.4, pace: 0.72, ahead: 4.0) }
             let d = j % 2 == 0 ? "breaking the ground" : "turning the soil"; return rows(CityAct(clip: j % 2 == 0 || stone ? "Hoe" : "Dig", tool: j % 2 == 0 || stone ? hoe : .spade, doing: d), with(j % 2 == 0 || stone ? hoe : .spade, d), dwell: 10.4, gap: [1.4, 0.9])
         case .sow:
             if modern, j == 0 { var a = drive; a.doing = "sowing \(name) with a tractor"; return loop(a, r: 4.2, pace: 1.7, tractor: true) }
