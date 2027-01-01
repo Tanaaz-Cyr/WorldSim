@@ -453,9 +453,11 @@ final class AppState: ObservableObject {
     @Published var cityDetailsID: UUID? = nil
     /// The city whose map popup window is open, and its saved (seed-determined)
     /// layout. The layout is generated once per city and stays fixed.
-    @Published var cityMapCityID: UUID? = nil { didSet { if cityMapCityID != oldValue { choosingLeader = false } } }
+    @Published var cityMapCityID: UUID? = nil { didSet { if cityMapCityID != oldValue { choosingLeader = false; talkingToLeader = false } } }
     /// The list of candidates is open in the city window.
     @Published var choosingLeader = false
+    /// The leader's page, with the figure and the conversation, is open in the city window. Time stands still meanwhile.
+    @Published var talkingToLeader = false { didSet { if talkingToLeader != oldValue { controller?.leaderPageChanged() } } }
     @Published var cityMapLayout: CityMapLayout? = nil
     /// Live weather, local time and sun elevation at the open city, refreshed with
     /// the simulation so the 3D city is lit by its own sky.
@@ -561,6 +563,7 @@ final class AppState: ObservableObject {
 
     func togglePause() {
         paused.toggle()
+        controller?.clockSetByHand()
         controller?.pauseChanged()
     }
 
@@ -888,6 +891,17 @@ final class AppState: ObservableObject {
     /// Gives a technology to a nation for free (research tree right-click "Gift Research").
     func giftTechnology(to nationID: UUID, techIndex: Int) {
         controller?.giftTechnology(to: nationID, techIndex: techIndex)
+    }
+
+    /// Opens the page of a city's leader: the figure from head to foot, and a conversation.
+    func meetLeader(of cityID: UUID) {
+        if cityMapCityID != cityID { controller?.openCityDetails(id: cityID) }
+        guard cityMapCityID == cityID else { return }
+        choosingLeader = false; LeaderTalk.shared.draft = ""; talkingToLeader = true
+    }
+    /// Says something to a leader; `nil` asks again for an answer that did not come.
+    func speakToLeader(cityID: UUID, leaderID: UUID, text: String?) {
+        controller?.speakToLeader(cityID: cityID, leaderID: leaderID, text: text)
     }
 
     /// Hands a city to one of its ten candidates.

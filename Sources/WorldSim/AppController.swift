@@ -144,6 +144,8 @@ final class AppController: NSObject, NSWindowDelegate {
     // Movable city-map popup window (one reusable window, swapped to whichever
     // city was clicked).
     private var cityMapWindow: NSWindow?
+    /// The clock was stopped by a conversation with a leader and goes on after it.
+    private var leaderPausedClock = false
     private var battleWindow: NSWindow?
 
     // Key codes.
@@ -922,6 +924,71 @@ final class AppController: NSObject, NSWindowDelegate {
             planetView?.preferredFramesPerSecond = 20
             saveSession()
         }
+    }
+
+    // MARK: Talking with leaders
+
+    /// Time stands still while the player is with a leader.
+    func leaderPageChanged() {
+        if state.talkingToLeader {
+            guard !state.paused else { return }
+            state.paused = true; leaderPausedClock = true; pauseChanged()
+        } else if leaderPausedClock {
+            leaderPausedClock = false
+            if aiActiveRequests > 0 { aiAutoPausedSimulation = true; aiWasPausedBeforeRequest = false } else if state.paused { state.paused = false; pauseChanged() }
+        }
+    }
+    func clockSetByHand() { leaderPausedClock = false }
+
+    func speakToLeader(cityID: UUID, leaderID: UUID, text: String?) {
+        let talk = LeaderTalk.shared
+        guard let civ = civilization, state.aiProvider.isOn, !talk.waiting.contains(leaderID) else { return }
+        if let text { guard civ.addLeaderWord(cityID: cityID, leaderID: leaderID, visitor: true, text: String(text.prefix(2000))) else { return }; syncCivilizationUI(force: true) }
+        guard let city = civ.cities.first(where: { $0.id == cityID }), let leader = city.leader, leader.id == leaderID, leader.talk?.last?.visitor == true, let brief = leaderBrief(city, leader, civ) else { return }
+        let settings = civ.nations.indices.contains(city.ownerIndex) ? aiSettings(for: civ.nations[city.ownerIndex]) : state.aiSettings
+        guard !settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { talk.trouble[leaderID] = "No AI model is selected in the AI tab."; return }
+        talk.trouble[leaderID] = nil; talk.waiting.insert(leaderID); state.aiRequestCount += 1
+        OllamaClient.chat(settings: settings, messages: LeaderMind.messages(leader.talk ?? [], system: LeaderMind.prompt(brief)), temperature: 0.8) { [weak self] result in
+            talk.waiting.remove(leaderID)
+            guard let self, let civ = self.civilization else { return }
+            switch result {
+            case .success(let raw):
+                let said = LeaderMind.spoken(raw, name: leader.name)
+                if said.isEmpty { talk.trouble[leaderID] = "The model sent no words."; return }
+                guard civ.addLeaderWord(cityID: cityID, leaderID: leaderID, visitor: false, text: said) else { return }
+                self.syncCivilizationUI(force: true); self.saveSession()
+            case .failure(let error):
+                talk.trouble[leaderID] = "No answer came: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// What this leader knows of their own life, people and surroundings today.
+    func leaderBrief(_ c: City, _ l: CityLeader, _ civ: CivilizationSimulation) -> LeaderBrief? {
+        guard civ.nations.indices.contains(c.ownerIndex) else { return nil }
+        let i = c.ownerIndex, n = civ.nations[i], day = civ.elapsedDayCount, here = renderer.sim.regionInfo(latDeg: c.lat, lonDeg: c.lon)
+        func name(_ k: Int) -> String { civ.nations.indices.contains(k) ? civ.nations[k].name : "a forgotten people" }
+        func ago(_ d: Double) -> String { let y = Int((day - d) / 365.2425); return y < 1 ? "within the year" : y == 1 ? "a year ago" : "\(y) years ago" }
+        var b = LeaderBrief(leader: l, era: n.era, day: day)
+        b.city = c.name; b.isCapital = c.isCapital; b.population = c.population; b.happiness = c.happiness; b.crime = c.crimeRate ?? 0.05; b.walls = (c.wallsLevel ?? 0) > 0 ? c.wallsName : nil
+        let old = Int((day - c.foundedDay) / 365.2425); b.founded = old < 1 ? "The place was founded this year." : old < 60 ? "The place was founded \(old) years ago, within living memory." : "The place is \(n.era < 3 ? "older than anyone's grandparents" : "about \(old < 200 ? old / 10 * 10 : old / 50 * 50) years old")."
+        b.occupiedFrom = c.founderIndex != c.ownerIndex ? name(c.founderIndex) : nil
+        b.nation = n.name; b.government = n.government.displayName; b.hasTreasury = n.hasTreasury; b.taxRate = n.taxRate(in: c); b.treasury = n.treasury; b.cities = max(1, civ.citiesOwned(by: i).count)
+        b.landscape = here.biomeType.displayName.lowercased() + (here.altitudeM > 900 ? " high in the hills" : ""); b.season = CitySeason.on(dayOfYear: Double(CityMapSnapshot.calendarDay(here)), latitude: c.lat).name
+        b.weather = here.condition.displayName; b.hour = here.localSeconds / 3600; b.temperature = here.tempC; b.latitude = c.lat; b.coastal = (civ.ensureCityMap(id: c.id)?.waterKind ?? 0) > 0
+        b.foodSecurity = n.foodSecurity; b.crops = n.crops; b.literacy = n.literacyRate ?? 0
+        b.wars = civ.activeWars(forNationIndex: i).map { w in let foe = w.attacker == i ? w.defender : w.attacker; return "\(w.attacker == i ? "your people attacked" : "your people were attacked by") \(name(foe)), begun \(ago(w.startDay))" }
+        b.neighbours = civ.landNeighbours(ofNationIndex: i).map(name)
+        b.recentWars = civ.warHistory.filter { ($0.attackerIndex == i || $0.defenderIndex == i) && $0.endDay != nil && day - $0.endDay! < 60 * 365.2425 }.suffix(4).map { w in let won = w.winnerIndex; return "against \(w.attackerIndex == i ? w.defenderName : w.attackerName), ended \(ago(w.endDay!)), \(won == nil ? "with no clear winner" : won == i ? "won" : "lost")" }
+        // The arts of this age and the last one by name; older ones go without saying. The unknown ones mark where knowledge ends.
+        let all = TechTree.technologies, has = { (t: Technology) in n.researched.indices.contains(t.index) && n.researched[t.index] }
+        func arts(_ t: [Technology]) -> [String] { var seen = Set<String>(); return t.map { TechTree.baseName($0.name) }.filter { seen.insert($0).inserted } }
+        let practised = Set(arts(all.filter(has)))
+        b.known = arts(all.filter { has($0) && $0.era >= n.era - 1 }) + (n.era > 1 ? ["and everything the ages before them knew"] : [])
+        b.unknown = Array(arts(all.filter { $0.era >= n.era && $0.era <= n.era + 2 }).filter { !practised.contains($0) }.prefix(30))
+        b.studying = n.currentTech.flatMap { TechTree.tech($0) }.map { let a = TechTree.baseName($0.name); return practised.contains(a) ? "how to do better at \(a)" : a }
+        b.carries = LeaderProp.carried(portrait: l.portrait)
+        return b
     }
 
     func selectCityLeader(cityID: UUID, candidateID: UUID) {
@@ -1955,8 +2022,10 @@ final class AppController: NSObject, NSWindowDelegate {
         removeAIProgress(requestID)
         if aiActiveRequests == 0 {
             if aiAutoPausedSimulation && !aiWasPausedBeforeRequest {
-                state.paused = false
-                pauseChanged()
+                if state.talkingToLeader { leaderPausedClock = true } else {      // time goes on when the conversation is over
+                    state.paused = false
+                    pauseChanged()
+                }
             }
             aiAutoPausedSimulation = false
         }

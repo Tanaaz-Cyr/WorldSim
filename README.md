@@ -362,8 +362,16 @@ over territory, resources and ambition.
   candidates with portraits and traits; whoever is chosen leads until they die, and the former
   leader joins the list. Portraits also show in the nation sheet's city list. The 1,960 portraits
   in `Resources/Portraits` (14 ages × 5 regions × 14 women and 14 men) are rendered from the same scans as
-  the citizens by `PortraitStudio.swift` (`WorldSim --portraits people=<folder> out=<folder>`).
+  the citizens by `PortraitStudio.swift` (`WorldSim --portraits people=<folder> out=<folder>`);
+  `full=1` renders the same people from head to foot for `Resources/Portraits/Full`.
   Leaders are saved with the world; the traits do not affect how a city performs.
+- **Talk to a leader** (`LeaderTalk.swift`) — click a leader's portrait to see them from head to foot, in the
+  clothes of their age and with what they carry (a feathered staff, a clay tablet, a charter, a cane, a
+  briefcase…), and to talk with them. The nation's AI model speaks for them. It is told what people of that
+  age know, believe and get wrong, which arts the nation has and has not discovered, the leader's
+  traits and age, and the state of the city: weather, food, crops, taxes, wars and neighbours. A leader does not
+  recognise anything later than their own time. AI must be switched on in the AI tab; each message is one request.
+  Time stands still during the visit, and the last 120 lines are saved with the world.
 - **Real cities, not grids or circles** — each city's street web is generated from its own seed,
   founding size and founding era and saved with the city. Its footprint is an organic, lopsided,
   elongated or lobed outline (random low-frequency harmonics with odd terms, no mirror symmetry),
@@ -402,7 +410,8 @@ over territory, resources and ambition.
     tricornes, petticoats, bonnets · **Industrial** frock coats, top hats, flat caps, dark full
     dresses · **Electric** suits with bowlers and fedoras, calf-length dresses, cloches · **Atomic**
     suits, swing dresses, headscarves · **Information** today's clothes · **Orbital** technical
-    fabric with lit seams.
+    fabric with lit seams. Every age has clothes of its own in every region; only the Information age
+    wears the clothes the people were scanned in.
   - Climate changes it: cold adds cloaks and coats, heat removes them; in the **Stone Age both men
     and women in warm/tropical lands go topless** in a short hide/plant wrap around the hips and
     upper thighs, with a sculpted bare torso (clearly defined breasts and areolae/nipples on women,
@@ -2197,6 +2206,8 @@ Sources/WorldSim/
   CityUmbrella.swift           Umbrellas of each age, who owns one, and the raised arm that holds it
   CitySceneRenderer.swift      City Metal renderer, sun/weather lighting, shadow map, orbit/zoom view, window drag handle
   CityLeader.swift             City leaders: traits, candidates, succession, portraits and the views that show them
+  LeaderTalk.swift             Conversation with a leader: knowledge of each age, the brief for the model, the leader's page
+  CityLeaderProps.swift        What leaders of each age carry in their hand
   PortraitStudio.swift         Developer tool: renders the leaders' portraits (`--portraits`)
   CityMapUI.swift              3D city window content: live header, city view, era/waterfront/people/origin/history details
   SaveFile.swift               Markdown save files: readable game record + compressed worldsim-state block
@@ -2214,7 +2225,7 @@ Sources/WorldSim/
   Noise.swift                  Simplex noise, RNG and math helpers
 Resources/
   Info.plist, AppIcon.icns     Bundle metadata and icon
-  Portraits/                   Portraits of city leaders by age, region and sex
+  Portraits/                   Portraits of city leaders by age, region and sex; full figures in Full/
 scripts/
   build_app.sh                 Builds dist/WorldSim.app
   make_icon.swift              Regenerates the icon artwork

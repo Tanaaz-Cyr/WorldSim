@@ -230,7 +230,7 @@ struct CityMapWindowView: View {
                     HStack(alignment: .center, spacing: 10) {
                         Circle().fill(ownerColor).frame(width: 16, height: 16)
                             .overlay(Circle().strokeBorder(Color.white.opacity(0.6), lineWidth: 1))
-                        if let l = c.leader { LeaderPortrait(leader: l, size: 44).help("\(l.name) leads \(c.name)") }
+                        if let l = c.leader { LeaderPortraitButton(leader: l, size: 44) { app.meetLeader(of: c.id) } }
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 7) {
                                 Text(c.name)
@@ -324,7 +324,7 @@ struct CityMapWindowView: View {
                         ScrollView(.vertical, showsIndicators: true) {
                             VStack(alignment: .leading, spacing: 9) {
                                 CityConditionsCard(lat: c.lat, lon: c.lon, snapshot: snap, region: app.cityMapRegion)
-                                if let l = c.leader { CityLeaderCard(leader: l, day: app.civilDays) { app.choosingLeader = true } }
+                                if let l = c.leader { CityLeaderCard(leader: l, day: app.civilDays, open: { app.meetLeader(of: c.id) }) { app.choosingLeader = true } }
                                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                                     CivStatTile(label: "Population", value: formatCompactNumber(c.population), sub: "level \(c.level) · \(formatAnnualGrowth((c.birthRate ?? 0) - (c.deathRate ?? 0)))")
                                     CivStatTile(label: "Crime rate", value: "\(Int((crime * 100).rounded()))%", sub: crimeT.0, tint: crimeT.1)
@@ -616,6 +616,9 @@ struct CityMapWindowView: View {
                 Spacer(minLength: 0)
             }
 
+            if app.talkingToLeader, let id = app.cityMapCityID, let c = app.cities.first(where: { $0.id == id }), let l = c.leader {
+                LeaderPage(city: c, leader: l, nation: app.nations.indices.contains(c.ownerIndex) ? app.nations[c.ownerIndex] : nil, close: { app.talkingToLeader = false })
+            }
             if app.choosingLeader, let id = app.cityMapCityID, let c = app.cities.first(where: { $0.id == id }) {
                 LeaderChooser(city: c, day: app.civilDays, pick: { app.selectCityLeader(cityID: id, candidateID: $0.id); app.choosingLeader = false }, close: { app.choosingLeader = false })
             }

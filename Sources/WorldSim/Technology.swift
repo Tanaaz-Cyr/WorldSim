@@ -208,6 +208,11 @@ enum TechTree {
     ]
 
     private static let tierPrefixes = ["", "Improved ", "Advanced ", "Mastery of "]
+    /// The art itself, without how far it has been taken: "Advanced Ploughs" is "Ploughs".
+    static func baseName(_ name: String) -> String {
+        for p in tierPrefixes.dropFirst() where name.hasPrefix(p) { return String(name.dropFirst(p.count)) }
+        return name
+    }
 
     /// Step changes in how well a people can communicate and store knowledge,
     /// keyed by base technology name. The value is spread over the four tiers of

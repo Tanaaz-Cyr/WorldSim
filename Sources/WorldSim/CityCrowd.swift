@@ -438,10 +438,10 @@ enum CityWardrobe {
     static func children(_ c: Climate) -> [String] {
         let all = Set(CityAvatar.all); return ["Female_Child_01", "Female_Child_01", "Male_Child_01", c.temperature < 9 ? "Male_Child_01" : "Male_Child_02"].filter { all.contains($0) } + (c.biome == .desert && all.contains("Female_Child_02") ? ["Female_Child_02"] : [])
     }
-    /// Period dress for a scan; the robes of the desert are already right and stay as they are.
+    /// Period dress for a scan.
     static func fashion(_ name: String, _ c: Climate, _ east: Bool, skin: SIMD4<Float>, _ rng: inout SplitMix64) -> CityFashion.Look? {
-        guard !c.lineup, let l = CityAvatar.look[name] else { return nil }; if l.tags.contains("r"), l.tags.contains("h"), c.era >= 2 { return nil }
-        guard var o = CityFashion.look(era: c.era, female: name.contains("Female"), child: l.tags.contains("y"), headscarf: l.tags.contains("h") && l.tags.contains("y"), suit: l.tags.contains("b"), climate: c, east: east, rng: &rng) else { return nil }
+        guard !c.lineup, let l = CityAvatar.look[name] else { return nil }; if l.tags.contains("r"), l.tags.contains("h"), c.era == 12 { return nil }
+        guard var o = CityFashion.look(era: c.era, female: name.contains("Female"), child: l.tags.contains("y"), headscarf: l.tags.contains("h") && l.tags.contains("y"), climate: c, east: east, rng: &rng) else { return nil }
         let flesh = (CityAvatar.skin[name] ?? .one) * SIMD3(skin.x, skin.y, skin.z), grey = simd_dot(flesh, SIMD3(0.3, 0.6, 0.1)), bare = (grey + (flesh - grey) * 0.70) * 1.12; if o.bareLegs { o.legs = bare; o.tight = true }; if o.bareArms { o.sleeve = bare }
         if o.wear.wrapOnly {
             // Bare torso shell uses skin material kind 9; areolae/nipples use a darker skin slot.
@@ -462,12 +462,7 @@ enum CityWardrobe {
         var rng = SplitMix64(seed: seed ^ 0x4341_5354); var scored: [(Float, String, Bool)] = []
         for (n, l) in CityAvatar.look.sorted(by: { $0.key < $1.key }) where CityAvatar.all.contains(n) && !l.tags.contains("y") {
             func t(_ s: Character) -> Bool { l.tags.contains(s) }; var w: Float = 1 + rng.nextFloat() * 0.8
-            if c.era < 12, !(t("r") && t("h")) || (c.era < 10 && !dry) { w = t("r") && t("h") ? 0 : n == "Gardener_Male_01" ? 0 : t("h") || n == "Wood_Male_01" ? 0.4 : t("b") && c.era > 9 ? 6 : 3 }      // period clothes go over any scan with a bare head
-            else if c.era < 9 {   // before ready-made clothes: the robes and headcloths of the desert
-                w = t("r") ? (dry ? 5 : 0) : ["Male_Adult_18", "Gardener_Male_01", "Male_Adult_02", "Female_Adult_02", "Delivery_Male_01", "Male_Adult_08"].contains(n) ? 3 : 0
-                if n == "Male_Adult_19" || n == "Male_Adult_21" || n == "Female_Adult_10" { w = dry ? 3.5 : 0 }
-                if n == "Female_Adult_02", hot { w = 1 }
-            } else if c.era < 10 { w = t("b") || t("w") ? 4 : n == "Female_Adult_15" ? 6 : n == "Female_Adult_02" || n == "Female_Adult_07" || n == "Female_Adult_06" ? 4 : t("r") && dry ? 4 : t("k") && !t("e") ? 1 : 0 }
+            if c.era != 12 { w = t("r") && t("h") ? 0 : n == "Gardener_Male_01" ? 0 : t("h") || n == "Wood_Male_01" ? 0.4 : t("b") && c.era > 9 ? 6 : 3 }      // period clothes go over any scan with a bare head
             else { if t("r"), !dry { w = n == "Female_Adult_15" ? 1.6 : n == "Female_Adult_06" || n == "Male_Adult_15" ? 0.9 : 0 }; if t("r"), dry { w += 3 }; if cold, t("l") || n == "Female_Adult_02" { w = 0.05 } else if cold, n == "Female_Adult_15" { w *= 0.4 }; if hot, t("k"), !t("b") { w *= dry ? 0.1 : 0.2 } }
             if t("e") { w *= east ? 2.4 : 0.5 }
             let native: Float = n == "Male_Adult_12" || n == "Male_Adult_18" ? 0.95 : n == "Male_Adult_04" || n == "Business_Female_01" ? 0.7 : n == "Male_Adult_15" || n == "Male_Adult_19" || n == "Male_Adult_21" || n == "Wood_Male_01" || n == "Business_Male_05" ? 0.5 : 0.22

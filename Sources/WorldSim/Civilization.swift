@@ -3881,6 +3881,14 @@ final class CivilizationSimulation {
         return true
     }
 
+    /// Something said between the player and the leader of a city. False when that leader is no longer there.
+    @discardableResult
+    func addLeaderWord(cityID: UUID, leaderID: UUID, visitor: Bool, text: String) -> Bool {
+        guard let ci = cityIndex(id: cityID), cities[ci].leader?.id == leaderID else { return false }
+        cities[ci].leader!.talk = Array(((cities[ci].leader!.talk ?? []) + [LeaderWord(visitor: visitor, text: text, day: elapsedDays)]).suffix(120)); revision += 1
+        return true
+    }
+
     private func countCities() {
         var held = [Int](repeating: 0, count: nations.count)
         for c in cities where nations.indices.contains(c.ownerIndex) { held[c.ownerIndex] += 1 }

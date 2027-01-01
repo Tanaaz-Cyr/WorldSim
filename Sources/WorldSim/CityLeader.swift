@@ -28,6 +28,8 @@ struct CityLeader: Codable, Identifiable, Equatable {
     var traits: LeaderTraits
     var tookOfficeDay: Double?
     var chosenByPlayer: Bool?
+    /// What the player and this person have said to each other (see LeaderTalk.swift).
+    var talk: [LeaderWord]?
 
     func age(on day: Double) -> Int { max(0, Int((day - bornDay) / 365.2425)) }
 }
@@ -120,11 +122,20 @@ enum PortraitLibrary {
         return biome == .desert ? 2 : CityWardrobe.east(c) ? 4 : m > 0.60 ? 3 : m < 0.27 ? 0 : 1
     }
 
+    /// A person keeps their number when the pictures are made anew, though not always the mark of an elder.
+    private static func file(_ name: String) -> String { let all = known; return all.contains(name) ? name : name.hasSuffix("e") ? String(name.dropLast()) : name + "e" }
+    private static let known = Set(index.values.joined())
+    /// The person from head to foot, in the clothes of their age and with what they carry.
+    static func figure(_ name: String) -> NSImage? { name.isEmpty ? nil : picture("Full/" + file(name) + ".heic") }
+
     private static let cache: NSCache<NSString, NSImage> = { let c = NSCache<NSString, NSImage>(); c.countLimit = 160; return c }()
     static func image(_ name: String) -> NSImage? {
-        if let i = cache.object(forKey: name as NSString) { return i }
-        guard !name.isEmpty, let i = NSImage(contentsOf: folder.appendingPathComponent(name + ".jpg")) else { return nil }
-        cache.setObject(i, forKey: name as NSString); return i
+        name.isEmpty ? nil : picture(file(name) + ".jpg")
+    }
+    private static func picture(_ file: String) -> NSImage? {
+        if let i = cache.object(forKey: file as NSString) { return i }
+        guard let i = NSImage(contentsOf: folder.appendingPathComponent(file)) else { return nil }
+        cache.setObject(i, forKey: file as NSString); return i
     }
 }
 
@@ -143,7 +154,7 @@ struct LeaderPortrait: View {
 }
 
 /// Woman or man, and age.
-private struct LeaderLine: View {
+struct LeaderLine: View {
     let leader: CityLeader, day: Double
     var body: some View {
         HStack(spacing: 4) {
@@ -154,7 +165,7 @@ private struct LeaderLine: View {
     }
 }
 
-private struct TraitBars: View {
+struct TraitBars: View {
     let traits: LeaderTraits; var columns = 2
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns), alignment: .leading, spacing: 4) {
@@ -170,7 +181,7 @@ private struct TraitBars: View {
     }
 }
 
-private struct ScoreBadge: View {
+struct ScoreBadge: View {
     let traits: LeaderTraits
     var body: some View {
         VStack(spacing: 0) {
@@ -182,11 +193,11 @@ private struct ScoreBadge: View {
 
 /// The leader in the side panel of the city window.
 struct CityLeaderCard: View {
-    let leader: CityLeader, day: Double, choose: () -> Void
+    let leader: CityLeader, day: Double, open: () -> Void, choose: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
-                LeaderPortrait(leader: leader, size: 92)
+                LeaderPortraitButton(leader: leader, size: 92, open: open)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .top) {
                         Text("CITY LEADER").font(.system(size: 8.2, weight: .bold, design: .rounded)).tracking(1.25).foregroundColor(Theme.faint)

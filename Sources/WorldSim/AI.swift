@@ -785,17 +785,20 @@ final class OllamaClient {
     /// caller to stop waiting for the reply.
     @discardableResult
     static func chat(settings: AISettings, system: String, user: String, completion: @escaping (Result<String, Error>) -> Void) -> URLSessionDataTask? {
+        chat(settings: settings, messages: [["role": "system", "content": system], ["role": "user", "content": user]], temperature: 0.5, completion: completion)
+    }
+
+    /// The same for a whole conversation (`role` and `content` of every message, oldest first).
+    @discardableResult
+    static func chat(settings: AISettings, messages: [[String: String]], temperature: Double, completion: @escaping (Result<String, Error>) -> Void) -> URLSessionDataTask? {
         if settings.provider == .mlx {
-            return chatMLX(settings: settings, system: system, user: user, completion: completion)
+            return chatMLX(settings: settings, messages: messages, temperature: temperature, completion: completion)
         }
         let body: [String: Any] = [
             "model": settings.model,
             "stream": false,
-            "messages": [
-                ["role": "system", "content": system],
-                ["role": "user", "content": user]
-            ],
-            "options": ["temperature": 0.5]
+            "messages": messages,
+            "options": ["temperature": temperature]
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body) else {
             completion(.failure(APIError(message: "Could not build request"))); return nil
@@ -832,15 +835,12 @@ final class OllamaClient {
 
     /// MLX-LM / OpenAI-compatible chat completion.
     @discardableResult
-    private static func chatMLX(settings: AISettings, system: String, user: String,
+    private static func chatMLX(settings: AISettings, messages: [[String: String]], temperature: Double,
                                 completion: @escaping (Result<String, Error>) -> Void) -> URLSessionDataTask? {
         let body: [String: Any] = [
             "model": settings.model,
-            "messages": [
-                ["role": "system", "content": system],
-                ["role": "user", "content": user]
-            ],
-            "temperature": 0.5,
+            "messages": messages,
+            "temperature": temperature,
             "stream": false
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body) else {

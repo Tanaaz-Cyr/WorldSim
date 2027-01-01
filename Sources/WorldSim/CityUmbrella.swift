@@ -34,11 +34,36 @@ enum CityUmbrella: Int, CaseIterable {
 /// One scan holding an umbrella: every motion again with the right arm raised, and the umbrellas cut to its height.
 final class CityUmbrellaHold {
     let palette: MTLBuffer, meshes: [CityGarment]
-    private typealias V = SIMD3<Float>
-    private struct Move { var q: simd_quatf, from: V, to: V; func callAsFunction(_ p: V) -> V { to + q.act(p - from) } }
+    fileprivate typealias V = SIMD3<Float>
+    fileprivate struct Move { var q: simd_quatf, from: V, to: V; func callAsFunction(_ p: V) -> V { to + q.act(p - from) } }
     private static let clavicle: Int32 = 53, upper: Int32 = 54, fore: Int32 = 55, hand: Int32 = 56, spine = 3
 
+    /// An arm carried in a given way: the motions with that arm in them, and what the closed hand holds.
+    struct Arm {
+        let palette: MTLBuffer, side: Float
+        fileprivate let held: Move, grip: SIMD3<Float>, up: SIMD3<Float>, forward: SIMD3<Float>
+        /// Place, shaft and forward direction of the grip in a frame.
+        func hold(_ frame: Int) -> (at: SIMD3<Float>, up: SIMD3<Float>, forward: SIMD3<Float>) {
+            let r = palette.contents().assumingMemoryBound(to: SIMD4<Float>.self) + (frame * 80 + Int(CityUmbrellaHold.hand)) * 3, back = held.q.inverse, rest = SIMD4(grip, 1)
+            func turn(_ v: SIMD3<Float>) -> SIMD3<Float> { let q = SIMD4(back.act(v), 0); return simd_normalize(SIMD3(simd_dot(r[0], q), simd_dot(r[1], q), simd_dot(r[2], q))) }
+            return (SIMD3(simd_dot(r[0], rest), simd_dot(r[1], rest), simd_dot(r[2], rest)), turn(up), turn(forward))
+        }
+    }
+    /// Where the wrist goes and how the shaft and the knuckles lie, from the shoulder, the two arm lengths, the height and the side (−1 or 1) of the arm.
+    typealias Carry = (_ shoulder: SIMD3<Float>, _ upper: Float, _ fore: Float, _ height: Float, _ side: Float) -> (wrist: SIMD3<Float>, shaft: (SIMD3<Float>) -> SIMD3<Float>, forward: SIMD3<Float>)
+
     init?(_ a: CityAvatar, device: MTLDevice) {
+        let H = a.height, small = simd_clamp((1.75 - H) / 0.4, 0, 1); var top = V.zero
+        // The hand in front of the shoulder, about chest high; the canopy sits over the head, clear of it (a child's is larger for its height).
+        guard let arm = Self.arm(a, device: device, carry: { S, l1, l2, H, side in
+            let t = V(side * (0.065 + 0.050 * small), H + (0.31 + 0.06 * small) * H / 1.75, 0.085 + 0.075 * small); top = t
+            return (S + V(-side * 0.030, -0.105 * H / 1.75, 0.92 * min(l1, l2)), { simd_normalize(t - $0) }, V(-side * 0.55, 0.05, 0.85)) }) else { return nil }
+        palette = arm.palette; let held = arm.held, G = held(arm.grip)
+        meshes = CityUmbrella.allCases.compactMap { CityGarment(Self.make($0, grip: G, up: arm.up, top: top, scale: H / 1.75) { held.from + held.q.inverse.act($0 - held.to) }, device: device) }
+        if meshes.count < CityUmbrella.allCases.count { return nil }
+    }
+
+    static func arm(_ a: CityAvatar, device: MTLDevice, carry: Carry) -> Arm? {
         guard a.bones == 80 else { return nil }
         let n = a.vertices.length / 44, raw = a.vertices.contents(); var skin: [(V, SIMD4<Int32>, SIMD4<Float>)] = []
         for i in 0..<n {
@@ -59,12 +84,10 @@ final class CityUmbrellaHold {
         let base = (0..<5).map { joint(Self.hand, 57 + Int32($0) * 3) }; guard let thumb = base[0], let index = base[1] else { return nil }
         let knuckles = base[1...].compactMap { $0 }, K = knuckles.reduce(.zero, +) / Float(knuckles.count), little = knuckles.last!
         let d = simd_normalize(K - W); var t = index - little; if knuckles.count < 2 { t = thumb - K }; t = simd_normalize(t - d * simd_dot(t, d)); let palm = simd_cross(t, d) * -side      // the way the palm faces
-        // Where the hand goes: in front of the shoulder, about chest high; the canopy sits over the head.
-        let l1 = simd_distance(S, E), l2 = simd_distance(E, W), small = simd_clamp((1.75 - H) / 0.4, 0, 1), top = V(side * (0.065 + 0.050 * small), H + (0.31 + 0.06 * small) * H / 1.75, 0.085 + 0.075 * small)      // clear of the head, which is larger for its height in a child
-        let W1 = S + V(-side * 0.030, -0.105 * H / 1.75, 0.92 * min(l1, l2)), grip = K * 0.72 + W * 0.28 + palm * 0.030 * H / 1.75
-        var Q = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), u = V(0, 1, 0)
+        let l1 = simd_distance(S, E), l2 = simd_distance(E, W), way = carry(S, l1, l2, H, side), W1 = way.wrist, grip = K * 0.72 + W * 0.28 + palm * 0.030 * H / 1.75
+        var Q = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), u = V(0, 1, 0), ahead = V(0, 0, 1)
         for _ in 0..<4 {
-            let G = W1 + Q.act(grip - W); u = simd_normalize(top - G); var f = V(-side * 0.55, 0.05, 0.85); f = simd_normalize(f - u * simd_dot(f, u))
+            let G = W1 + Q.act(grip - W); u = way.shaft(G); var f = way.forward; f = simd_normalize(f - u * simd_dot(f, u)); ahead = f
             Q = simd_quatf(simd_float3x3(f, u, simd_cross(f, u)) * simd_float3x3(d, t, simd_cross(d, t)).transpose)
         }
         // Bend the elbow so that shoulder and hand both fit.
@@ -96,9 +119,7 @@ final class CityUmbrellaHold {
                 for r in 0..<3 { rows[k + r] = SIMD4(q[0][r], q[1][r], q[2][r], o[r]) }
             }
         }
-        palette = p
-        let G = held(grip); meshes = CityUmbrella.allCases.compactMap { CityGarment(Self.make($0, grip: G, up: u, top: top, scale: H / 1.75) { held.from + held.q.inverse.act($0 - held.to) }, device: device) }
-        if meshes.count < CityUmbrella.allCases.count { return nil }
+        return Arm(palette: p, side: side, held: held, grip: grip, up: u, forward: ahead)
     }
 
     /// Builds an umbrella open over the head; `rest` takes a point back to the hand's place in the unposed scan.

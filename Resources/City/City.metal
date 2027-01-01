@@ -655,13 +655,14 @@ fragment float4 personFS(POut in [[stage_in]], bool front [[front_facing]], cons
         o = makeSurf(min(h.rgb * I.hair.rgb, 0.62), N, 0.55); o.trans = o.alb * 0.35 * saturate(1.0 - lum(o.alb) * 3.0);
     } else if (in.m == 0) {
         float3 a = body.sample(s, in.uv).rgb; float3 nn = bodyN.sample(s, in.uv).rgb; skinK = smoothstep(0.35, 0.65, nn.z);
+        if (I.cover.x > 0.0 && (int(I.cloth.w * 0.5) & 8) != 0 && abs(in.lp.x) > 0.40 && max(a.g, a.b) > a.r * 0.92) { a = float3(1.42, 0.92, 0.70) * I.skin.w; skinK = 1.0; }      // no surgeon's gloves
         float3 cl = a;
-        float3 dyeC = in.lp.y > I.cloth2.w ? I.cloth.rgb : I.cloth2.rgb; int bits = (I.cover.x > 0.0 || I.cover.x < -0.001) ? int(I.cloth.w * 0.5) : 0; bool leg = in.lp.y <= I.cloth2.w; float strength = dyeC.r < 0.0 ? 0.0 : I.cloth.w - 2.0 * float(bits); bool bare = (bits & (leg ? 2 : 1)) != 0;
+        float3 dyeC = in.lp.y > I.cloth2.w ? I.cloth.rgb : I.cloth2.rgb; int bits = (I.cover.x > 0.0 || I.cover.x < -0.001) ? int(I.cloth.w * 0.5) : 0; bool leg = in.lp.y <= I.cloth2.w; float strength = dyeC.r < 0.0 ? 0.0 : I.cloth.w - 2.0 * float(bits); bool bare = (bits & (leg ? 2 : 1)) != 0, drawnOn = leg && (bits & 4) != 0; if (drawnOn) skinK = 0.0;      // hose over legs that were scanned bare
         if (strength > 0.001) {
             // Re-dye the cloth, and weave it in period fabric.
             float y = lum(a); float3 dye = dyeC;
             float2 fuv = in.uv * 5.5; float3 f = ta.sample(s, fuv, 36).rgb / max(li[36].avg.rgb, 0.02);
-            float fold = clamp(pow(max(y, 0.004) / max(I.anim.w, 0.02), 0.55), 0.45, u.gmap.z > 0.5 ? 1.08 : 1.5);
+            float fold = clamp(pow(max(y, 0.004) / max(I.anim.w, 0.02), 0.55), 0.45, u.gmap.z > 0.5 ? 1.08 : 1.5); if (drawnOn) fold = 0.95;
             cl = bare ? mix(a * I.skin.rgb, dye * mix(1.0, fold, 0.22), 1.0 - skinK) : mix(a, dye * fold * f, strength); if (bare) { a = cl / max(I.skin.rgb, 0.01); nn.xy = mix(float2(0.5), nn.xy, skinK > 0.5 ? 1.0 : 0.35); skinK = 1.0; }
         }
         if ((I.cover.x > 0.0 || I.cover.x < -0.001) && in.lp.y < 0.085) { cl = float3(0.055, 0.036, 0.024) * (0.6 + 0.9 * smoothstep(0.02, 0.35, lum(a))); skinK = 0.0; }      // plain leather shoes

@@ -1565,7 +1565,7 @@ struct NationDetailsDialog: View {
                                                     .font(.system(size: 9.5, weight: .semibold))
                                                     .foregroundColor(c.isCapital ? Theme.amber : Theme.cyan)
                                                     .frame(width: 14)
-                                                if let l = c.leader { LeaderPortrait(leader: l, size: 26).help("Led by \(l.name)") }
+                                                if let l = c.leader { LeaderPortraitButton(leader: l, size: 26) { app.meetLeader(of: c.id) } }
                                                 Text(c.name)
                                                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                                                     .foregroundColor(Theme.text)
