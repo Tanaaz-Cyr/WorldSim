@@ -8,6 +8,8 @@ struct LeaderWord: Codable, Equatable {
     var visitor: Bool
     var text: String
     var day: Double
+    /// What came of it, for the words of a nation's leader.
+    var done: [String]? = nil
 }
 
 /// What is being typed, and whose answer is awaited.
@@ -76,7 +78,7 @@ enum LeaderMind {
          trait(t.strength, low: "Your body is weak or often ailing, and you know it.", high: "You are physically strong and proud of it.")].compactMap { $0 }
     }
 
-    private static func crowd(_ n: Double, era: Int) -> String {
+    static func crowd(_ n: Double, era: Int) -> String {
         if era == 0 { return n < 150 ? "a few hearths, everyone known to you by name" : n < 1000 ? "more hearths than you can count on both hands many times over" : "more people than anyone can count" }
         let r = n < 1000 ? (n / 50).rounded() * 50 : n < 100_000 ? (n / 1000).rounded() * 1000 : (n / 10_000).rounded() * 10_000
         return "about \(Int(max(50, r))) people" + (era < 3 ? ", by the elders' guess," : "")

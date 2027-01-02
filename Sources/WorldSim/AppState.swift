@@ -462,6 +462,9 @@ final class AppState: ObservableObject {
     @Published var faithDesk: FaithDesk?
     @Published var faiths: [Faith] = []
     @Published var saintCandidates: [CityLeader] = []
+    /// The nation whose leader is shown beside the globe, and whether God is speaking to them just now: time stands still then.
+    @Published var leaderNationID: UUID? = nil { didSet { if leaderNationID != oldValue { NationTalk.shared.draft = ""; speakingToNation = false; controller?.leaderPanelChanged() } } }
+    @Published var speakingToNation = false { didSet { if speakingToNation != oldValue { controller?.leaderPageChanged() } } }
     /// The leader's page, with the figure and the conversation, is open in the city window. Time stands still meanwhile.
     @Published var talkingToLeader = false { didSet { if talkingToLeader != oldValue { controller?.leaderPageChanged() } } }
     @Published var cityMapLayout: CityMapLayout? = nil
@@ -920,6 +923,10 @@ final class AppState: ObservableObject {
     func speakToLeader(cityID: UUID, leaderID: UUID, text: String?) {
         controller?.speakToLeader(cityID: cityID, leaderID: leaderID, text: text)
     }
+
+    /// Says something, as God, to the leader of a nation; `nil` asks again for an answer that did not come.
+    func speakToNation(_ id: UUID, leaderID: UUID, text: String?) { controller?.speakToNation(id, leaderID: leaderID, text: text) }
+    func liftDecree(_ d: UUID, of id: UUID) { controller?.liftDecree(d, of: id) }
 
     /// Leaves the battlefield for the globe.
     func leaveBattlefield() { controller?.closeBattleWindow() }

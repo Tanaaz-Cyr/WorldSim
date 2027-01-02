@@ -104,12 +104,20 @@ struct BattleWindowView: View {
                         .overlay(alignment: .bottomLeading) {
                             Button(action: { markers.toggle() }) { HStack(spacing: 5) { Image(systemName: markers ? "circle.circle.fill" : "circle.circle").font(.system(size: 10, weight: .bold)); label("SIDE MARKERS", Color.white.opacity(0.85)) }.foregroundColor(.white.opacity(0.85)).padding(.horizontal, 8).padding(.vertical, 5).background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.black.opacity(0.42))) }.buttonStyle(.plain).padding(10).help("Coloured rings under every unit")
                         }
-                        .overlay { TimelineView(.periodic(from: .now, by: 0.5)) { _ in if let e = ended(b) { ending(b, e) } } }
+                        .overlay { TimelineView(.periodic(from: .now, by: 0.5)) { _ in if let e = ended(b) { ending(b, e) } else if app.paused || app.speed != 1 { start } } }
                         .padding(.horizontal, 16).padding(.bottom, 14)
                 }
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    /// Sets the battle going at 1×, whether the game stood still or ran faster.
+    private var start: some View {
+        VStack { Spacer()
+            Button(action: { app.setSpeed(0) }) { HStack(spacing: 7) { Image(systemName: "play.fill").font(.system(size: 12, weight: .bold)); Text("Start") } }
+                .buttonStyle(ProminentButtonStyle(colors: [Theme.green, Theme.green.opacity(0.8)], height: 38, radius: 11, disabled: false, fontSize: 14.5)).frame(width: 150).padding(.bottom, 14).help("Play the battle at 1×")
+        }
     }
 
     /// The side that won, or 2 for nobody, a few seconds after the last resistance has ceased.

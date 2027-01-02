@@ -47,16 +47,17 @@ enum SoulOrder: Equatable {
         "wait": (["Idle", "Look"], "waiting where God told them to", 90), "look": (["Look"], "looking around", 30), "bless": (["Bless"], "blessing the people", 40)]
 
     /// Takes the orders out of a model's reply: lines of the form `DO: …`. Returns the words without them.
-    static func read(_ raw: String) -> (orders: [SoulOrder], words: String) {
-        var out: [SoulOrder] = [], s = raw
+    static func read(_ raw: String) -> (orders: [SoulOrder], words: String) { let (l, words) = lines(raw); var out: [SoulOrder] = []; for x in l { if let o = order(x), !out.contains(o) { out.append(o) } }; return (out, words) }
+    static func lines(_ raw: String) -> (lines: [String], words: String) {
+        var out: [String] = [], s = raw
         s = s.replacingOccurrences(of: "(?s)<think(ing)?>.*?</think(ing)?>", with: "", options: [.regularExpression, .caseInsensitive]); if let r = s.range(of: "</think>", options: .caseInsensitive) { s = String(s[r.upperBound...]) }
         let pattern = "[\\[\\(`*_#\\-• \\t]*\\bDO[*_]*[ \\t]*[:：][*_]*[ \\t]*([^\\n]+)"
         while let r = s.range(of: pattern, options: .regularExpression) {
-            let line = String(s[r]), body = line.drop { $0 != ":" && $0 != "：" }.dropFirst(); if let o = order(String(body)), !out.contains(o) { out.append(o) }; s.removeSubrange(r)
+            let line = String(s[r]), body = line.drop { $0 != ":" && $0 != "：" }.dropFirst(); out.append(String(body)); s.removeSubrange(r)
         }
         return (out, s.trimmingCharacters(in: .whitespacesAndNewlines))
     }
-    private static func clean(_ s: String) -> String { s.trimmingCharacters(in: CharacterSet(charactersIn: " \t\"“”'‘’`*_[]().,;:<>|")) }
+    static func clean(_ s: String) -> String { s.trimmingCharacters(in: CharacterSet(charactersIn: " \t\"“”'‘’`*_[]().,;:<>|")) }
     private static func order(_ line: String) -> SoulOrder? {
         let t = clean(line), low = t.lowercased(); func rest(_ words: [String]) -> String? { for w in words where low == w || low.hasPrefix(w + " ") || low.hasPrefix(w + ":") { return clean(String(t.dropFirst(w.count))) }; return nil }
         if rest(["leave", "run away", "flee"]) != nil { return .leave }
@@ -74,7 +75,7 @@ enum SoulOrder: Equatable {
         return acts[low] != nil ? .act(low) : nil
     }
     static func form(_ s: String) -> FaithForm? { let w = s.lowercased(); return w.range(of: "\\bone\\b", options: .regularExpression) != nil ? .one : w.contains("many") || w.contains("gods") ? .gods : w.contains("idol") ? .idols : w.contains("spirit") || w.contains("nature") ? .spirits : nil }
-    private static func sex(_ s: String) -> Bool? { let w = s.lowercased(); return w.contains("girl") || w.contains("daughter") || w.contains("female") ? true : w.contains("boy") || w.contains("son") || w == "male" ? false : nil }
+    static func sex(_ s: String) -> Bool? { let w = s.lowercased(); return w.contains("girl") || w.contains("daughter") || w.contains("female") ? true : w.contains("boy") || w.contains("son") || w == "male" ? false : nil }
     /// A name that can stand in a book: letters only, not too long.
     static func title(_ s: String, _ most: Int) -> String? {
         let l = String(s.unicodeScalars.filter { CharacterSet.letters.contains($0) || CharacterSet.nonBaseCharacters.contains($0) || " -'’".unicodeScalars.contains($0) }).split(separator: " ").joined(separator: " ").prefix(most).trimmingCharacters(in: .whitespaces)

@@ -40,6 +40,7 @@ final class RootContainerView: NSView {
     var hintContainer: NSView?
     var loadingContainer: NSView?
     var modalContainer: NSView?
+    var leaderContainer: NSView?
 
     /// Overlay panels and dialogs sit above the planet view. Any click inside a
     /// visible panel box must go to that panel (or be swallowed there) and must
@@ -47,7 +48,7 @@ final class RootContainerView: NSView {
     /// start dragging the world behind it and steal the click from its controls.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let p = convert(point, from: superview)
-        let overlays: [NSView?] = [modalContainer, loadingContainer, dockContainer, rightContainer, leftContainer]
+        let overlays: [NSView?] = [modalContainer, loadingContainer, dockContainer, leaderContainer, rightContainer, leftContainer]
         for case let v? in overlays where !v.isHidden && v.alphaValue > 0.01 {
             if v.frame.contains(p) {
                 if let hit = v.hitTest(p) { return hit }
@@ -72,6 +73,9 @@ final class RootContainerView: NSView {
         let bottomSafe: CGFloat = 20
         leftContainer?.frame = CGRect(x: sideMargin, y: leftTop, width: leftW, height: max(0, b.height - leftTop - bottomSafe))
         rightContainer?.frame = CGRect(x: b.width - sideMargin - rightW, y: 20, width: rightW, height: max(0, b.height - 40))
+        // Left of the right column, so that the land that was clicked, in the middle of the view, stays in sight.
+        let leaderW: CGFloat = 340
+        leaderContainer?.frame = CGRect(x: b.width - sideMargin - rightW - 12 - leaderW, y: 20, width: leaderW, height: max(0, min(620, b.height - 20 - 110)))
         let dockW: CGFloat = 900
         let dockH: CGFloat = 58
         let dockBottom: CGFloat = 18
@@ -98,6 +102,7 @@ final class AppController: NSObject, NSWindowDelegate {
     private var hintContainer: PanelContainer?
     private var loadingContainer: PanelContainer?
     private var modalContainer: PanelContainer?
+    private var leaderContainer: PanelContainer?
 
     private var keyMonitor: Any?
     private var mouseMoveMonitor: Any?
@@ -260,9 +265,10 @@ final class AppController: NSObject, NSWindowDelegate {
         let dock = PanelContainer()
         let hint = PanelContainer()
         let loading = PanelContainer()
-        let modal = PanelContainer()
-        rootView.addSubview(left); rootView.addSubview(right); rootView.addSubview(dock); rootView.addSubview(hint); rootView.addSubview(loading); rootView.addSubview(modal)
-        leftContainer = left; rightContainer = right; dockContainer = dock; hintContainer = hint; loadingContainer = loading; modalContainer = modal
+        let modal = PanelContainer(), leader = PanelContainer()
+        rootView.addSubview(left); rootView.addSubview(right); rootView.addSubview(dock); rootView.addSubview(hint); rootView.addSubview(leader); rootView.addSubview(loading); rootView.addSubview(modal)
+        leftContainer = left; rightContainer = right; dockContainer = dock; hintContainer = hint; loadingContainer = loading; modalContainer = modal; leaderContainer = leader
+        rootView.leaderContainer = leader; leader.isHidden = true; leader.setContent(NationLeaderPanel().environmentObject(state))
         rootView.leftContainer = left
         rootView.rightContainer = right
         rootView.dockContainer = dock
@@ -414,6 +420,7 @@ final class AppController: NSObject, NSWindowDelegate {
         state.nations = []
         state.cities = []
         state.civWars = []
+        state.leaderNationID = nil
         state.selectedNationID = nil
         state.selectedCityID = nil
         state.draftNationID = nil
@@ -686,6 +693,7 @@ final class AppController: NSObject, NSWindowDelegate {
             state.selectedCityID = nil
             renderer.selectedCityID = nil
             state.rightPanelTab = .nations
+            state.leaderNationID = nation.leader == nil ? nil : nation.id
             selectRegion(lat: lat, lon: lon)
             // Centre the view on the selected spot so zooming (+ / −, scroll, pinch)
             // goes straight into that area.
@@ -932,7 +940,7 @@ final class AppController: NSObject, NSWindowDelegate {
 
     /// Time stands still while the player is with a leader.
     func leaderPageChanged() {
-        if state.talkingToLeader {
+        if state.talkingToLeader || state.speakingToNation {
             guard !state.paused else { return }
             state.paused = true; leaderPausedClock = true; pauseChanged()
         } else if leaderPausedClock {
@@ -964,6 +972,37 @@ final class AppController: NSObject, NSWindowDelegate {
                 talk.trouble[leaderID] = "No answer came: \(error.localizedDescription)"
             }
         }
+    }
+
+    // MARK: Talking, as God, with the leader of a nation
+
+    func leaderPanelChanged() {
+        leaderContainer?.isHidden = state.leaderNationID == nil
+        if state.leaderNationID == nil { focusGlobe() }
+    }
+    func liftDecree(_ d: UUID, of id: UUID) { civilization?.liftDecree(nationID: id, d); syncCivilizationUI(force: true); saveSession() }
+
+    func speakToNation(_ id: UUID, leaderID: UUID, text: String?) {
+        let talk = NationTalk.shared
+        guard let civ = civilization, state.aiProvider.isOn, !talk.waiting.contains(leaderID) else { return }
+        if let text { guard civ.addNationWord(nationID: id, leaderID: leaderID, byGod: true, text: String(text.prefix(2000))) else { return }; syncCivilizationUI(force: true) }
+        guard let i = civ.nationIndex(id: id), let leader = civ.nations[i].leader, leader.id == leaderID, let said = leader.talk?.last, said.visitor, let brief = nationBrief(i, civ) else { return }
+        let settings = aiSettings(for: civ.nations[i])
+        guard !settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { talk.trouble[leaderID] = "No AI model is selected in the AI tab."; return }
+        talk.trouble[leaderID] = nil; talk.waiting.insert(leaderID); state.aiRequestCount += 1
+        OllamaClient.chat(settings: settings, messages: LeaderMind.messages(leader.talk ?? [], system: NationMind.prompt(brief)), temperature: 0.7) { [weak self] result in
+            talk.waiting.remove(leaderID); guard let self, let civ = self.civilization else { return }
+            switch result {
+            case .success(let raw): if !civ.answer(nationID: id, leaderID: leaderID, asked: said.text, raw: raw) { talk.trouble[leaderID] = "The model sent no words." }; self.syncCivilizationUI(force: true); self.saveSession()
+            case .failure(let error): talk.trouble[leaderID] = "No answer came: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// What the leader of a nation knows of their people, their neighbours and God's orders.
+    func nationBrief(_ i: Int, _ civ: CivilizationSimulation) -> NationBrief? {
+        let n = civ.nations[i]; guard let l = n.leader, let home = n.capitalCityID.flatMap({ civ.city(id: $0) }) ?? civ.citiesOwned(by: i).first, let town = leaderBrief(home, l, civ) else { return nil }
+        return civ.brief(i, town: town)
     }
 
     // MARK: Talking, as God, with anyone in the street
@@ -1535,6 +1574,7 @@ final class AppController: NSObject, NSWindowDelegate {
             state.civWarHistory = civ.warHistory
         }
         state.civilDays = civ.elapsedDayCount
+        if let id = state.leaderNationID, civ.nations.first(where: { $0.id == id })?.leader == nil { state.leaderNationID = nil }
         if let id = state.warDetailsID, !civ.wars.contains(where: { $0.id == id }) {
             state.warDetailsID = nil
             modalContainer?.isHidden = !state.hasModal
@@ -2127,7 +2167,7 @@ final class AppController: NSObject, NSWindowDelegate {
         removeAIProgress(requestID)
         if aiActiveRequests == 0 {
             if aiAutoPausedSimulation && !aiWasPausedBeforeRequest {
-                if state.talkingToLeader { leaderPausedClock = true } else {      // time goes on when the conversation is over
+                if state.talkingToLeader || state.speakingToNation { leaderPausedClock = true } else {      // time goes on when the conversation is over
                     state.paused = false
                     pauseChanged()
                 }
@@ -2231,7 +2271,7 @@ final class AppController: NSObject, NSWindowDelegate {
             let powerA = civ.militaryPower(forNationIndex: a)
             for b in civ.landNeighbours(ofNationIndex: a) {
                 let nb = civ.nations[b]
-                guard nb.isFounded, nb.isAlive, !civ.atWar(a, b) else { continue }
+                guard nb.isFounded, nb.isAlive, !civ.atWar(a, b), !civ.forbidden(attacker: a, defender: b) else { continue }
                 guard civ.activeWars(forNationIndex: b).isEmpty else { continue }
                 if let lw = nb.lastWarDay, day - lw < 730.5 { continue }
                 let key = pairKey(a, b)
@@ -2613,7 +2653,7 @@ final class AppController: NSObject, NSWindowDelegate {
         Farms: \(n.farms ?? 0) built, \(max(0, CivilizationSimulation.farmIdeas(for: n) - (n.farms ?? 0))) ideas/plots available; next costs \(Int(CivilizationSimulation.farmCost(for: n).rounded())) gold
         Education: literacy \(Int(((n.literacyRate ?? 0) * 100).rounded()))%, \(n.schools ?? 0) schools, \(n.colleges ?? 0) colleges, \(n.universities ?? 0) universities; hospitals \(n.publicFacilities?.hospitals ?? 0), water level \(n.publicFacilities?.water ?? 0), power level \(n.publicFacilities?.power ?? 0), quality of life \(Int(((n.facilityQuality ?? 0) * 100).rounded()))%, facility upkeep funding \(Int(((n.facilityFunding ?? 1.0) * 100).rounded()))%
         Wars: \(wars.isEmpty ? "at peace" : wars.joined(separator: "; "))
-        \(otherNationsBlock)Land neighbours (our military strength \(Int(myPower.rounded()))):
+        \((n.decrees ?? []).isEmpty ? "" : "ORDERS FROM GOD, which the ruler must obey above everything else: " + n.decrees!.map { $0.words(civ.nations) }.joined(separator: "; ") + "\n        ")\(otherNationsBlock)Land neighbours (our military strength \(Int(myPower.rounded()))):
         \(neighbourLines.joined(separator: "\n"))
         Current research: \(currentTech)
         Technologies you may research next:
@@ -2665,7 +2705,10 @@ final class AppController: NSObject, NSWindowDelegate {
         var tradeTarget: UUID? = nil
         // Research choice.
         let wanted = (d.research ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !wanted.isEmpty {
+        let nation = civ.nations[idx]
+        if nation.ordered(.goal) {
+            parts.append("Research: as God ordered")
+        } else if !wanted.isEmpty {
             let avail = TechTree.technologies.filter { civ.techIsAvailable(civ.nations[idx], index: $0.index) }
             let tech = avail.first(where: { $0.name.caseInsensitiveCompare(wanted) == .orderedSame })
                 ?? avail.first(where: { $0.name.lowercased().contains(wanted.lowercased()) || wanted.lowercased().contains($0.name.lowercased()) })
@@ -2702,7 +2745,7 @@ final class AppController: NSObject, NSWindowDelegate {
             parts.append("War: no attack")
         }
         // Town founding.
-        if let found = d.foundCity {
+        if let found = d.foundCity, !nation.ordered(.noTowns), !nation.ordered(.newTown) {
             if found {
                 civ.aiPausedCityFounding.remove(nationID)
                 parts.append("Towns: allowed")
@@ -2725,16 +2768,16 @@ final class AppController: NSObject, NSWindowDelegate {
         }
         // Tax rate.
         let managed = civ.nations[idx].hasTreasury
-        if managed, let tr = d.taxRate {
+        if managed, !nation.ordered(.tax), let tr = d.taxRate {
             let rate = clampd(tr / 100.0, 0.02, 0.45)
             civ.setTaxRate(nationID: nationID, rate: rate)
             parts.append("Tax: set to \(Int((rate * 100).rounded()))%")
         }
         // Per-city taxes: apply model-chosen city rates and the AI balancing
         // policy; higher city taxes push people out, lower taxes pull them in.
-        let cityTaxChanges = civ.applyAICityTaxRates(nationID: nationID, overrides: d.cityTaxes ?? [:])
+        let cityTaxChanges = nation.ordered(.tax) ? 0 : civ.applyAICityTaxRates(nationID: nationID, overrides: d.cityTaxes ?? [:])
         let citiesOwnedCount = civ.cities.filter { $0.ownerIndex == idx }.count
-        if managed, citiesOwnedCount > 0 {
+        if managed, citiesOwnedCount > 0, !nation.ordered(.tax) {
             if let explicit = d.cityTaxes, !explicit.isEmpty {
                 parts.append("City taxes: \(explicit.count) chosen, \(citiesOwnedCount) cities balanced")
             } else {
@@ -2743,7 +2786,8 @@ final class AppController: NSObject, NSWindowDelegate {
         }
         // Policy spending: explicit model rates (percent → share of GDP) merged
         // with the AI need-based proposal for any omitted category.
-        let spendOverrides: [String: Double] = (d.spending ?? [:]).mapValues { clampd($0 / 100.0, 0.0, 0.25) }
+        var spendOverrides: [String: Double] = (d.spending ?? [:]).mapValues { clampd($0 / 100.0, 0.0, 0.25) }
+        for o in nation.decrees ?? [] where o.kind == .spend { if let k = o.key, let v = o.value { for old in spendOverrides.keys where NationOrder.policy(old) == k { spendOverrides[old] = nil }; spendOverrides[k] = v } }
         if managed, let policy = civ.applyAISpendingPolicy(nationID: nationID, overrides: spendOverrides) {
             let pct = { (v: Double) in String(format: "%.1f%%", v * 100) }
             if let raw = d.spending, !raw.isEmpty {

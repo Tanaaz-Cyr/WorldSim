@@ -398,6 +398,17 @@ over territory, resources and ambition.
   the nation window with portrait and traits. They are found as city leaders are: the best of those put forward leads for
   life, and **Choose another leader** lists ten candidates. In war the leader's intelligence decides how the army is drawn up on
   the battlefield; it does not change the strength with which the war itself is reckoned.
+- **Speak to a nation's leader, as God** (`NationTalk.swift`, `NationOrders.swift`) — click a nation's land on the globe and its leader
+  appears beside it: portrait, title, age, husband or wife, children, God's standing orders and a conversation. Say anything; the
+  leader answers through the nation's AI model and always obeys, and what was done stands under the answer. Orders that change the world:
+  leave a nation alone, attack, make peace, make friends, trade (also named goods) or stop trading, give gold, marry someone by name
+  (another ruler, someone of the cities, or a grown-up who is then found), have more children, name the next child, taxes, spending, research towards a goal, farms,
+  new towns, new land, bigger or smaller families, form of government, character, religion, names of nation and cities, and stepping down. Anything
+  else is remembered as a deed and shapes later talks, but changes nothing in the simulation. What cannot be done (gold without a treasury, an unknown nation) is said plainly.
+  Standing orders bind the nation under every later leader, and the AI rulers and automatic wars as well, until the × beside them or a newer word lifts
+  them. Friendship binds both nations. A war that God ordered goes on until God ends it or one side falls; between nations without a common border
+  it may wind down after a year. Time stands still while you type and until the answer has come. Each message is one AI request; AI must be switched on
+  in the AI tab. `WorldSim --king-check copy.plist [pictures]` tests it without a model.
 - **Clothes people own** (`CityCloset.swift`) — everyone has a wardrobe, listed on their card: what they have on and what
   else they own. Outfits come apart into pieces (something on the body, a coat or waistcoat, a cloak or shawl, an apron,
   something on the head) that go together in any mix. Tell people to change, to put on or to take off a piece, and they do it before
@@ -1857,7 +1868,7 @@ away and run for their own rear, others raise their hands and go down on their k
 vehicles standing and riders dismount; those with the enemy upon them, or under modern fire, surrender more often. People who run
 can still be cut down or caught, but nobody harms those who have surrendered. The battle is over as soon as one side has nobody left who still
 fights, though the war may go on: the window says who won and how many fell, ran away and surrendered on each side,
-the victors cheer, stand guard over the prisoners, and free their own who had been taken. A few seconds later a **Battle ended** panel shows the winner, their leader and plan, and for both sides how many took the field, fell, ran away, surrendered and are left standing. **Go back** (or Return) closes the battlefield and returns to the globe; **Stay on the battlefield** puts the panel away and leaves a Go back button at the top. When the war itself ends first, the losing army gives up within moments. Leaving the window and coming back within 30 days of game time shows the same battle with its
+the victors cheer, stand guard over the prisoners, and free their own who had been taken. A few seconds later a **Battle ended** panel shows the winner, their leader and plan, and for both sides how many took the field, fell, ran away, surrendered and are left standing. **Go back** (or Return) closes the battlefield and returns to the globe; **Stay on the battlefield** puts the panel away and leaves a Go back button at the top. While the game is paused or runs at any other speed, a **Start** button at the bottom of the battlefield sets it going at 1×. When the war itself ends first, the losing army gives up within moments. Leaving the window and coming back within 30 days of game time shows the same battle with its
 dead; after that, or when another war was watched in between, a new one is fought. Guns, bombs and missiles leave craters, smoke and wrecks.
 Fleets fight offshore when the front is near the sea and aircraft duel, bomb and strafe above it.
 Land, sea, trees, light, shadows, clouds, fog, wet or snowy ground and wind are those of the front
@@ -2379,6 +2390,9 @@ Sources/WorldSim/
   CityUmbrella.swift           Umbrellas of each age, who owns one, and the raised arm that holds it
   CitySceneRenderer.swift      City Metal renderer, sun/weather lighting, shadow map, orbit/zoom view, window drag handle
   CityLeader.swift             City leaders: traits, candidates, succession, portraits and the views that show them
+  NationOrders.swift           God's orders to leaders of nations: reading them, standing orders, families, the leader's voice
+  NationTalk.swift             The leader's panel beside the globe
+  KingTool.swift               --king-check
   NationLeader.swift           Leaders of nations: titles, succession, the card in the nation window
   LeaderTalk.swift             Conversation with a leader: knowledge of each age, the brief for the model, the leader's page
   CityLeaderProps.swift        What leaders of each age carry in their hand

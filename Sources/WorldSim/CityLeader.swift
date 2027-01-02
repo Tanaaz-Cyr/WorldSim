@@ -30,6 +30,8 @@ struct CityLeader: Codable, Identifiable, Equatable {
     var chosenByPlayer: Bool?
     /// What the player and this person have said to each other (see LeaderTalk.swift).
     var talk: [LeaderWord]?
+    /// Husband or wife and children, for the leaders of nations.
+    var family: LeaderFamily?
 
     func age(on day: Double) -> Int { max(0, Int((day - bornDay) / 365.2425)) }
 }

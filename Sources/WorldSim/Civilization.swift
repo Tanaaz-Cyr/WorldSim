@@ -743,6 +743,11 @@ struct Nation: Codable, Identifiable {
     var leader: CityLeader? = nil
     var leaderCandidates: [CityLeader]? = nil
     var leaderSerial: Int? = nil
+    /// What God has ordered and still holds, and what came of God's words (see NationOrders.swift).
+    var decrees: [NationDecree]? = nil
+    var deeds: [NationDeed]? = nil
+
+    func ordered(_ k: NationDecree.Kind, _ other: UUID? = nil) -> Bool { decrees?.contains { $0.kind == k && (other == nil || $0.nation == other) } ?? false }
 
     init(name: String, color: NationColor, attributes: NationAttributes, government: GovernmentType) {
         self.name = name
@@ -1391,6 +1396,7 @@ final class CivilizationSimulation {
         // far-flung territory that lies outside every city's reach.
         enforceCityBounds()
         updateLeaders()      // saves from before cities had leaders
+        updateHouses()
         updateFaiths()
         lastCityBoundsDay = elapsedDays
         for i in nations.indices where nations[i].isFounded {
@@ -1702,6 +1708,8 @@ final class CivilizationSimulation {
     /// The available technology that would be finished soonest: the cheapest one
     /// once the slowdown for being ahead of its time is counted.
     private func autoPickAvailable(_ nation: inout Nation) -> Int? {
+        // What God told them to find out comes first, with everything it rests on.
+        if let goal = nation.decrees?.last(where: { $0.kind == .goal })?.tech, let next = TechTree.chain(to: goal).first(where: { techIsAvailable(nation, index: $0) }) { return next }
         var best: Int? = nil
         var bestCost = Double.greatestFiniteMagnitude
         let year = civYear()
@@ -3013,6 +3021,7 @@ final class CivilizationSimulation {
             return "No deal — nation unavailable"
         }
         if hasWar(a, b) { return "No deal — the two nations are at war" }
+        if barred(a, b) { return "No deal — God has forbidden this trade" }
         let lo = min(a, b), hi = max(a, b)
         if let ti = tradeLinks.firstIndex(where: { $0.a == lo && $0.b == hi }) {
             tradeLinks[ti].strength = min(1.0, tradeLinks[ti].strength + 0.20)
@@ -3409,6 +3418,11 @@ final class CivilizationSimulation {
         var exported = [Double](repeating: 0, count: count * R)
         var imported = [Double](repeating: 0, count: count * R)
         var transfers: [ResourceTransfer] = []
+        // Goods that God told a nation to trade go to that partner before anyone else has a share.
+        for a in 0..<count where alive[a] { for d in nations[a].decrees ?? [] where d.kind == .trade && d.goods?.isEmpty == false {
+            guard let b = d.nation.flatMap({ nationIndex(id: $0) }), b < count, alive[b], !hasWar(a, b), tradeLinks.contains(where: { $0.a == min(a, b) && $0.b == max(a, b) && $0.strength > 0 }) else { continue }
+            for t in d.goods!.compactMap(ResourceType.init(rawValue:)) { let ri = t.atlasIndex; for (x, y) in [(a, b), (b, a)] { let f = min(surplus[x * R + ri], deficit[y * R + ri]); guard f > 1e-6 else { continue }
+                surplus[x * R + ri] -= f; deficit[y * R + ri] -= f; exported[x * R + ri] += f; imported[y * R + ri] += f; transfers.append(ResourceTransfer(exporter: x, importer: y, resourceIndex: ri, amount: f)) } } } }
         for link in tradeLinks {
             let a = min(link.a, link.b), b = max(link.a, link.b)
             guard a >= 0, b < count, a != b, alive[a], alive[b], link.strength > 0 else { continue }
@@ -3875,7 +3889,7 @@ final class CivilizationSimulation {
         let hasLiving = nations.contains { $0.isFounded && $0.isAlive }
         guard hasLiving else { return }
         countCities()
-        defer { countCities(); updateLeaders(); updateFaiths() }
+        defer { countCities(); updateLeaders(); updateHouses(); updateFaiths() }
         advanceContinuous(dtDays: dtDays, weather: w)
         pendingSpatialDays += dtDays
         // Spatial work normally runs in 0.125-day chunks. Very large steps (year
@@ -4146,6 +4160,197 @@ final class CivilizationSimulation {
         guard let i = nations.firstIndex(where: { $0.id == nationID }), let home = nations[i].capitalCityID.flatMap({ city(id: $0) }) ?? cities.first(where: { $0.ownerIndex == i }), NationLeadership.appoint(candidateID, in: &nations[i], capital: home, day: elapsedDays) else { return false }
         updateLeaders(); revision += 1
         return true
+    }
+
+    // MARK: The word of God to those who lead nations
+
+    private func bound(_ a: Int, _ k: NationDecree.Kind, _ b: Int) -> Bool { nations[a].ordered(k, nations[b].id) }
+    /// Whether God's word keeps one nation from attacking another.
+    func forbidden(attacker a: Int, defender b: Int) -> Bool { nations[a].ordered(.peaceful) || bound(a, .spare, b) || bound(a, .friend, b) || bound(b, .friend, a) }
+    private func barred(_ a: Int, _ b: Int) -> Bool { bound(a, .embargo, b) || bound(b, .embargo, a) }
+    private func commanded(_ w: CivWar) -> Bool { bound(w.attacker, .war, w.defender) || bound(w.defender, .war, w.attacker) }
+    private func living(_ i: Int) -> Bool { nations[i].isFounded && nations[i].isAlive }
+
+    /// Trade that God ordered stays strong, and trade that God forbade does not grow again.
+    private func keepTrade() {
+        for a in nations.indices where living(a) { for d in nations[a].decrees ?? [] { guard let b = d.nation.flatMap({ nationIndex(id: $0) }) else { continue }; let lo = min(a, b), hi = max(a, b)
+            switch d.kind {
+            case .embargo: tradeLinks.removeAll { $0.a == lo && $0.b == hi }
+            case .trade, .friend: if let k = tradeLinks.firstIndex(where: { $0.a == lo && $0.b == hi }) { tradeLinks[k].strength = max(tradeLinks[k].strength, d.kind == .trade ? 0.7 : 0.4) }
+            default: break } } }
+    }
+
+    /// Something said between God and the leader of a nation. False when that leader no longer leads.
+    @discardableResult
+    func addNationWord(nationID: UUID, leaderID: UUID, byGod: Bool, text: String) -> Bool {
+        guard let i = nationIndex(id: nationID), nations[i].leader?.id == leaderID else { return false }
+        nations[i].leader!.talk = Array(((nations[i].leader!.talk ?? []) + [LeaderWord(visitor: byGod, text: text, day: elapsedDays)]).suffix(120)); revision += 1; return true
+    }
+    /// Writes under a leader's last words what came of them.
+    func noteDone(nationID: UUID, leaderID: UUID, _ done: [String]) {
+        guard !done.isEmpty, let i = nationIndex(id: nationID) else { return }
+        func mark(_ l: inout CityLeader) { if let k = l.talk?.indices.last { l.talk![k].done = done } }
+        if nations[i].leader?.id == leaderID { mark(&nations[i].leader!) } else if let k = nations[i].leaderCandidates?.firstIndex(where: { $0.id == leaderID }) { mark(&nations[i].leaderCandidates![k]) }; revision += 1
+    }
+    private func deed(_ i: Int, _ text: String) { nations[i].deeds = Array(((nations[i].deeds ?? []) + [NationDeed(day: elapsedDays, text: text)]).suffix(80)) }
+
+    /// The nations someone means: by name, or everyone and the neighbours.
+    private func meant(_ s: String, by i: Int) -> [Int] {
+        func plain(_ s: String) -> String { s.lowercased().folding(options: .diacriticInsensitive, locale: nil).replacingOccurrences(of: "^the ", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
+        let n = plain(s), others = nations.indices.filter { $0 != i && living($0) }; guard !n.isEmpty else { return [] }
+        if n.contains("neighbo") { return landNeighbours(ofNationIndex: i) }; if ["everyone", "everybody", "all", "all nations", "anyone", "others"].contains(n) { return others }
+        let first = { (k: Int) in RoyalHouse.first(plain(self.nations[k].name)) }
+        return (others.first { plain(nations[$0].name) == n } ?? others.first { plain(nations[$0].name).contains(n) && n.count > 2 || n.contains(plain(nations[$0].name)) } ?? others.first { first($0) == RoyalHouse.first(n) } ?? others.first { k in nations[k].leader.map { plain($0.name) == n } ?? false }).map { [$0] } ?? []
+    }
+    private func decree(_ i: Int, _ k: NationDecree.Kind, _ b: Int? = nil, goods: [String]? = nil, tech: Int? = nil, key: String? = nil, value: Double? = nil) {
+        let other = b.map { nations[$0].id }; var l = nations[i].decrees ?? []; l.removeAll { $0.kind == k && $0.nation == other && $0.key == key }
+        l.append(NationDecree(kind: k, nation: other, goods: goods, tech: tech, key: key, value: value, day: elapsedDays)); nations[i].decrees = l
+    }
+    private func lift(_ i: Int, _ kinds: [NationDecree.Kind], _ b: Int? = nil) { let other = b.map { nations[$0].id }; nations[i].decrees?.removeAll { kinds.contains($0.kind) && (b == nil || $0.nation == other) } }
+    /// Lifts one standing order.
+    func liftDecree(nationID: UUID, _ id: UUID) { guard let i = nationIndex(id: nationID), let d = nations[i].decrees?.first(where: { $0.id == id }) else { return }; nations[i].decrees!.removeAll { $0.id == id }; deed(i, "God lifted an order: \(d.words(nations))"); revision += 1 }
+    private func endWar(_ a: Int, _ b: Int, _ why: String) -> Bool {
+        let l = wars.filter { $0.attacker == a && $0.defender == b || $0.attacker == b && $0.defender == a }; guard !l.isEmpty else { return false }
+        for w in l { recordWarEnd(w, winner: nil, endDay: elapsedDays, reason: why) }; wars.removeAll { w in l.contains { $0.id == w.id } }; nations[a].lastWarDay = elapsedDays; nations[b].lastWarDay = elapsedDays; lift(a, [.war], b); lift(b, [.war], a); return true
+    }
+
+    /// Carries out what God asked of a nation's leader. Tells what was done, and plainly what could not be.
+    func obeyNation(_ id: UUID, _ orders: [NationOrder]) -> [String] {
+        guard let i = nationIndex(id: id), living(i), nations[i].leader != nil else { return [] }; var out: [String] = []; let day = elapsedDays, me = nations[i].name
+        func say(_ s: String) { out.append(s); deed(i, s) }
+        func not(_ s: String) { out.append("Not done: " + s) }
+        func each(_ s: String, _ act: (Int) -> Void) { let l = meant(s, by: i); if l.isEmpty { not(s.isEmpty ? "no nation was named" : "there is no nation called \(s)") } else { l.forEach(act) } }
+        for o in orders { switch o {
+            case .spare(let s):
+                if s.isEmpty || ["everyone", "everybody", "anyone", "all"].contains(s.lowercased()) { for b in nations.indices where b != i { _ = endWar(i, b, "God told \(me) to fight nobody") }; lift(i, [.war]); decree(i, .peaceful); say("\(me) will attack nobody"); continue }
+                each(s) { b in let w = endWar(i, b, "God told \(me) to let \(nations[b].name) be"); lift(i, [.war], b); if !bound(i, .friend, b) { decree(i, .spare, b) }; say("\(me) will not attack \(nations[b].name)\(w ? "; their war is over" : "")") }
+            case .peace(let s):
+                let foes = nations.indices.filter { $0 != i && hasWar(i, $0) }, l = s.isEmpty || ["everyone", "all", "everybody"].contains(s.lowercased()) ? foes : meant(s, by: i); if l.isEmpty { not(s.isEmpty || !foes.isEmpty ? "no such nation to make peace with" : "\(me) is not at war") }
+                for b in l { if endWar(i, b, "God told \(me) to make peace") { say("Peace between \(me) and \(nations[b].name)") } else { if !bound(i, .friend, b) { decree(i, .spare, b) }; say("\(me) keeps the peace with \(nations[b].name)") } }
+            case .friend(let s): each(s) { b in let w = endWar(i, b, "God made \(me) and \(nations[b].name) friends"); lift(i, [.war, .spare, .embargo], b); lift(b, [.war, .embargo], i); decree(i, .friend, b); let t = makeTradeDeal(a: i, b: b).hasPrefix("Trade"); deed(b, "\(me) became friends with \(nations[b].name) at God's word"); say("\(me) and \(nations[b].name) are friends\(w ? "; their war is over" : "")\(t ? " and trade with each other" : ", though no trade route reaches yet")") }
+            case .attack(let s): each(s) { b in
+                lift(i, [.spare, .friend, .trade, .peaceful], b); lift(i, [.peaceful]); lift(b, [.friend, .trade], i); decree(i, .war, b); let n = nations[b].name
+                if hasWar(i, b) { say("\(me) fights on against \(n)") } else { beginWar(attacker: i, defender: b, day: day, cause: "God told the leader of \(me) to go to war with \(n)."); say("\(me) is at war with \(n)\(sharesBorder(i, b) ? "" : "; they share no border, so no land can change hands")") } }
+            case .trade(let s, let w):
+                let g = w.flatMap(NationOrder.goods), lost = w.filter { NationOrder.goods($0).isEmpty }; each(s.isEmpty ? "neighbours" : s) { b in let n = nations[b].name; if hasWar(i, b) { not("\(me) is at war with \(n)"); return }
+                    lift(i, [.embargo], b); lift(b, [.embargo], i); let open = makeTradeDeal(a: i, b: b).hasPrefix("Trade"); decree(i, .trade, b, goods: g.isEmpty ? nil : g.map(\.rawValue)); keepTrade()
+                    func spare(_ k: Int, _ t: ResourceType) -> Bool { resourceReport(forNationIndex: k)?.lines.contains { $0.type == t && $0.mined + $0.farmed - $0.used > 0.005 } ?? false }; let none = g.filter { !spare(i, $0) && !spare(b, $0) }
+                    say(open ? "\(me) trades with \(n)\(g.isEmpty ? "" : ", first of all in \(g.map { $0.displayName.lowercased() }.joined(separator: ", "))")" : "\(me) will trade with \(n) as soon as a route reaches them"); if !none.isEmpty { out.append("Neither has any \(none.map { $0.displayName.lowercased() }.joined(separator: " or ")) to spare yet") } }
+                if !lost.isEmpty { not("\(lost.joined(separator: ", ")) \(lost.count == 1 ? "is" : "are") not among the goods nations trade") }
+            case .embargo(let s): each(s) { b in lift(i, [.trade], b); lift(b, [.trade], i); decree(i, .embargo, b); keepTrade(); say("\(me) no longer trades with \(nations[b].name)") }
+            case .give(let s, let x): each(s) { b in
+                guard nations[i].hasTreasury, nations[b].hasTreasury else { not("\(nations[i].hasTreasury ? nations[b].name : me) has no treasury"); return }; let g = min(x, max(0, nations[i].treasury)).rounded(); guard g >= 1 else { not("the treasury of \(me) is empty"); return }
+                nations[i].treasury -= g; nations[b].treasury += g; deed(b, "\(me) gave \(nations[b].name) \(Int(g)) gold at God's word"); say("\(me) gave \(nations[b].name) \(Int(g)) gold\(g < x ? ", all it had" : "")") }
+            case .lift(let s):
+                if ["everything", "all", "everyone", ""].contains(s.lowercased()) { nations[i].decrees = nil; say("God lifted every order from \(me)") } else { each(s) { b in lift(i, [.spare, .friend, .war, .embargo, .trade], b); say("God's orders about \(nations[b].name) no longer hold") } }
+            case .marry(let n, let from): wed(i, n, from, say, not)
+            case .children(let k):
+                if nations[i].leader!.family?.partner(day) == nil { wed(i, nil, nil, say, not) }; guard var f = nations[i].leader!.family, f.partner(day) != nil else { continue }
+                var r = SplitMix64(seed: UInt64(bitPattern: Int64(day * 8)) ^ UInt64(i)); f.wish = min(20, k); f.next = min(f.next ?? .infinity, day + 280 + 90 * Double(r.nextFloat())); nations[i].leader!.family = f; say("\(nations[i].leader!.name) will have \(k == 1 ? "another child" : "\(k) more children")")
+            case .nameChild(let n, let girl): var f = nations[i].leader!.family ?? LeaderFamily(); f.name = n; f.girl = girl; nations[i].leader!.family = f; say("The next child of \(nations[i].leader!.name) will be called \(n)")
+            case .tax(let c):
+                guard nations[i].hasTreasury else { not("\(me) has no taxes yet; they come with Taxation and a second city"); continue }; let old = nations[i].effectiveTaxRate, r: Double; switch c { case .to(let p): r = clampd(p / 100, 0.02, 0.45); case .more: r = clampd(old + 0.05, 0.02, 0.45); case .less: r = clampd(old - 0.05, 0.02, 0.45) }
+                nations[i].taxRateOverride = r; for ci in cities.indices where cities[ci].ownerIndex == i { cities[ci].taxRate = nil }; decree(i, .tax, value: r); say("Taxes in \(me) go from \(Int((old * 100).rounded()))% to \(Int((r * 100).rounded()))%")
+            case .spend(let k, let c):
+                guard nations[i].hasTreasury else { not("\(me) has no treasury yet; it comes with Taxation and a second city"); continue }; if nations[i].spendingPolicy == nil { applyAISpendingPolicy(nationID: id, overrides: [:]) }; guard var p = nations[i].spendingPolicy else { continue }
+                let path: WritableKeyPath<SpendingPolicy, Double> = ["military": \.military, "education": \.education, "health": \.health, "science": \.science, "culture": \.culture, "law_order": \.lawOrder, "welfare": \.welfare][k] ?? \.administration, old = p[keyPath: path], v: Double
+                switch c { case .to(let x): v = clampd(x / 100, 0, 0.25); case .more: v = clampd(max(old * 1.6, old + 0.01), 0, 0.25); case .less: v = old * 0.5 }; p[keyPath: path] = v; nations[i].spendingPolicy = p; decree(i, .spend, key: k, value: v); say("\(me) spends \(String(format: "%.1f", v * 100))% of its income on \(k.replacingOccurrences(of: "law_order", with: "law and order")) instead of \(String(format: "%.1f", old * 100))%")
+            case .research(let s):
+                guard let t = art(s, for: nations[i]) else { not("\"\(s)\" is nothing the people could find out"); continue }; decree(i, .goal, tech: t.index)
+                let steps = TechTree.chain(to: t.index).filter { !nations[i].researched[$0] }; if let g = autoPickAvailable(&nations[i]) { nations[i].currentTech = g }; say("The people of \(me) set out to find \(t.name)\(steps.count > 1 ? ", with \(steps.count - 1) other \(steps.count == 2 ? "thing" : "things") that must come first" : "")")
+            case .farm: let free = Self.farmIdeas(for: nations[i]) - (nations[i].farms ?? 0); if buildFarm(nationID: id) { say("\(me) laid out a new farm") } else { not(free <= 0 ? "the people know no way to farm more land yet" : "a farm costs \(Int(Self.farmCost(for: nations[i]))) gold, more than \(me) has") }
+            case .town(let yes):
+                if !yes { lift(i, [.newTown]); decree(i, .noTowns); say("\(me) founds no more towns"); continue }
+                lift(i, [.noTowns]); let n = nations[i], held = cities.filter { $0.ownerIndex == i }.count; decree(i, .newTown, value: Double(held)); nations[i].cityFoundBudget = max(n.cityFoundBudget, cityFoundingInterval(n) * 365.2425); let settlers = 85 + n.attributes.fertility * 65 + n.attributes.hardWork * 35 + 260, most = cities.filter { $0.ownerIndex == i }.map(\.population).max() ?? 0
+                let wait = held >= 2 + Int(n.population / 500) + n.government.cityCapacityBonus ? "once there are more people to fill it" : most < settlers ? "once the largest city has \(Int(settlers)) people" : held >= 2 && !n.hasTreasury ? "once there is a treasury to pay for it" : ""
+                say(wait.isEmpty ? "Settlers of \(me) look for a place for a new town" : "\(me) will found a new town \(wait)")
+            case .land(let yes): if yes { lift(i, [.noLand]); nations[i].expansionBudget = 12; say("The people of \(me) spread to new land where there is any") } else { decree(i, .noLand); say("\(me) settles no more land") }
+            case .births(let more): nations[i].attributes.fertility = clampd(nations[i].attributes.fertility + (more ? 0.25 : -0.25), 0.05, 1); say("The families of \(me) have \(more ? "more" : "fewer") children from now on")
+            case .government(let s): guard let g = NationOrder.rule(s) else { not("nobody knows a government called \(s)"); continue }; if g == nations[i].government { not("\(me) is already ruled as a \(g.displayName)"); continue }; nations[i].government = g; say("\(me) is now a \(g.displayName)")
+            case .temper(let s): guard let t = NationOrder.temper(s) else { continue }; nations[i].attributes[keyPath: t.path] = clampd(nations[i].attributes[keyPath: t.path] + t.by, 0.02, 1); say("\(me) becomes \(t.now)")
+            case .faith(let n, let form):
+                func plain(_ t: String) -> String { t.lowercased().replacingOccurrences(of: "^the ", with: "", options: .regularExpression) }; let mine = cities.indices.filter { cities[$0].ownerIndex == i }; guard let home = mine.first(where: { cities[$0].id == nations[i].capitalCityID }) ?? mine.first else { continue }; let fid: UUID, name: String
+                if let f = faiths.first(where: { plain($0.name) == plain(n) }) ?? faiths.first(where: { plain($0.name).count > 3 && (plain(n).contains(plain($0.name)) || plain($0.name).contains(plain(n))) }) { fid = f.id; name = f.name }
+                else { var r = SplitMix64(seed: UInt64(bitPattern: Int64(day)) ^ UInt64(i * 977)); var f = FaithHistory.make(form ?? .one, biome: biome(ofCity: cities[home]), city: cities[home].name, day: day, &r); f.name = n; guard introduceFaith(f, cityID: cities[home].id) else { continue }; fid = f.id; name = n }
+                for c in mine { win(c, fid, c == home ? 0.45 : 0.3) }; count(); say("\(nations[i].leader!.name) and many of the people of \(me) took up \(name)")
+            case .nameNation(let n): if nations.contains(where: { $0.name.lowercased() == n.lowercased() }) { not("there is already a nation called \(n)"); continue }; nations[i].name = n; say("\(me) is now called \(n)")
+            case .nameCity(let a, let b): guard let c = cities.indices.first(where: { cities[$0].ownerIndex == i && cities[$0].name.lowercased() == a.lowercased() }) ?? cities.indices.first(where: { cities[$0].ownerIndex == i && ["capital", "the capital", "your city", ""].contains(a.lowercased()) && cities[$0].id == nations[i].capitalCityID }) else { not("\(me) has no city called \(a)"); continue }; let was = cities[c].name; cities[c].name = b; say("\(was) is now called \(b)")
+            case .stepDown(let n):
+                guard let l = nations[i].leaderCandidates, let home = nations[i].capitalCityID.flatMap({ city(id: $0) }) ?? cities.first(where: { $0.ownerIndex == i }) else { continue }; let old = nations[i].leader!.name, next = n.flatMap { n in l.first { $0.name.lowercased() == n.lowercased() } ?? l.first { RoyalHouse.first($0.name).lowercased() == RoyalHouse.first(n).lowercased() } } ?? l.max { $0.traits.overall < $1.traits.overall }
+                guard let next, NationLeadership.appoint(next.id, in: &nations[i], capital: home, day: day) else { continue }; updateLeaders(); updateHouses(); say("\(old) stepped down and \(next.name) leads \(me)")
+            case .deed(let t): say(t.prefix(1).uppercased() + t.dropFirst())
+            } }
+        updateHouses(); revision += 1; return out
+    }
+
+    /// Writes down a leader's answer and has done what God asked. False when nothing was said.
+    func answer(nationID id: UUID, leaderID: UUID, asked: String, raw: String) -> Bool {
+        guard let i = nationIndex(id: id), let l = nations[i].leader, l.id == leaderID else { return true }
+        let (read, words) = NationOrder.read(raw), said = LeaderMind.spoken(words, name: l.name), others = nations.indices.filter { $0 != i && living($0) }.map { nations[$0].name }, orders = NationOrder.complete(read, with: NationOrder.guess(NationOrder.pointing(asked, earlier: (l.talk ?? []).dropLast().map(\.text), nations: others), nations: others))
+        if said.isEmpty, orders.isEmpty { return false }
+        addNationWord(nationID: id, leaderID: leaderID, byGod: false, text: said.isEmpty ? "It is done." : said); noteDone(nationID: id, leaderID: leaderID, obeyNation(id, orders)); return true
+    }
+
+    /// Everything a leader knows of the nation they lead; `town` is the city they live in.
+    func brief(_ i: Int, town: LeaderBrief) -> NationBrief {
+        let n = nations[i]; var b = NationBrief(nation: n, town: town); let near = Set(landNeighbours(ofNationIndex: i)), links = Dictionary(tradePartners(ofNationIndex: i).map { ($0.nationIndex, $0.strength) }, uniquingKeysWith: max), mine = militaryPower(forNationIndex: i)
+        func far(_ k: Int) -> Double { guard let a = n.capitalCityID.flatMap({ city(id: $0) }), let b = nations[k].capitalCityID.flatMap({ city(id: $0) }) else { return 999 }; return Self.distanceDegrees(lat1: a.lat, lon1: a.lon, lat2: b.lat, lon2: b.lon) }
+        let all = nations.indices.filter { $0 != i && living($0) }.sorted { far($0) < far($1) }, known = Set(all.filter { near.contains($0) || hasWar(i, $0) || links[$0] != nil || n.decrees?.contains { [id = nations[$0].id] d in d.nation == id } ?? false }.prefix(14) + all.prefix(6))
+        b.others = all.filter(known.contains).map { k in let m = nations[k], p = militaryPower(forNationIndex: k); return "\(m.name), led by \(m.leader.map { "\(m.leaderTitle) \($0.name) (\($0.female ? "woman" : "man"))" } ?? "someone unknown"): \(near.contains(k) ? "a neighbour" : "further off"), \(hasWar(i, k) ? "AT WAR with you" : bound(i, .friend, k) || bound(k, .friend, i) ? "your friends" : "at peace with you")\(links[k].map { $0 > 0.5 ? ", much trade" : ", some trade" } ?? ""), \(p > mine * 1.3 ? "stronger than you" : p < mine * 0.75 ? "weaker than you" : "about as strong as you")" }
+        b.far = all.filter { !known.contains($0) }.map { nations[$0].name }; b.decrees = (n.decrees ?? []).map { $0.words(nations) }; b.cities = cities.filter { $0.ownerIndex == i }.map(\.name)
+        if let r = resourceReport(forNationIndex: i) { b.spare = r.lines.filter { $0.mined + $0.farmed - $0.used > 0.01 }.prefix(8).map { $0.type.displayName.lowercased() }; b.lack = r.lines.filter { $0.mined + $0.farmed < 0.01 && $0.imported > 0.005 }.prefix(6).map { $0.type.displayName.lowercased() } }
+        var seen = Set<String>(); b.studies = TechTree.technologies.filter { techIsAvailable(n, index: $0.index) }.sorted { $0.cost < $1.cost }.map { TechTree.baseName($0.name) }.filter { seen.insert($0).inserted }.prefix(14).map { $0 }; return b
+    }
+
+    /// What someone means by the name of an art: the first step of it that is not known yet.
+    private func art(_ s: String, for n: Nation) -> Technology? {
+        let w = s.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .\"'")), open = TechTree.technologies.filter { !n.researched[$0.index] }; guard w.count > 2 else { return nil }; func base(_ t: Technology) -> String { TechTree.baseName(t.name).lowercased() }
+        let near = open.sorted { ($0.era, $0.tier, $0.index) < ($1.era, $1.tier, $1.index) }, stem = w.hasSuffix("s") ? String(w.dropLast()) : w
+        return near.first { $0.name.lowercased() == w } ?? near.first { base($0) == w } ?? near.first { base($0).contains(stem) } ?? near.first { base($0).count > 4 && w.contains(base($0)) } ?? near.first { t in w.split(separator: " ").contains { $0.count > 4 && base(t).split(separator: " ").contains($0) } }
+    }
+
+    /// Marries a leader to whoever God named: another ruler, someone of the cities who is known by name, or a grown-up of that name.
+    private func wed(_ i: Int, _ name: String?, _ from: String?, _ say: (String) -> Void, _ not: (String) -> Void) {
+        let day = elapsedDays, l = nations[i].leader!, y = RoyalHouse.year; var f = l.family ?? RoyalHouse.begin(l, day: day); let old = f.partner(day)
+        let asked = name.flatMap { n -> String? in let p = n.replacingOccurrences(of: "^(queen|king|chief|elder|president|consul|high priestess|high priest|lady|lord|princess|prince|the) ", with: "", options: [.regularExpression, .caseInsensitive]); return ["anyone", "someone", "a woman", "a man", "this woman", "this man", "woman", "man", "somebody"].contains(p.lowercased()) ? nil : p }, low = asked?.lowercased(), one = low.map(RoyalHouse.first)
+        func called(_ n: String) -> Bool { low == n.lowercased() || one == RoyalHouse.first(n).lowercased() && !(low!.contains(" ") && n.contains(" ")) }
+        var s: LeaderFamily.Member?; let there = from.flatMap { meant($0, by: i).first }
+        if low != nil, let b = nations.indices.first(where: { $0 != i && living($0) && (there == nil || there == $0) && nations[$0].leader.map { called($0.name) } ?? false }) {
+            let q = nations[b].leader!; s = .init(name: q.name, female: q.female, born: q.bornDay, dies: q.diesDay, portrait: q.portrait, from: nations[b].name, rules: nations[b].id)
+            var g = q.family ?? RoyalHouse.begin(q, day: day); g.spouse = .init(name: l.name, female: l.female, born: l.bornDay, dies: l.diesDay, portrait: l.portrait, from: nations[i].name, rules: nations[i].id); g.next = nil; g.wish = 0; nations[b].leader!.family = g; deed(b, "\(q.name) married \(l.name) of \(nations[i].name) at God's word")
+        }
+        if s == nil, low != nil { for ci in cities.indices where cities[ci].ownerIndex == there ?? i { guard let k = cities[ci].souls?.firstIndex(where: { called($0.life.name) && day < $0.life.dies && !$0.wild(day) }) else { continue }; var q = cities[ci].souls![k].life
+            guard !q.who.child, q.age(day) >= 18 else { not("\(q.name) is a child and cannot be married"); return }
+            _ = q.marry(nil, day: day, to: .init(name: l.name, female: l.female, born: l.bornDay, dies: l.diesDay, trade: nil), brood: []); cities[ci].souls![k].life = q; cities[ci].souls![k].stamp += 1; s = .init(name: q.name, female: q.who.female, born: q.born, dies: q.dies, from: cities[ci].name); break } }
+        if s == nil, low != nil, there == nil, let q = nations[i].leaderCandidates?.first(where: { called($0.name) }) { s = .init(name: q.name, female: q.female, born: q.bornDay, dies: q.diesDay, portrait: q.portrait, from: nil) }
+        if s == nil, var c = nations[there ?? i].capitalCityID.flatMap({ city(id: $0) }) ?? cities.first(where: { $0.ownerIndex == there ?? i }) {
+            c.id = l.id; c.leader = l; c.leaderSerial = 9000 + Int(day.truncatingRemainder(dividingBy: 80_000)); let era = nations[there ?? i].era, place = PortraitLibrary.region(latitude: c.lat, longitude: c.lon, biome: biome(ofCity: c)); var q: CityLeader
+            repeat { q = CityLeadership.person(for: &c, among: [], day: day, era: era, region: place, pictured: [:], women: l.female ? -1 : 2) } while (day - q.bornDay) / y > 36 && c.leaderSerial! % 40 != 0
+            s = .init(name: asked ?? RoyalHouse.first(q.name) + RoyalHouse.surname(l), female: q.female, born: q.bornDay, dies: q.diesDay, portrait: q.portrait, from: there.map { nations[$0].name })
+        }
+        guard let s else { not("nobody could be found"); return }; if let o = old, o.name == s.name, o.born == s.born { not("\(l.name) is already married to \(s.name)"); return }
+        f.spouse = s; if f.wish > 0 { f.next = max(f.next ?? 0, day + 290) } else { f.next = nil }; nations[i].leader!.family = f; say("\(l.name) married \(s.name)\(s.from.map { " of \($0)" } ?? "")\(old.map { "; the marriage with \($0.name) ended" } ?? "")")
+    }
+
+    /// Families of those who lead nations: children are born to them, and orders that are fulfilled are crossed off.
+    private func updateHouses() {
+        for i in nations.indices where nations[i].isFounded && nations[i].isAlive { guard let l = nations[i].leader else { continue }
+            if l.family == nil { nations[i].leader!.family = RoyalHouse.begin(l, day: elapsedDays); revision += 1 }
+            var turns = 0; while let at = nations[i].leader!.family!.next, elapsedDays >= at, turns < 20 { turns += 1; var f = nations[i].leader!.family!; f.next = nil; defer { nations[i].leader!.family = f; revision += 1 }
+                guard f.wish > 0, let s = f.partner(at) else { continue }; var r = SplitMix64(seed: UInt64(bitPattern: Int64(at * 16)) ^ UInt64(i &* 7919)); var c = RoyalHouse.child(l, at: at, f, &r); let mother = l.female ? l.bornDay : s.female ? s.born : -.infinity
+                // Beyond the age of bearing, or without a mother, they take in a child.
+                let given = l.female == s.female || (at - mother) / RoyalHouse.year > 46; if given { c.adopted = true }; f.children.append(c); f.name = nil; f.girl = nil; f.wish -= 1; f.next = f.wish > 0 ? at + 380 + 330 * Double(r.nextFloat()) : nil
+                nations[i].deeds = Array(((nations[i].deeds ?? []) + [NationDeed(day: at, text: "\(l.name) and \(s.name) \(given ? "took in" : "had") a \(c.female ? "daughter" : "son"), \(RoyalHouse.first(c.name))")]).suffix(80))
+                if let b = s.rules.flatMap({ nationIndex(id: $0) }), nations[b].leader?.name == s.name { nations[b].leader!.family?.children.append(c) } }
+            guard let all = nations[i].decrees, !all.isEmpty else { continue }
+            let keep = all.filter { d in
+                if let n = d.nation { guard let b = nationIndex(id: n), living(b) else { return false }; if d.kind == .war { return hasWar(i, b) } }
+                if d.kind == .goal, let t = d.tech { return !(nations[i].researched.indices.contains(t) && nations[i].researched[t]) }
+                if d.kind == .newTown { return cities.filter { $0.ownerIndex == i }.count <= Int(d.value ?? 0) }; return true }
+            if keep.count != all.count {
+                for d in all where !keep.contains(d) { if d.kind == .goal, let t = d.tech.flatMap(TechTree.tech) { deed(i, "The people found out \(t.name), as God had asked") } else if d.kind == .newTown, let c = cities.last(where: { $0.ownerIndex == i }) { deed(i, "\(c.name) was founded, as God had asked") } }
+                nations[i].decrees = keep.isEmpty ? nil : keep; revision += 1 }
+        }
     }
 
     /// Something said between the player and the leader of a city. False when that leader is no longer there.
@@ -4739,6 +4944,7 @@ final class CivilizationSimulation {
             // (alpine/desert/tundra), so a people can save for a push across
             // difficult ground toward a resource instead of being trapped on the
             // cheapest coastal or river strip.
+            if nations[i].ordered(.noLand) { continue }
             var budget = min(nations[i].expansionBudget + expansionRate(nations[i]) * dtDays, 12.0)
             var claims = 0
             while budget >= 0.55 && claims < 4 {
@@ -5470,8 +5676,8 @@ final class CivilizationSimulation {
     private func attemptCityFounding(index: Int, dtDays: Double) {
         var n = nations[index]
         n.cityFoundBudget += dtDays
-        if aiPausedCityFounding.contains(n.id) {
-            // The AI ruler has chosen to hold off founding towns for now.
+        if n.ordered(.noTowns) || aiPausedCityFounding.contains(n.id) && !n.ordered(.newTown) {
+            // God, or the AI ruler has chosen to hold off founding towns for now.
             let interval = cityFoundingInterval(n) * 365.2425
             n.cityFoundBudget = min(n.cityFoundBudget, interval)
             nations[index] = n
@@ -6571,6 +6777,8 @@ final class CivilizationSimulation {
             nations[i].tradeStrength = tradeSum[i]
         }
 
+        keepTrade()
+
         // Declare new wars: war is the last resort, but it does happen — from
         // failed or weak trade, disputes over shared borders or land, competition
         // over resource deposits near frontiers, aggression and confidence.
@@ -6613,6 +6821,7 @@ final class CivilizationSimulation {
                 // AI-led nations decide war and peace themselves in their AI
                 // decision; automatic background wars only run for non-AI nations.
                 if aiControlled.contains(nations[a].id) || aiControlled.contains(nations[b].id) { continue }
+                if forbidden(attacker: a, defender: b), forbidden(attacker: b, defender: a) { continue }
                 let warsA = wars.filter { $0.attacker == a || $0.defender == a }.count
                 let warsB = wars.filter { $0.attacker == b || $0.defender == b }.count
                 if warsA >= 1 || warsB >= 1 { continue }
@@ -6649,6 +6858,7 @@ final class CivilizationSimulation {
                     let scoreB = powers[b] * (0.55 + nations[b].attributes.aggression) * nations[b].government.militaryMult
                     let attacker = scoreA >= scoreB ? a : b
                     let defender = attacker == a ? b : a
+                    if forbidden(attacker: attacker, defender: defender) { continue }
                     var reasons: [String] = []
                     let resCount = disputedResources[key, default: 0]
                     if resCount > 0 {
@@ -6790,6 +7000,8 @@ final class CivilizationSimulation {
                 continue
             }
             let age = day - war.startDay
+            // A war that God ordered goes on until God ends it or one side falls, unless the armies cannot reach each other.
+            if commanded(war), borders[min(atk, def) * 1000 + max(atk, def), default: 0] > 0 || age < 400 { continue }
             if age > 30 {
                 let peaceRate = age > 300 ? 0.30 : (age > 180 ? 0.05 : 0.009)
                 if rng.nextDouble() < 1.0 - exp(-peaceRate * dtDays) {
@@ -6976,7 +7188,7 @@ final class CivilizationSimulation {
         guard let a = nations.firstIndex(where: { $0.id == attackerID }),
               let b = nations.firstIndex(where: { $0.id == defenderID }), a != b else { return false }
         guard nations[a].isAlive, nations[a].isFounded, nations[b].isAlive, nations[b].isFounded else { return false }
-        guard !hasWar(a, b), sharesBorder(a, b) else { return false }
+        guard !hasWar(a, b), sharesBorder(a, b), !forbidden(attacker: a, defender: b) else { return false }
         let day = civDay()
         let warsA = wars.filter { $0.attacker == a || $0.defender == a }.count
         let warsB = wars.filter { $0.attacker == b || $0.defender == b }.count
@@ -6992,7 +7204,7 @@ final class CivilizationSimulation {
     @discardableResult
     func makePeace(nationID: UUID) -> Bool {
         guard let idx = nations.firstIndex(where: { $0.id == nationID }) else { return false }
-        let involved = wars.filter { $0.attacker == idx || $0.defender == idx }
+        let involved = wars.filter { ($0.attacker == idx || $0.defender == idx) && !commanded($0) }
         guard !involved.isEmpty else { return false }
         let day = civDay()
         for w in involved {
@@ -7000,7 +7212,7 @@ final class CivilizationSimulation {
             nations[w.defender].lastWarDay = day
             recordWarEnd(w, winner: nil, endDay: day, reason: "White peace")
         }
-        wars.removeAll { $0.attacker == idx || $0.defender == idx }
+        wars.removeAll { w in involved.contains { $0.id == w.id } }
         revision += 1
         return true
     }
